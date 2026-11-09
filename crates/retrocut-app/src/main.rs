@@ -13,10 +13,18 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 
+// RetroCut's palette: neutral dark greys, an orange accent, a red playhead.
 const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
-const CLIP_VIDEO: Color32 = Color32::from_rgb(52, 110, 190);
-const CLIP_AUDIO: Color32 = Color32::from_rgb(46, 150, 96);
-const CLIP_STILL: Color32 = Color32::from_rgb(150, 96, 190);
+const PLAYHEAD: Color32 = Color32::from_rgb(235, 64, 58);
+const BG0: Color32 = Color32::from_rgb(15, 15, 17); // viewer and timeline
+const BG1: Color32 = Color32::from_rgb(27, 27, 31); // panels
+const BG2: Color32 = Color32::from_rgb(37, 37, 42); // bars and headers
+const LINE: Color32 = Color32::from_rgb(52, 52, 58);
+const TEXT: Color32 = Color32::from_rgb(205, 205, 210);
+const DIM: Color32 = Color32::from_rgb(128, 128, 136);
+const CLIP_VIDEO: Color32 = Color32::from_rgb(58, 108, 172);
+const CLIP_AUDIO: Color32 = Color32::from_rgb(48, 136, 92);
+const CLIP_STILL: Color32 = Color32::from_rgb(138, 92, 176);
 const STILL_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -40,6 +48,18 @@ impl Page {
         (Page::Captions, "Captions", "Anton Captions arrive in milestone 5."),
         (Page::Ship, "Ship", "Export arrives in milestone 4."),
     ];
+
+    fn icon(self) -> Icon {
+        match self {
+            Page::Library => Icon::Pool,
+            Page::Edit => Icon::Edit,
+            Page::Look => Icon::Look,
+            Page::Motion => Icon::Motion,
+            Page::Sound => Icon::Sound,
+            Page::Captions => Icon::Captions,
+            Page::Ship => Icon::Ship,
+        }
+    }
 }
 
 type Probed = Result<MediaItem, (PathBuf, String)>;
@@ -71,6 +91,10 @@ struct App {
     /// `--play` starts playback once they are in.
     auto_timeline: bool,
     auto_play: bool,
+    /// Media pool panel shown on the Edit page.
+    show_pool: bool,
+    /// Text typed in the media pool search box.
+    lib_filter: String,
 }
 
 fn main() -> eframe::Result {
@@ -121,6 +145,8 @@ fn main() -> eframe::Result {
                 shown: None,
                 auto_timeline: false,
                 auto_play: false,
+                show_pool: true,
+                lib_filter: String::new(),
             };
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
             let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -142,16 +168,32 @@ fn main() -> eframe::Result {
 
 fn style(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = Color32::from_rgb(24, 25, 29);
-    v.window_fill = Color32::from_rgb(30, 31, 36);
-    v.extreme_bg_color = Color32::from_rgb(14, 15, 18);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.55);
+    v.panel_fill = BG1;
+    v.window_fill = BG2;
+    v.extreme_bg_color = BG0;
+    v.override_text_color = Some(TEXT);
+    v.selection.bg_fill = ACCENT.linear_multiply(0.45);
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.hyperlink_color = ACCENT;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(48, 48, 54);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 48, 54);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 62, 70);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(72, 72, 80);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+        s.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        s.spacing.button_padding = Vec2::new(8.0, 3.0);
+        s.spacing.interact_size.y = 22.0;
+        use egui::{FontFamily::Monospace, FontFamily::Proportional, TextStyle};
+        s.text_styles = [
+            (TextStyle::Small, FontId::new(10.5, Proportional)),
+            (TextStyle::Body, FontId::new(12.0, Proportional)),
+            (TextStyle::Button, FontId::new(12.0, Proportional)),
+            (TextStyle::Heading, FontId::new(14.0, Proportional)),
+            (TextStyle::Monospace, FontId::new(12.0, Monospace)),
+        ]
+        .into();
     });
 }
 
@@ -494,132 +536,220 @@ impl App {
 
     // ---- panels ----------------------------------------------------------
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("New project").clicked() {
-                        self.new_project();
-                        ui.close_menu();
-                    }
-                    if ui.button("Open…   Ctrl+O").clicked() {
-                        ui.close_menu();
-                        self.open_dialog();
-                    }
-                    if ui.button("Save   Ctrl+S").clicked() {
-                        ui.close_menu();
-                        self.save(false);
-                    }
-                    if ui.button("Save as…   Ctrl+Shift+S").clicked() {
-                        ui.close_menu();
-                        self.save(true);
-                    }
-                    ui.separator();
-                    if ui.button("Import media…").clicked() {
-                        ui.close_menu();
-                        self.pick_files(ctx);
-                    }
-                });
-                ui.menu_button("Edit", |ui| {
-                    if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo   Ctrl+Z")).clicked() {
-                        self.undo();
-                        ui.close_menu();
-                    }
-                    if ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo   Ctrl+Y")).clicked() {
-                        self.redo();
-                        ui.close_menu();
-                    }
-                });
-                ui.separator();
-                ui.label(format!("{}{}", self.project.name, if self.dirty { " •" } else { "" }));
-                ui.separator();
-                ui.label("Format:");
-                for (i, f) in self.project.formats.iter().enumerate() {
-                    if ui.selectable_label(self.project.active_format == i, &f.name).clicked() {
-                        self.project.active_format = i;
-                    }
-                }
-            });
-        });
-    }
-
-    fn bottom_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("pages").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (page, name, _) in Page::ALL {
-                    ui.selectable_value(&mut self.page, page, name);
-                }
-                ui.separator();
-                if self.pending > 0 {
-                    ui.spinner();
-                    ui.label(format!("Importing {}…", self.pending));
-                }
-                ui.label(&self.status);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(ms) = self.first_frame_ms {
-                        ui.weak(format!("started in {ms} ms"));
-                    }
-                });
-            });
-        });
-    }
-
-    fn library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.heading("Library");
-            if ui.button("Import…").clicked() {
+    fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button("File", |ui| {
+            if ui.button("New project").clicked() {
+                self.new_project();
+                ui.close_menu();
+            }
+            if ui.button("Open…   Ctrl+O").clicked() {
+                ui.close_menu();
+                self.open_dialog();
+            }
+            if ui.button("Save   Ctrl+S").clicked() {
+                ui.close_menu();
+                self.save(false);
+            }
+            if ui.button("Save as…   Ctrl+Shift+S").clicked() {
+                ui.close_menu();
+                self.save(true);
+            }
+            ui.separator();
+            if ui.button("Import media…").clicked() {
+                ui.close_menu();
                 self.pick_files(ctx);
             }
         });
-        ui.separator();
-        if self.project.media.is_empty() {
-            ui.weak("Drop files here.\nDouble-click a file to add it to the timeline.");
-        }
-        let mut append = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for m in &self.project.media {
-                let kind = if m.still {
-                    "image"
-                } else if m.has_video {
-                    "video"
-                } else {
-                    "audio"
-                };
-                let mut detail = format!("{kind} · {}", m.duration.timecode());
-                if m.has_video {
-                    detail += &format!(" · {}×{}", m.width, m.height);
-                    if !m.still {
-                        detail += &format!(" · {:.2} fps{}", m.fps, if m.vfr { " VFR" } else { "" });
-                    }
+        ui.menu_button("Edit", |ui| {
+            if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo   Ctrl+Z")).clicked() {
+                self.undo();
+                ui.close_menu();
+            }
+            if ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo   Ctrl+Y")).clicked() {
+                self.redo();
+                ui.close_menu();
+            }
+        });
+    }
+
+    /// Thin bar across the top: panel toggle and menus on the left, the
+    /// project name in the middle, the output format on the right.
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        let frame = egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 3));
+        egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
+            let bar = ui.max_rect();
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut self.show_pool, "Media Pool").on_hover_text("Show or hide the media pool");
+                ui.separator();
+                self.file_menu(ui, ctx);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let current = self.project.format().name.clone();
+                    egui::ComboBox::from_id_salt("format").selected_text(current).width(130.0).show_ui(ui, |ui| {
+                        for (i, f) in self.project.formats.iter().enumerate() {
+                            let label = format!("{}   {}×{}", f.name, f.width, f.height);
+                            ui.selectable_value(&mut self.project.active_format, i, label);
+                        }
+                    });
+                    ui.label(egui::RichText::new("Format").color(DIM));
+                });
+            });
+            ui.painter().text(
+                bar.center(),
+                Align2::CENTER_CENTER,
+                format!("{}{}", self.project.name, if self.dirty { "  •  edited" } else { "" }),
+                FontId::proportional(12.5),
+                TEXT,
+            );
+        });
+    }
+
+    /// Page switcher along the bottom, centred, with the status on the left.
+    fn bottom_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("pages").exact_height(46.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
+            let bar = ui.max_rect();
+            const W: f32 = 70.0;
+            let x0 = bar.center().x - W * Page::ALL.len() as f32 / 2.0;
+            let p = ui.painter().clone();
+            p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, LINE));
+            let status = if self.pending > 0 { format!("Importing {}…", self.pending) } else { self.status.clone() };
+            p.with_clip_rect(Rect::from_min_max(bar.min, Pos2::new(x0 - 12.0, bar.max.y))).text(
+                bar.left_center() + Vec2::new(12.0, 0.0),
+                Align2::LEFT_CENTER,
+                status,
+                FontId::proportional(11.5),
+                DIM,
+            );
+            if let Some(ms) = self.first_frame_ms {
+                p.text(
+                    bar.right_center() - Vec2::new(12.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    format!("RetroCut  ·  started in {ms} ms"),
+                    FontId::proportional(11.0),
+                    Color32::from_gray(90),
+                );
+            }
+            for (i, (page, name, _)) in Page::ALL.into_iter().enumerate() {
+                let rect = Rect::from_min_size(Pos2::new(x0 + i as f32 * W, bar.top()), Vec2::new(W, bar.height()));
+                let resp = ui.interact(rect, ui.id().with(("page", i)), Sense::click());
+                let on = self.page == page;
+                let colour = if on { Color32::WHITE } else if resp.hovered() { TEXT } else { DIM };
+                if on {
+                    p.rect_filled(rect.shrink2(Vec2::new(4.0, 0.0)), 0.0, Color32::from_white_alpha(10));
+                    p.line_segment(
+                        [rect.left_top() + Vec2::new(4.0, 1.0), rect.right_top() + Vec2::new(-4.0, 1.0)],
+                        Stroke::new(2.0_f32, ACCENT),
+                    );
                 }
-                let r = ui
-                    .selectable_label(self.lib_selected == Some(m.id), format!("{}\n{detail}", m.name))
-                    .on_hover_text(format!("{}\n{}", m.path.display(), m.codec));
-                if r.clicked() {
-                    self.lib_selected = Some(m.id);
-                }
-                if r.double_clicked() {
-                    append = Some(m.id);
+                let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
+                paint_icon(&p, page.icon(), icon, if on { ACCENT } else { colour });
+                p.text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, FontId::proportional(10.5), colour);
+                if resp.clicked() {
+                    self.page = page;
                 }
             }
         });
+    }
+
+    /// Media pool: a searchable grid of everything imported.
+    fn media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let head = strip(ui, 26.0, BG2);
+        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Media Pool", FontId::proportional(12.0), TEXT);
+        let import = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(26.0, 22.0));
+        if icon_at(ui, import, "import", Icon::Import, "Import media", true, false) {
+            self.pick_files(ctx);
+        }
+        let (mut append, mut select) = (None, None);
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("Search").desired_width(f32::INFINITY));
+            ui.add_space(4.0);
+            if self.project.media.is_empty() {
+                ui.label(egui::RichText::new("Drop files anywhere to import.\nDouble-click a clip to add it to the timeline.").color(DIM));
+            }
+            let filter = self.lib_filter.to_lowercase();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    for m in self.project.media.iter().filter(|m| m.name.to_lowercase().contains(&filter)) {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(124.0, 92.0), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 70.0));
+                        let (tint, icon) = if m.still {
+                            (CLIP_STILL, Icon::Picture)
+                        } else if m.has_video {
+                            (CLIP_VIDEO, Icon::Film)
+                        } else {
+                            (CLIP_AUDIO, Icon::Wave)
+                        };
+                        p.rect_filled(thumb, 3.0, tint.linear_multiply(0.22));
+                        paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
+                        let on = self.lib_selected == Some(m.id);
+                        let edge = if on { Stroke::new(2.0_f32, ACCENT) } else if resp.hovered() { Stroke::new(1.0_f32, Color32::from_gray(120)) } else { Stroke::new(1.0_f32, LINE) };
+                        p.rect_stroke(thumb, 3.0, edge, StrokeKind::Inside);
+                        p.text(thumb.right_bottom() - Vec2::new(5.0, 4.0), Align2::RIGHT_BOTTOM, m.duration.timecode(), FontId::monospace(10.0), TEXT);
+                        if m.vfr {
+                            p.text(thumb.left_top() + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, "VFR", FontId::proportional(9.5), Color32::from_rgb(255, 200, 80));
+                        }
+                        p.with_clip_rect(rect).text(
+                            Pos2::new(rect.left() + 2.0, thumb.bottom() + 4.0),
+                            Align2::LEFT_TOP,
+                            &m.name,
+                            FontId::proportional(11.0),
+                            if on { Color32::WHITE } else { TEXT },
+                        );
+                        if resp.clicked() {
+                            select = Some(m.id);
+                        }
+                        if resp.double_clicked() {
+                            append = Some(m.id);
+                        }
+                        let mut tip = m.path.display().to_string();
+                        if m.has_video {
+                            tip += &format!("\n{}×{}", m.width, m.height);
+                            if !m.still {
+                                tip += &format!("  {:.2} fps{}", m.fps, if m.vfr { " (variable)" } else { "" });
+                            }
+                        }
+                        resp.on_hover_text(format!("{tip}\n{}", m.codec));
+                    }
+                });
+            });
+        });
+        if let Some(id) = select {
+            self.lib_selected = Some(id);
+        }
         if let Some(id) = append {
             self.append_media(id);
         }
     }
 
+    /// Viewer: a title strip, the picture, and transport controls under it.
     fn viewer(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         let f = self.project.format().clone();
-        let avail = ui.available_rect_before_wrap().shrink(16.0);
+        let tl = &self.project.timeline;
+        let under = tl.span_at(self.playhead).and_then(|s| tl.clip(s.id)).map(|c| c.name.clone());
+
+        let head = strip(ui, 24.0, BG1);
+        let p = ui.painter().clone();
+        p.text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, under.unwrap_or_else(|| "Timeline".into()), FontId::proportional(11.5), TEXT);
+        p.text(
+            head.right_center() - Vec2::new(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound device" }),
+            FontId::proportional(11.0),
+            DIM,
+        );
+
+        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ui.available_height() - 36.0).max(40.0)), Sense::hover());
+        p.rect_filled(area, 0.0, BG0);
+        let avail = area.shrink(10.0);
         let (w, h) = if avail.width() / avail.height() > f.aspect() {
             (avail.height() * f.aspect(), avail.height())
         } else {
             (avail.width(), avail.width() / f.aspect())
         };
         let canvas = Rect::from_center_size(avail.center(), Vec2::new(w, h));
-        let p = ui.painter();
-        p.rect_filled(canvas, 2.0, Color32::BLACK);
-        p.rect_stroke(canvas, 2.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Outside);
+        p.rect_filled(canvas, 0.0, Color32::BLACK);
         match &self.texture {
             Some(tex) => {
                 // Fit the frame inside the canvas, keeping its shape.
@@ -630,169 +760,264 @@ impl App {
             }
             None => {
                 let text = if self.project.timeline.clips.is_empty() { "Add a clip to the timeline" } else { "No picture here" };
-                p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), Color32::from_gray(140));
+                p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
             }
         }
+
+        let bar = strip(ui, 36.0, BG1);
+        p.text(bar.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, self.playhead.timecode(), FontId::monospace(14.0), Color32::WHITE);
         p.text(
-            canvas.left_bottom() + Vec2::new(0.0, 3.0),
-            Align2::LEFT_TOP,
-            format!("{} · {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { " · no sound device" }),
-            FontId::proportional(11.0),
-            Color32::from_gray(110),
+            bar.right_center() - Vec2::new(12.0, 0.0),
+            Align2::RIGHT_CENTER,
+            self.project.timeline.duration().timecode(),
+            FontId::monospace(12.0),
+            DIM,
         );
-        ui.allocate_rect(avail, Sense::hover());
+        let button = |i: f32| Rect::from_center_size(bar.center() + Vec2::new(i * 34.0, 0.0), Vec2::new(30.0, 26.0));
+        if icon_at(ui, button(-1.0), "start", Icon::ToStart, "Go to start (Home)", true, false) {
+            self.seek(Time::ZERO);
+        }
+        let playing = self.player.is_playing();
+        if icon_at(ui, button(0.0), "play", if playing { Icon::Pause } else { Icon::Play }, "Play / pause (Space)", true, playing) {
+            self.toggle_play();
+        }
+        if icon_at(ui, button(1.0), "end", Icon::ToEnd, "Go to end (End)", true, false) {
+            self.seek(self.project.timeline.duration());
+        }
     }
 
+    /// Compact tool strip between the viewer and the timeline.
     fn timeline_tools(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let lib = self.lib_selected;
-            if ui.add_enabled(lib.is_some(), egui::Button::new("Add to end")).clicked() {
-                self.append_media(lib.unwrap());
-            }
-            if ui
-                .add_enabled(lib.is_some(), egui::Button::new("Connect at playhead"))
-                .on_hover_text("Attach the library clip above (video) or below (audio) the clip under the playhead")
-                .clicked()
-            {
-                self.connect_media(lib.unwrap());
-            }
-            ui.separator();
-            let label = if self.player.is_playing() { "⏸ Pause" } else { "▶ Play" };
-            if ui.button(label).on_hover_text("Space").clicked() {
-                self.toggle_play();
-            }
-            ui.separator();
-            if ui.button("Split  B").clicked() {
-                self.split();
-            }
-            let sel = self.selected.is_some();
-            if ui.add_enabled(sel, egui::Button::new("Delete  Del")).clicked() {
-                self.delete_selected();
-            }
-            if ui.add_enabled(sel, egui::Button::new("◀ Move")).on_hover_text("Alt+Left").clicked() {
-                self.nudge(-1);
-            }
-            if ui.add_enabled(sel, egui::Button::new("Move ▶")).on_hover_text("Alt+Right").clicked() {
-                self.nudge(1);
-            }
-            ui.separator();
-            if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo")).clicked() {
-                self.undo();
-            }
-            if ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo")).clicked() {
-                self.redo();
-            }
-            ui.separator();
-            ui.monospace(format!(
-                "{} / {}",
-                self.playhead.timecode(),
-                self.project.timeline.duration().timecode()
-            ));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut self.px_per_sec, 4.0..=400.0).logarithmic(true).show_value(false));
-                ui.label("Zoom");
+        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let lib = self.lib_selected;
+                if icon_btn(ui, Icon::Append, "Add the selected media to the end of the timeline", lib.is_some(), false) {
+                    self.append_media(lib.unwrap());
+                }
+                if icon_btn(ui, Icon::Connect, "Connect the selected media at the playhead (video above, audio below)", lib.is_some(), false) {
+                    self.connect_media(lib.unwrap());
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if icon_btn(ui, Icon::Blade, "Split at the playhead (B)", true, false) {
+                    self.split();
+                }
+                let sel = self.selected.is_some();
+                if icon_btn(ui, Icon::Trash, "Delete the selected clip (Del). Later clips close the space", sel, false) {
+                    self.delete_selected();
+                }
+                if icon_btn(ui, Icon::Left, "Move the clip earlier (Alt+Left)", sel, false) {
+                    self.nudge(-1);
+                }
+                if icon_btn(ui, Icon::Right, "Move the clip later (Alt+Right)", sel, false) {
+                    self.nudge(1);
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(), false) {
+                    self.undo();
+                }
+                if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", self.history.can_redo(), false) {
+                    self.redo();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_btn(ui, Icon::Plus, "Zoom in", true, false) {
+                        self.px_per_sec = (self.px_per_sec * 1.4).min(400.0);
+                    }
+                    ui.spacing_mut().slider_width = 110.0;
+                    ui.add(egui::Slider::new(&mut self.px_per_sec, 4.0..=400.0).logarithmic(true).show_value(false));
+                    if icon_btn(ui, Icon::Minus, "Zoom out", true, false) {
+                        self.px_per_sec = (self.px_per_sec / 1.4).max(4.0);
+                    }
+                });
             });
         });
     }
 
+    /// Timeline: track headers on the left, ruler and lanes on the right.
+    ///
+    /// The magnetic storyline is drawn as V1 (picture) and A1 (its sound).
+    /// Connected clips sit on V2 (video) and A2 (music and voiceover).
     fn timeline(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         self.timeline_tools(ui);
-        ui.separator();
-        const RULER: f32 = 22.0;
-        const LANE: f32 = 34.0;
-        const MAIN: f32 = 56.0;
+        const HEAD: f32 = 124.0;
+        const RULER: f32 = 28.0;
+        // (short name, long name, height)
+        const TRACKS: [(&str, &str, f32); 4] =
+            [("V2", "Overlay", 32.0), ("V1", "Main", 46.0), ("A1", "Main audio", 40.0), ("A2", "Music & VO", 32.0)];
+        let lane_bg = [Color32::from_rgb(21, 21, 24), Color32::from_rgb(25, 25, 29), Color32::from_rgb(21, 21, 24), Color32::from_rgb(19, 19, 22)];
         let pps = self.px_per_sec;
         let total = self.project.timeline.duration().secs() as f32;
-        egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
-            let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), ui.available_height().max(170.0));
-            let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
-            let o = resp.rect.min;
-            let x_of = |t: Time| o.x + t.secs() as f32 * pps;
-            let main_y = o.y + RULER + LANE + 6.0;
-            p.rect_filled(resp.rect, 0.0, Color32::from_rgb(18, 19, 22));
+        let height = ui.available_height().max(190.0);
 
-            // Ruler: pick a tick step that keeps labels about 80 px apart.
-            let step = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0]
-                .into_iter()
-                .find(|s| s * pps >= 80.0)
-                .unwrap_or(1800.0);
-            let mut t = 0.0f32;
-            while o.x + t * pps < resp.rect.max.x {
-                let x = o.x + t * pps;
-                p.line_segment([Pos2::new(x, o.y), Pos2::new(x, o.y + RULER)], Stroke::new(1.0_f32, Color32::from_gray(60)));
-                p.text(
-                    Pos2::new(x + 4.0, o.y + 3.0),
-                    Align2::LEFT_TOP,
-                    Time::from_secs(t as f64).timecode(),
-                    FontId::monospace(10.0),
-                    Color32::from_gray(140),
-                );
-                t += step;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+            // Track headers, fixed while the lanes scroll.
+            let (hr, hp) = ui.allocate_painter(Vec2::new(HEAD, height), Sense::hover());
+            let h = hr.rect;
+            hp.rect_filled(h, 0.0, BG1);
+            let corner = Rect::from_min_size(h.min, Vec2::new(HEAD, RULER));
+            hp.rect_filled(corner, 0.0, BG2);
+            hp.text(corner.center(), Align2::CENTER_CENTER, self.playhead.timecode(), FontId::monospace(15.0), Color32::WHITE);
+            let mut y = h.top() + RULER;
+            for (short, long, th) in TRACKS {
+                let row = Rect::from_min_size(Pos2::new(h.left(), y), Vec2::new(HEAD, th));
+                hp.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0_f32, LINE));
+                let badge = Rect::from_center_size(Pos2::new(row.left() + 20.0, row.center().y), Vec2::new(26.0, 17.0));
+                let video = short.starts_with('V');
+                hp.rect_filled(badge, 3.0, if video { CLIP_VIDEO } else { CLIP_AUDIO }.linear_multiply(0.55));
+                hp.text(badge.center(), Align2::CENTER_CENTER, short, FontId::proportional(10.5), Color32::WHITE);
+                hp.text(Pos2::new(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, long, FontId::proportional(11.0), TEXT);
+                y += th;
             }
+            hp.line_segment([Pos2::new(h.left(), y), Pos2::new(h.right(), y)], Stroke::new(1.0_f32, LINE));
+            hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
 
-            let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
-            let mut hit: Option<ClipId> = None;
-            let colour = |media: MediaId| match self.project.media(media) {
-                Some(m) if m.still => CLIP_STILL,
-                Some(m) if !m.has_video => CLIP_AUDIO,
-                _ => CLIP_VIDEO,
-            };
-            let draw = |rect: Rect, name: &str, fill: Color32, selected: bool| {
-                p.rect_filled(rect, 4.0, fill);
-                let stroke = if selected { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(160)) };
-                p.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
-                p.with_clip_rect(rect.shrink(4.0)).text(
-                    rect.left_top() + Vec2::new(6.0, 5.0),
-                    Align2::LEFT_TOP,
-                    name,
-                    FontId::proportional(12.0),
-                    Color32::WHITE,
-                );
-            };
+            egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink(false).show(ui, |ui| {
+                let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), height);
+                let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
+                let o = resp.rect.min;
+                let x_of = |t: Time| o.x + t.secs() as f32 * pps;
+                p.rect_filled(resp.rect, 0.0, BG0);
 
-            // Main storyline: clips sit edge to edge, so there are no gaps.
-            for s in self.project.timeline.spans() {
-                let c = &self.project.timeline.clips[s.index];
-                let rect = Rect::from_min_max(Pos2::new(x_of(s.start), main_y), Pos2::new(x_of(s.end), main_y + MAIN));
-                draw(rect, &c.name, colour(c.media), self.selected == Some(c.id));
-                if click.is_some_and(|pos| rect.contains(pos)) {
-                    hit = Some(c.id);
+                // Lanes.
+                let mut tops = [0.0f32; 4];
+                let mut y = o.y + RULER;
+                for (i, (_, _, th)) in TRACKS.into_iter().enumerate() {
+                    tops[i] = y;
+                    let lane = Rect::from_min_max(Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y + th));
+                    p.rect_filled(lane, 0.0, lane_bg[i]);
+                    p.line_segment([lane.left_top(), lane.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43)));
+                    y += th;
                 }
-            }
-            // Connected clips, with a stem down (or up) to their anchor.
-            for c in &self.project.timeline.connected {
-                let Some(start) = self.project.timeline.connected_start(c) else { continue };
-                let y = if c.lane > 0 { o.y + RULER + 2.0 } else { main_y + MAIN + 6.0 };
-                let rect = Rect::from_min_max(Pos2::new(x_of(start), y), Pos2::new(x_of(start + c.duration), y + LANE - 4.0));
-                let stem = if c.lane > 0 { [rect.left_bottom(), Pos2::new(rect.left(), main_y)] } else { [Pos2::new(rect.left(), main_y + MAIN), rect.left_top()] };
-                p.line_segment(stem, Stroke::new(1.5_f32, Color32::from_gray(160)));
-                draw(rect, &c.name, colour(c.media).linear_multiply(0.8), self.selected == Some(c.id));
-                if click.is_some_and(|pos| rect.contains(pos)) {
-                    hit = Some(c.id);
+                p.line_segment([Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43)));
+                let lane_rect = |i: usize, a: Time, b: Time| {
+                    Rect::from_min_max(Pos2::new(x_of(a), tops[i]), Pos2::new(x_of(b), tops[i] + TRACKS[i].2))
+                };
+
+                // Ruler: labelled ticks about 90 px apart, with 4 small ticks between.
+                let ruler = Rect::from_min_size(o, Vec2::new(size.x, RULER));
+                p.rect_filled(ruler, 0.0, BG1);
+                p.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0_f32, LINE));
+                let step = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0]
+                    .into_iter()
+                    .find(|s| s * pps >= 90.0)
+                    .unwrap_or(1800.0);
+                let mut n = 0;
+                while o.x + n as f32 * step / 5.0 * pps < resp.rect.max.x {
+                    let x = o.x + n as f32 * step / 5.0 * pps;
+                    let major = n % 5 == 0;
+                    let top = ruler.bottom() - if major { 12.0 } else { 5.0 };
+                    p.line_segment([Pos2::new(x, top), Pos2::new(x, ruler.bottom())], Stroke::new(1.0_f32, Color32::from_gray(if major { 110 } else { 62 })));
+                    if major {
+                        p.text(
+                            Pos2::new(x + 4.0, ruler.top() + 4.0),
+                            Align2::LEFT_TOP,
+                            Time::from_secs((n as f32 * step / 5.0) as f64).timecode(),
+                            FontId::monospace(10.0),
+                            Color32::from_gray(150),
+                        );
+                    }
+                    n += 1;
                 }
-            }
 
-            if let Some(pos) = click {
-                let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
-                self.seek(Time::from_secs(secs as f64));
-                if resp.clicked() {
-                    self.selected = hit;
+                let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
+                let mut hit: Option<ClipId> = None;
+                let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
+                    let r = lane.shrink2(Vec2::new(0.5, 2.0));
+                    p.rect_filled(r, 3.0, fill);
+                    // Darker title band along the top of the clip.
+                    let band = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(15.0)));
+                    p.rect_filled(band, 3.0, Color32::from_black_alpha(70));
+                    let edge = if selected { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
+                    p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
+                    p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
+                        r.left_top() + Vec2::new(6.0, 1.5),
+                        Align2::LEFT_TOP,
+                        name,
+                        FontId::proportional(10.5),
+                        Color32::WHITE,
+                    );
+                };
+
+                // Storyline: picture on V1, its sound on A1, always edge to edge.
+                for s in self.project.timeline.spans() {
+                    let c = &self.project.timeline.clips[s.index];
+                    let (video, audio, still) = match self.project.media(c.media) {
+                        Some(m) => (m.has_video, m.has_audio, m.still),
+                        None => (true, false, false),
+                    };
+                    let on = self.selected == Some(c.id);
+                    for (lane, show, fill) in [(1, video, if still { CLIP_STILL } else { CLIP_VIDEO }), (2, audio, CLIP_AUDIO)] {
+                        if show {
+                            let rect = lane_rect(lane, s.start, s.end);
+                            draw(rect, &c.name, fill, on);
+                            if click.is_some_and(|pos| rect.contains(pos)) {
+                                hit = Some(c.id);
+                            }
+                        }
+                    }
                 }
-            }
+                // Connected clips: video on V2, sound on A2, with a short
+                // stem showing where they are attached.
+                for c in &self.project.timeline.connected {
+                    let Some(start) = self.project.timeline.connected_start(c) else { continue };
+                    let m = self.project.media(c.media);
+                    let above = c.lane > 0 && m.is_some_and(|m| m.has_video);
+                    let fill = match m {
+                        Some(m) if m.still => CLIP_STILL,
+                        Some(m) if !m.has_video => CLIP_AUDIO,
+                        _ => CLIP_VIDEO,
+                    };
+                    let rect = lane_rect(if above { 0 } else { 3 }, start, start + c.duration);
+                    draw(rect, &c.name, fill.linear_multiply(0.85), self.selected == Some(c.id));
+                    let x = rect.left() + 1.0;
+                    let stem = if above { [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() + 3.0)] } else { [Pos2::new(x, rect.top() - 3.0), Pos2::new(x, rect.top() + 2.0)] };
+                    p.line_segment(stem, Stroke::new(2.0_f32, Color32::from_gray(200)));
+                    if click.is_some_and(|pos| rect.contains(pos)) {
+                        hit = Some(c.id);
+                    }
+                }
 
-            let x = x_of(self.playhead);
-            p.line_segment([Pos2::new(x, o.y), Pos2::new(x, resp.rect.max.y)], Stroke::new(2.0_f32, ACCENT));
-            p.circle_filled(Pos2::new(x, o.y + 5.0), 5.0, ACCENT);
+                if let Some(pos) = click {
+                    let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
+                    self.seek(Time::from_secs(secs as f64));
+                    if resp.clicked() {
+                        self.selected = hit;
+                    }
+                }
 
-            if self.project.timeline.clips.is_empty() {
-                p.text(
-                    Pos2::new(o.x + 16.0, main_y + MAIN * 0.5),
-                    Align2::LEFT_CENTER,
-                    "Double-click a library file to start the timeline.",
-                    FontId::proportional(14.0),
-                    Color32::from_gray(120),
-                );
-            }
+                // Playhead: red line with a marker on the ruler.
+                let x = x_of(self.playhead);
+                p.line_segment([Pos2::new(x, o.y + 10.0), Pos2::new(x, resp.rect.max.y)], Stroke::new(1.5_f32, PLAYHEAD));
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(x - 6.0, o.y + 2.0),
+                        Pos2::new(x + 6.0, o.y + 2.0),
+                        Pos2::new(x + 6.0, o.y + 10.0),
+                        Pos2::new(x, o.y + 17.0),
+                        Pos2::new(x - 6.0, o.y + 10.0),
+                    ],
+                    PLAYHEAD,
+                    Stroke::NONE,
+                ));
+
+                if self.project.timeline.clips.is_empty() {
+                    p.text(
+                        Pos2::new(o.x + 16.0, tops[1] + TRACKS[1].2 * 0.5),
+                        Align2::LEFT_CENTER,
+                        "Double-click a clip in the media pool to start the timeline.",
+                        FontId::proportional(12.5),
+                        Color32::from_gray(105),
+                    );
+                }
+            });
         });
     }
 }
@@ -817,14 +1042,26 @@ impl eframe::App for App {
 
         self.top_bar(ctx);
         self.bottom_bar(ctx);
+        let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {
-                egui::SidePanel::left("library").default_width(280.0).show(ctx, |ui| self.library(ui, ctx));
-                egui::TopBottomPanel::bottom("timeline").resizable(true).default_height(260.0).show(ctx, |ui| self.timeline(ui));
-                egui::CentralPanel::default().show(ctx, |ui| self.viewer(ui));
+                if self.show_pool {
+                    egui::SidePanel::left("pool")
+                        .frame(flat(BG1))
+                        .default_width(290.0)
+                        .width_range(160.0..=560.0)
+                        .show(ctx, |ui| self.media_pool(ui, ctx));
+                }
+                egui::TopBottomPanel::bottom("timeline")
+                    .frame(flat(BG0))
+                    .resizable(true)
+                    .default_height(300.0)
+                    .min_height(220.0)
+                    .show(ctx, |ui| self.timeline(ui));
+                egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Library => {
-                egui::CentralPanel::default().show(ctx, |ui| self.library(ui, ctx));
+                egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.media_pool(ui, ctx));
             }
             page => {
                 let (_, name, note) = Page::ALL.into_iter().find(|(p, ..)| *p == page).unwrap();
@@ -842,4 +1079,201 @@ impl eframe::App for App {
             p.text(screen.center(), Align2::CENTER_CENTER, "Drop to import", FontId::proportional(32.0), Color32::WHITE);
         }
     }
+}
+
+// ---- drawing helpers -----------------------------------------------------
+
+/// A full-width strip of fixed height with a line under it. Returns its
+/// rectangle so the caller can place text and buttons in it.
+fn strip(ui: &mut egui::Ui, height: f32, fill: Color32) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, fill);
+    ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, LINE));
+    rect
+}
+
+/// RetroCut's own icons, drawn from simple shapes so they stay sharp at any
+/// size and need no image files.
+#[derive(Clone, Copy)]
+enum Icon {
+    Pool,
+    Play,
+    Pause,
+    ToStart,
+    ToEnd,
+    Blade,
+    Trash,
+    Left,
+    Right,
+    Undo,
+    Redo,
+    Append,
+    Connect,
+    Import,
+    Minus,
+    Plus,
+    Edit,
+    Look,
+    Motion,
+    Sound,
+    Captions,
+    Ship,
+    Film,
+    Wave,
+    Picture,
+}
+
+fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
+    let s = Stroke::new(1.5_f32, c);
+    let at = |x: f32, y: f32| Pos2::new(r.left() + r.width() * x, r.top() + r.height() * y);
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
+    };
+    let poly = |pts: &[(f32, f32)]| {
+        p.add(egui::Shape::convex_polygon(pts.iter().map(|q| at(q.0, q.1)).collect(), c, Stroke::NONE));
+    };
+    let fill = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.0, c);
+    };
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        p.rect_stroke(Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.5, s, StrokeKind::Inside);
+    };
+    // A curved arrow; `flip` mirrors it for redo.
+    let curve = |flip: bool| {
+        let fx = |x: f32| if flip { 1.0 - x } else { x };
+        let pts: Vec<Pos2> = (0..=10)
+            .map(|i| {
+                let a = std::f32::consts::PI * (1.0 - i as f32 / 10.0 * 1.2);
+                at(fx(0.55 + 0.36 * a.cos()), 0.62 - 0.36 * a.sin())
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, s));
+        poly(&[(fx(0.0), 0.36), (fx(0.42), 0.44), (fx(0.14), 0.8)]);
+    };
+    match icon {
+        Icon::Pool => {
+            fill(0.04, 0.04, 0.44, 0.44);
+            fill(0.56, 0.04, 0.96, 0.44);
+            fill(0.04, 0.56, 0.44, 0.96);
+            fill(0.56, 0.56, 0.96, 0.96);
+        }
+        Icon::Play => poly(&[(0.2, 0.06), (0.92, 0.5), (0.2, 0.94)]),
+        Icon::Pause => {
+            fill(0.16, 0.08, 0.42, 0.92);
+            fill(0.58, 0.08, 0.84, 0.92);
+        }
+        Icon::ToStart => {
+            fill(0.06, 0.12, 0.2, 0.88);
+            poly(&[(0.94, 0.12), (0.28, 0.5), (0.94, 0.88)]);
+        }
+        Icon::ToEnd => {
+            fill(0.8, 0.12, 0.94, 0.88);
+            poly(&[(0.06, 0.12), (0.72, 0.5), (0.06, 0.88)]);
+        }
+        Icon::Blade => {
+            line((0.5, 0.0), (0.5, 1.0));
+            poly(&[(0.02, 0.28), (0.36, 0.5), (0.02, 0.72)]);
+            poly(&[(0.98, 0.28), (0.64, 0.5), (0.98, 0.72)]);
+        }
+        Icon::Trash => {
+            frame(0.2, 0.3, 0.8, 1.0);
+            line((0.08, 0.2), (0.92, 0.2));
+            line((0.36, 0.05), (0.64, 0.05));
+        }
+        Icon::Left => poly(&[(0.76, 0.1), (0.2, 0.5), (0.76, 0.9)]),
+        Icon::Right => poly(&[(0.24, 0.1), (0.8, 0.5), (0.24, 0.9)]),
+        Icon::Undo => curve(false),
+        Icon::Redo => curve(true),
+        Icon::Append => {
+            fill(0.02, 0.3, 0.52, 0.7);
+            line((0.78, 0.28), (0.78, 0.72));
+            line((0.58, 0.5), (0.98, 0.5));
+        }
+        Icon::Connect => {
+            fill(0.02, 0.62, 0.98, 0.94);
+            fill(0.28, 0.08, 0.78, 0.38);
+            line((0.32, 0.38), (0.32, 0.62));
+        }
+        Icon::Import => {
+            line((0.5, 0.04), (0.5, 0.5));
+            poly(&[(0.24, 0.38), (0.76, 0.38), (0.5, 0.72)]);
+            line((0.08, 0.94), (0.92, 0.94));
+        }
+        Icon::Minus => line((0.15, 0.5), (0.85, 0.5)),
+        Icon::Plus => {
+            line((0.15, 0.5), (0.85, 0.5));
+            line((0.5, 0.15), (0.5, 0.85));
+        }
+        Icon::Edit => {
+            fill(0.04, 0.1, 0.7, 0.32);
+            fill(0.3, 0.4, 0.96, 0.62);
+            fill(0.04, 0.7, 0.5, 0.92);
+        }
+        Icon::Look => {
+            p.circle_stroke(r.center(), r.width() * 0.44, s);
+            p.circle_filled(r.center(), r.width() * 0.16, c);
+        }
+        Icon::Motion => poly(&[(0.5, 0.02), (0.98, 0.5), (0.5, 0.98), (0.02, 0.5)]),
+        Icon::Sound => {
+            fill(0.06, 0.42, 0.24, 0.94);
+            fill(0.31, 0.08, 0.49, 0.94);
+            fill(0.56, 0.3, 0.74, 0.94);
+            fill(0.81, 0.58, 0.98, 0.94);
+        }
+        Icon::Captions => {
+            frame(0.0, 0.14, 1.0, 0.86);
+            line((0.2, 0.42), (0.8, 0.42));
+            line((0.2, 0.62), (0.58, 0.62));
+        }
+        Icon::Ship => {
+            line((0.5, 0.66), (0.5, 0.2));
+            poly(&[(0.24, 0.34), (0.76, 0.34), (0.5, 0.0)]);
+            line((0.08, 0.94), (0.92, 0.94));
+        }
+        Icon::Film => {
+            frame(0.02, 0.14, 0.98, 0.86);
+            poly(&[(0.38, 0.32), (0.7, 0.5), (0.38, 0.68)]);
+        }
+        Icon::Wave => {
+            for (i, h) in [0.3, 0.7, 1.0, 0.5, 0.85, 0.4, 0.2].into_iter().enumerate() {
+                let x = 0.04 + i as f32 * 0.14;
+                fill(x, 0.5 - h * 0.45, x + 0.08, 0.5 + h * 0.45);
+            }
+        }
+        Icon::Picture => {
+            frame(0.02, 0.12, 0.98, 0.88);
+            poly(&[(0.14, 0.76), (0.42, 0.4), (0.7, 0.76)]);
+            p.circle_filled(at(0.72, 0.36), r.width() * 0.07, c);
+        }
+    }
+}
+
+/// An icon button drawn at a rectangle the caller chose. Returns true when
+/// clicked. `on` lights it up in the accent colour.
+fn icon_at(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: Icon, tip: &str, enabled: bool, on: bool) -> bool {
+    let resp = ui.interact(rect, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    if enabled && resp.hovered() {
+        p.rect_filled(rect, 3.0, Color32::from_white_alpha(20));
+    }
+    let colour = if !enabled {
+        Color32::from_gray(76)
+    } else if on {
+        ACCENT
+    } else if resp.hovered() {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(188)
+    };
+    let side = (rect.width().min(rect.height()) - 9.0).max(8.0);
+    paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(side)), colour);
+    let clicked = resp.clicked();
+    resp.on_hover_text(tip);
+    enabled && clicked
+}
+
+/// An icon button placed by the normal layout.
+fn icon_btn(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, on: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::hover());
+    icon_at(ui, rect, tip, icon, tip, enabled, on)
 }
