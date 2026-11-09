@@ -1,0 +1,17 @@
+[package]
+name = "retrocut-app"
+description = "RetroCut desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "retrocut"
+path = "src/main.rs"
+
+[dependencies]
+retrocut-core = { path = "../retrocut-core" }
+retrocut-media = { path = "../retrocut-media" }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
+rfd = "0.15"

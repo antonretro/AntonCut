@@ -1,0 +1,16 @@
+//! RetroCut core: time, the magnetic timeline, formats and the project file.
+//!
+//! Nothing in here touches the GPU, ffmpeg or the UI, so it can be tested fast
+//! and reused by the app, the exporter and the MCP server.
+
+pub mod format;
+pub mod history;
+pub mod project;
+pub mod time;
+pub mod timeline;
+
+pub use format::Format;
+pub use history::History;
+pub use project::{MediaItem, Project, ProjectError};
+pub use time::Time;
+pub use timeline::{Clip, ClipId, Connected, EditError, MediaId, Span, Timeline};

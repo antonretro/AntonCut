@@ -1,0 +1,11 @@
+[package]
+name = "retrocut-core"
+description = "RetroCut project and magnetic timeline model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
