@@ -356,6 +356,34 @@ Tools:
 
 ---
 
+## 13b. Playback status and next speed work
+
+Milestone 1 first pass (done): ffmpeg decodes through a pipe, the sound card
+clock drives the picture, and the paused viewer keeps only the newest scrub
+request.
+
+Measured so far:
+- warm start about 0.5 s on DirectX 12
+- a cut 1.3 s into a clip (off a keyframe) lands on the exact frame (automated
+  test)
+- on-screen frame matches the playhead to within one frame at 60 fps
+
+Next, in this order, each one only if the benchmark shows it is needed:
+1. **Scrub benchmark**: time from a seek to the correct frame on screen, on a
+   real gameplay recording. Target: under 50 ms for 95% of seeks.
+2. **Frame cache** around the playhead, biased toward the scrub direction.
+3. **Editing proxies** with every frame independently decodable, made in the
+   background for footage that seeks slowly. Show the proxy while dragging and
+   refine from the original on release, keeping the timestamp mapping so both
+   land on the same cut.
+4. **Link ffmpeg directly and keep frames on the GPU**, to remove the pipe
+   copy and the short hitch at cuts, and to lift the 960x540 preview cap.
+5. Compare dropped frames and seek latency against Resolve on the same 4K
+   clip with matching preview settings.
+
+Timeline edits never wait for the decoder: an edit updates the timeline at
+once and the viewer catches up on its own thread.
+
 ## 14. Milestones (build in order, commit after each)
 
 | # | Milestone | Done when |

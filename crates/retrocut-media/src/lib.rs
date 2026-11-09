@@ -66,11 +66,13 @@ struct RawFormat {
     format_name: Option<String>,
 }
 
-fn ffprobe_path() -> PathBuf {
-    let exe = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+/// Where an ffmpeg tool (`"ffmpeg"` or `"ffprobe"`) lives: next to the app
+/// first, then on PATH.
+pub fn tool_path(name: &str) -> PathBuf {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     if let Ok(me) = std::env::current_exe() {
         if let Some(dir) = me.parent() {
-            for p in [dir.join(exe), dir.join("ffmpeg").join(exe)] {
+            for p in [dir.join(&exe), dir.join("ffmpeg").join(&exe)] {
                 if p.is_file() {
                     return p;
                 }
@@ -78,6 +80,18 @@ fn ffprobe_path() -> PathBuf {
         }
     }
     PathBuf::from(exe)
+}
+
+/// A command for an ffmpeg tool that never flashes a console window.
+pub fn command(name: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(tool_path(name));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
 }
 
 /// "60000/1001" -> 59.94
@@ -93,13 +107,8 @@ fn rate(s: &Option<String>) -> f64 {
 }
 
 pub fn probe(path: &Path) -> Result<MediaInfo, ProbeError> {
-    let mut cmd = Command::new(ffprobe_path());
+    let mut cmd = command("ffprobe");
     cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]).arg(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-    }
     let out = cmd.output().map_err(|_| ProbeError::NoFfprobe)?;
     if !out.status.success() {
         return Err(ProbeError::Unreadable(String::from_utf8_lossy(&out.stderr).trim().to_string()));

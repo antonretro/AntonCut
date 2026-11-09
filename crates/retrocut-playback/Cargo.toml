@@ -1,0 +1,11 @@
+[package]
+name = "retrocut-playback"
+description = "RetroCut preview playback: timeline plan, ffmpeg decode, audio clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+retrocut-core = { path = "../retrocut-core" }
+retrocut-media = { path = "../retrocut-media" }
+cpal = "0.15"

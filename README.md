@@ -7,7 +7,7 @@ retro game footage, decomp devlogs, narrated videos and Shorts.
 - **One edit, many formats**: YouTube, Shorts, Reels, Instagram, TikTok.
 - **Fast**: native Rust + GPU, opens in well under a second.
 
-Status: **milestone 0** (early). See [PLAN.md](PLAN.md) for the full roadmap.
+Status: **milestone 1** (early). See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## What works now
 
@@ -17,9 +17,16 @@ Status: **milestone 0** (early). See [PLAN.md](PLAN.md) for the full roadmap.
   connected clips, unlimited undo/redo (Ctrl+Z / Ctrl+Y).
 - Format switcher (the viewer changes shape).
 - Save and open `.rcproj` projects (Ctrl+S / Ctrl+O).
+- **Playback with sound** (Space): the sound card's clock drives the picture,
+  all audio clips are mixed, and small retro sources are scaled up with sharp
+  pixels. Click or drag in the timeline to scrub while paused.
 
-Not yet: video playback (milestone 1), export (milestone 4), captions
-(milestone 5).
+Playback limits for now: the preview is capped at 960×540, connected video
+clips cover the storyline instead of being composited, and frames come from
+ffmpeg through a pipe (needs `ffmpeg` on PATH), so cuts between clips can
+hitch briefly.
+
+Not yet: export (milestone 4), captions (milestone 5).
 
 ## Build
 

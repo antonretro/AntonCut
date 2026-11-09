@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/retrocut-core", "crates/retrocut-media", "crates/retrocut-app"]
+members = [
+    "crates/retrocut-core",
+    "crates/retrocut-media",
+    "crates/retrocut-playback",
+    "crates/retrocut-app",
+]
 
 [workspace.package]
 version = "0.0.1"

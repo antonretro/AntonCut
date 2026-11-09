@@ -1,15 +1,16 @@
 //! RetroCut desktop app (milestone 0): window, pages, library with drag and
 //! drop import, format switcher and the magnetic timeline.
 //!
-//! Video playback is milestone 1, so the viewer only shows the canvas shape
-//! and which clip is under the playhead.
+//! Milestone 1 adds preview playback with sound (Space to play and pause).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, History, MediaId, MediaItem, Project, Time, Timeline};
+use retrocut_playback::Player;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Instant;
 
 const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
@@ -59,6 +60,17 @@ struct App {
     rx: Receiver<Probed>,
     started: Instant,
     first_frame_ms: Option<u128>,
+    player: Player,
+    /// The frame on screen in the viewer.
+    texture: Option<egui::TextureHandle>,
+    /// Goes up on every timeline change, so the viewer knows to refresh.
+    rev: u64,
+    /// The (playhead, rev) the viewer last asked a frame for.
+    shown: Option<(Time, u64)>,
+    /// Dev flags: `--timeline` puts imported files on the timeline,
+    /// `--play` starts playback once they are in.
+    auto_timeline: bool,
+    auto_play: bool,
 }
 
 fn main() -> eframe::Result {
@@ -100,9 +112,25 @@ fn main() -> eframe::Result {
                 rx,
                 started,
                 first_frame_ms: None,
+                player: {
+                    let ctx = cc.egui_ctx.clone();
+                    Player::new(Arc::new(move || ctx.request_repaint()))
+                },
+                texture: None,
+                rev: 0,
+                shown: None,
+                auto_timeline: false,
+                auto_play: false,
             };
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
-            let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+            let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+            let mut flag = |name: &str| {
+                let n = args.len();
+                args.retain(|a| a.as_os_str() != name);
+                args.len() != n
+            };
+            app.auto_timeline = flag("--timeline");
+            app.auto_play = flag("--play");
             match args.first() {
                 Some(p) if p.extension().is_some_and(|e| e == "rcproj") => app.open(p.clone()),
                 _ => app.import(args, &cc.egui_ctx),
@@ -164,9 +192,13 @@ impl App {
             match result {
                 Ok(item) => {
                     let name = item.name.clone();
-                    self.lib_selected = Some(self.project.add_media(item));
+                    let id = self.project.add_media(item);
+                    self.lib_selected = Some(id);
                     self.dirty = true;
                     self.status = format!("Imported {name}");
+                    if self.auto_timeline {
+                        self.append_media(id);
+                    }
                 }
                 Err((path, why)) => {
                     self.status = format!("Could not import {}: {why}", path.display());
@@ -178,7 +210,9 @@ impl App {
     fn open(&mut self, path: PathBuf) {
         match Project::load(&path) {
             Ok(p) => {
+                self.player.pause();
                 self.project = p;
+                self.rev += 1;
                 self.history.clear();
                 self.selected = None;
                 self.lib_selected = None;
@@ -218,10 +252,12 @@ impl App {
     /// Run an edit. If it works it becomes one undo step; if not, the
     /// timeline is untouched and the reason shows in the status bar.
     fn edit<R>(&mut self, what: &str, f: impl FnOnce(&mut Timeline) -> Result<R, EditError>) -> Option<R> {
+        self.stop_playback();
         let before = self.project.timeline.clone();
         match f(&mut self.project.timeline) {
             Ok(r) => {
                 self.history.record(before);
+                self.rev += 1;
                 self.dirty = true;
                 self.status = what.to_string();
                 Some(r)
@@ -284,7 +320,9 @@ impl App {
     }
 
     fn undo(&mut self) {
+        self.stop_playback();
         if self.history.undo(&mut self.project.timeline) {
+            self.rev += 1;
             self.status = "Undo".into();
             self.dirty = true;
             self.selected = None;
@@ -292,7 +330,9 @@ impl App {
     }
 
     fn redo(&mut self) {
+        self.stop_playback();
         if self.history.redo(&mut self.project.timeline) {
+            self.rev += 1;
             self.status = "Redo".into();
             self.dirty = true;
             self.selected = None;
@@ -302,6 +342,87 @@ impl App {
     fn pick_files(&mut self, ctx: &egui::Context) {
         if let Some(files) = rfd::FileDialog::new().pick_files() {
             self.import(files, ctx);
+        }
+    }
+
+    // ---- playback --------------------------------------------------------
+
+    fn new_project(&mut self) {
+        self.player.pause();
+        self.project = Project::default();
+        self.history.clear();
+        self.path = None;
+        self.dirty = false;
+        self.selected = None;
+        self.lib_selected = None;
+        self.playhead = Time::ZERO;
+        self.rev += 1;
+        self.status = "New project".into();
+    }
+
+    /// Pause, leaving the playhead where playback had got to.
+    fn stop_playback(&mut self) {
+        if let Some(at) = self.player.pause() {
+            self.playhead = at;
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        if self.player.is_playing() {
+            self.stop_playback();
+            return;
+        }
+        let plan = retrocut_playback::plan(&self.project);
+        if plan.duration <= Time::ZERO {
+            self.status = "Nothing to play yet.".into();
+            return;
+        }
+        if self.playhead >= plan.duration {
+            self.playhead = Time::ZERO;
+        }
+        self.player.play(plan, self.playhead);
+    }
+
+    /// Move the playhead by hand. This pauses, so dragging scrubs.
+    fn seek(&mut self, to: Time) {
+        self.stop_playback();
+        self.playhead = to;
+    }
+
+    /// Once per UI frame: follow playback, or refresh the paused frame, and
+    /// put any new frame on screen.
+    fn tick(&mut self, ctx: &egui::Context) {
+        if self.auto_play && self.pending == 0 && !self.project.timeline.clips.is_empty() {
+            self.auto_play = false;
+            self.toggle_play();
+        }
+        if self.player.is_playing() {
+            self.playhead = self.player.position();
+            if self.player.ended() {
+                self.player.pause();
+                self.playhead = self.project.timeline.duration();
+            }
+            ctx.request_repaint();
+        } else if self.shown != Some((self.playhead, self.rev)) {
+            self.shown = Some((self.playhead, self.rev));
+            let plan = retrocut_playback::plan(&self.project);
+            self.player.show(&plan, self.playhead);
+        }
+        if let Some(frame) = self.player.poll() {
+            if frame.is_blank() {
+                self.texture = None;
+            } else {
+                let image = egui::ColorImage::from_rgba_premultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba,
+                );
+                // Small (retro) sources are scaled up with sharp pixels.
+                let options = if frame.width < 640 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+                match &mut self.texture {
+                    Some(tex) => tex.set(image, options),
+                    None => self.texture = Some(ctx.load_texture("viewer", image, options)),
+                }
+            }
         }
     }
 
@@ -327,6 +448,9 @@ impl App {
                 i.key_pressed(Key::End),
             )
         });
+        if ctx.input(|i| i.key_pressed(Key::Space)) {
+            self.toggle_play();
+        }
         if del {
             self.delete_selected();
         }
@@ -355,10 +479,10 @@ impl App {
             self.nudge(1);
         }
         if home {
-            self.playhead = Time::ZERO;
+            self.seek(Time::ZERO);
         }
         if end {
-            self.playhead = self.project.timeline.duration();
+            self.seek(self.project.timeline.duration());
         }
     }
 
@@ -375,19 +499,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New project").clicked() {
-                        *self = App {
-                            project: Project::default(),
-                            history: History::default(),
-                            path: None,
-                            dirty: false,
-                            selected: None,
-                            lib_selected: None,
-                            playhead: Time::ZERO,
-                            status: "New project".into(),
-                            tx: self.tx.clone(),
-                            rx: std::mem::replace(&mut self.rx, channel().1),
-                            ..*self
-                        };
+                        self.new_project();
                         ui.close_menu();
                     }
                     if ui.button("Open…   Ctrl+O").clicked() {
@@ -498,7 +610,7 @@ impl App {
 
     fn viewer(&mut self, ui: &mut egui::Ui) {
         let f = self.project.format().clone();
-        let avail = ui.available_rect_before_wrap().shrink(12.0);
+        let avail = ui.available_rect_before_wrap().shrink(16.0);
         let (w, h) = if avail.width() / avail.height() > f.aspect() {
             (avail.height() * f.aspect(), avail.height())
         } else {
@@ -508,19 +620,25 @@ impl App {
         let p = ui.painter();
         p.rect_filled(canvas, 2.0, Color32::BLACK);
         p.rect_stroke(canvas, 2.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Outside);
-        let under = self.project.timeline.span_at(self.playhead).and_then(|s| self.project.timeline.clip(s.id));
-        let text = match under {
-            Some(c) => format!("{}\n{}", c.name, (c.source_in + self.playhead
-                - self.project.timeline.span_of(c.id).map(|s| s.start).unwrap_or_default()).timecode()),
-            None => "No clip here".into(),
-        };
-        p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), Color32::from_gray(200));
+        match &self.texture {
+            Some(tex) => {
+                // Fit the frame inside the canvas, keeping its shape.
+                let size = tex.size_vec2();
+                let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
+                let rect = Rect::from_center_size(canvas.center(), size * scale);
+                p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                let text = if self.project.timeline.clips.is_empty() { "Add a clip to the timeline" } else { "No picture here" };
+                p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(18.0), Color32::from_gray(140));
+            }
+        }
         p.text(
-            canvas.center_bottom() - Vec2::new(0.0, 10.0),
-            Align2::CENTER_BOTTOM,
-            format!("{} · {}×{} · video playback arrives in milestone 1", f.name, f.width, f.height),
-            FontId::proportional(12.0),
-            Color32::from_gray(120),
+            canvas.left_bottom() + Vec2::new(0.0, 3.0),
+            Align2::LEFT_TOP,
+            format!("{} · {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { " · no sound device" }),
+            FontId::proportional(11.0),
+            Color32::from_gray(110),
         );
         ui.allocate_rect(avail, Sense::hover());
     }
@@ -537,6 +655,11 @@ impl App {
                 .clicked()
             {
                 self.connect_media(lib.unwrap());
+            }
+            ui.separator();
+            let label = if self.player.is_playing() { "⏸ Pause" } else { "▶ Play" };
+            if ui.button(label).on_hover_text("Space").clicked() {
+                self.toggle_play();
             }
             ui.separator();
             if ui.button("Split  B").clicked() {
@@ -651,7 +774,7 @@ impl App {
 
             if let Some(pos) = click {
                 let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
-                self.playhead = Time::from_secs(secs as f64);
+                self.seek(Time::from_secs(secs as f64));
                 if resp.clicked() {
                     self.selected = hit;
                 }
@@ -685,6 +808,7 @@ impl eframe::App for App {
             self.import(dropped, ctx);
         }
         self.shortcuts(ctx);
+        self.tick(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{}{} — RetroCut",
             self.project.name,
