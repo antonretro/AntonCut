@@ -21,6 +21,10 @@ Status: **milestone 1** (early). See [PLAN.md](PLAN.md) for the full roadmap.
   all audio clips are mixed, and small retro sources are scaled up with sharp
   pixels. Click or drag in the timeline to scrub while paused.
 
+- **Thumbnails and waveforms**: media pool tiles show a real picture, video
+  clips show a filmstrip and audio clips show their waveform. They are made
+  in the background after import.
+
 Playback limits for now: the preview is capped at 960×540, connected video
 clips cover the storyline instead of being composited, and frames come from
 ffmpeg through a pipe (needs `ffmpeg` on PATH), so cuts between clips can

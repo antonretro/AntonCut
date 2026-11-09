@@ -1,6 +1,8 @@
 //! Reads what a media file is (length, size, frame rate, codecs) by running
 //! `ffprobe`. ffprobe is found next to the app first, then on PATH.
 
+pub mod thumbs;
+
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;

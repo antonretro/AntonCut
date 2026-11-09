@@ -7,9 +7,12 @@
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, History, MediaId, MediaItem, Project, Time, Timeline};
+use retrocut_media::thumbs;
 use retrocut_playback::Player;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -25,6 +28,7 @@ const DIM: Color32 = Color32::from_rgb(128, 128, 136);
 const CLIP_VIDEO: Color32 = Color32::from_rgb(58, 108, 172);
 const CLIP_AUDIO: Color32 = Color32::from_rgb(48, 136, 92);
 const CLIP_STILL: Color32 = Color32::from_rgb(138, 92, 176);
+const WAVE: Color32 = Color32::from_rgb(150, 232, 186); // waveform on audio clips
 const STILL_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -95,6 +99,17 @@ struct App {
     show_pool: bool,
     /// Text typed in the media pool search box.
     lib_filter: String,
+    /// Thumbnails along each video file (or one for a still), filled in by
+    /// the background worker.
+    strips: HashMap<MediaId, Vec<Option<egui::TextureHandle>>>,
+    /// Waveform peaks for each file with sound.
+    waves: HashMap<MediaId, Vec<f32>>,
+    /// Goes up when a different project is loaded, so late results for the
+    /// old one are dropped.
+    epoch: u64,
+    epoch_live: Arc<AtomicU64>,
+    asset_tx: Sender<AssetJob>,
+    asset_rx: Receiver<Asset>,
 }
 
 fn main() -> eframe::Result {
@@ -120,6 +135,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             style(&cc.egui_ctx);
             let (tx, rx) = channel();
+            let epoch_live = Arc::new(AtomicU64::new(0));
+            let (asset_tx, asset_rx) = asset_worker(cc.egui_ctx.clone(), epoch_live.clone());
             let mut app = App {
                 project: Project::default(),
                 history: History::default(),
@@ -147,6 +164,12 @@ fn main() -> eframe::Result {
                 auto_play: false,
                 show_pool: true,
                 lib_filter: String::new(),
+                strips: HashMap::new(),
+                waves: HashMap::new(),
+                epoch: 0,
+                epoch_live,
+                asset_tx,
+                asset_rx,
             };
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
             let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -234,7 +257,11 @@ impl App {
             match result {
                 Ok(item) => {
                     let name = item.name.clone();
+                    let known = self.project.media.len();
                     let id = self.project.add_media(item);
+                    if self.project.media.len() > known {
+                        self.queue_assets(id);
+                    }
                     self.lib_selected = Some(id);
                     self.dirty = true;
                     self.status = format!("Imported {name}");
@@ -254,6 +281,7 @@ impl App {
             Ok(p) => {
                 self.player.pause();
                 self.project = p;
+                self.reset_assets();
                 self.rev += 1;
                 self.history.clear();
                 self.selected = None;
@@ -387,11 +415,61 @@ impl App {
         }
     }
 
+    // ---- thumbnails and waveforms ----------------------------------------
+
+    /// Ask the background worker for a file's thumbnails and waveform.
+    fn queue_assets(&self, id: MediaId) {
+        let Some(m) = self.project.media(id) else { return };
+        self.asset_tx
+            .send(AssetJob {
+                epoch: self.epoch,
+                id,
+                path: m.path.clone(),
+                still: m.still,
+                has_video: m.has_video,
+                has_audio: m.has_audio,
+                secs: m.duration.secs(),
+                size: (m.width, m.height),
+            })
+            .ok();
+    }
+
+    /// A different project was loaded: drop the old pictures and make new ones.
+    fn reset_assets(&mut self) {
+        self.epoch += 1;
+        self.epoch_live.store(self.epoch, Relaxed);
+        self.strips.clear();
+        self.waves.clear();
+        for m in &self.project.media {
+            self.queue_assets(m.id);
+        }
+    }
+
+    fn collect_assets(&mut self, ctx: &egui::Context) {
+        while let Ok(asset) = self.asset_rx.try_recv() {
+            match asset {
+                Asset::Thumb { epoch, id, index, count, size, rgba } if epoch == self.epoch => {
+                    let image = egui::ColorImage::from_rgba_premultiplied([size.0 as usize, size.1 as usize], &rgba);
+                    let tex = ctx.load_texture(format!("thumb-{id}-{index}"), image, egui::TextureOptions::LINEAR);
+                    let strip = self.strips.entry(id).or_insert_with(|| vec![None; count]);
+                    if let Some(slot) = strip.get_mut(index) {
+                        *slot = Some(tex);
+                    }
+                }
+                Asset::Wave { epoch, id, peaks } if epoch == self.epoch => {
+                    self.waves.insert(id, peaks);
+                }
+                _ => {} // for a project that is no longer open
+            }
+        }
+    }
+
     // ---- playback --------------------------------------------------------
 
     fn new_project(&mut self) {
         self.player.pause();
         self.project = Project::default();
+        self.reset_assets();
         self.history.clear();
         self.path = None;
         self.dirty = false;
@@ -450,6 +528,7 @@ impl App {
             let plan = retrocut_playback::plan(&self.project);
             self.player.show(&plan, self.playhead);
         }
+        self.collect_assets(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
                 self.texture = None;
@@ -681,11 +760,26 @@ impl App {
                             (CLIP_AUDIO, Icon::Wave)
                         };
                         p.rect_filled(thumb, 3.0, tint.linear_multiply(0.22));
-                        paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
+                        let poster = self.strips.get(&m.id).and_then(|s| s.iter().flatten().next());
+                        if let Some(tex) = poster {
+                            paint_cover(p, tex, thumb.shrink(1.0));
+                        } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
+                            // The whole file's waveform across the tile.
+                            let body = thumb.shrink2(Vec2::new(6.0, 10.0));
+                            let pps = body.width() / (m.duration.secs() as f32).max(0.01);
+                            paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5));
+                        } else {
+                            paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
+                        }
                         let on = self.lib_selected == Some(m.id);
                         let edge = if on { Stroke::new(2.0_f32, ACCENT) } else if resp.hovered() { Stroke::new(1.0_f32, Color32::from_gray(120)) } else { Stroke::new(1.0_f32, LINE) };
                         p.rect_stroke(thumb, 3.0, edge, StrokeKind::Inside);
-                        p.text(thumb.right_bottom() - Vec2::new(5.0, 4.0), Align2::RIGHT_BOTTOM, m.duration.timecode(), FontId::monospace(10.0), TEXT);
+                        p.rect_filled(
+                            Rect::from_min_max(thumb.right_bottom() - Vec2::new(57.0, 18.0), thumb.right_bottom() - Vec2::new(2.0, 2.0)),
+                            2.0,
+                            Color32::from_black_alpha(165),
+                        );
+                        p.text(thumb.right_bottom() - Vec2::new(5.0, 4.0), Align2::RIGHT_BOTTOM, m.duration.timecode(), FontId::monospace(10.0), Color32::WHITE);
                         if m.vfr {
                             p.text(thumb.left_top() + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, "VFR", FontId::proportional(9.5), Color32::from_rgb(255, 200, 80));
                         }
@@ -881,6 +975,7 @@ impl App {
 
             egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink(false).show(ui, |ui| {
                 let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), height);
+                let view = ui.clip_rect();
                 let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
                 let o = resp.rect.min;
                 let x_of = |t: Time| o.x + t.secs() as f32 * pps;
@@ -949,15 +1044,23 @@ impl App {
                 // Storyline: picture on V1, its sound on A1, always edge to edge.
                 for s in self.project.timeline.spans() {
                     let c = &self.project.timeline.clips[s.index];
-                    let (video, audio, still) = match self.project.media(c.media) {
-                        Some(m) => (m.has_video, m.has_audio, m.still),
-                        None => (true, false, false),
+                    let (video, audio, still, secs) = match self.project.media(c.media) {
+                        Some(m) => (m.has_video, m.has_audio, m.still, m.duration.secs()),
+                        None => (true, false, false, 0.0),
                     };
                     let on = self.selected == Some(c.id);
                     for (lane, show, fill) in [(1, video, if still { CLIP_STILL } else { CLIP_VIDEO }), (2, audio, CLIP_AUDIO)] {
                         if show {
                             let rect = lane_rect(lane, s.start, s.end);
                             draw(rect, &c.name, fill, on);
+                            let body = clip_body(rect);
+                            if lane == 1 {
+                                if let Some(strip) = self.strips.get(&c.media) {
+                                    paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                                }
+                            } else if let Some(peaks) = self.waves.get(&c.media) {
+                                paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
+                            }
                             if click.is_some_and(|pos| rect.contains(pos)) {
                                 hit = Some(c.id);
                             }
@@ -977,6 +1080,15 @@ impl App {
                     };
                     let rect = lane_rect(if above { 0 } else { 3 }, start, start + c.duration);
                     draw(rect, &c.name, fill.linear_multiply(0.85), self.selected == Some(c.id));
+                    let body = clip_body(rect);
+                    if above {
+                        if let Some(strip) = self.strips.get(&c.media) {
+                            let secs = m.map_or(0.0, |m| m.duration.secs());
+                            paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                        }
+                    } else if let Some(peaks) = self.waves.get(&c.media) {
+                        paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
+                    }
                     let x = rect.left() + 1.0;
                     let stem = if above { [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() + 3.0)] } else { [Pos2::new(x, rect.top() - 3.0), Pos2::new(x, rect.top() + 2.0)] };
                     p.line_segment(stem, Stroke::new(2.0_f32, Color32::from_gray(200)));
@@ -1276,4 +1388,141 @@ fn icon_at(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: Icon, tip:
 fn icon_btn(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, on: bool) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::hover());
     icon_at(ui, rect, tip, icon, tip, enabled, on)
+}
+
+// ---- thumbnails and waveforms --------------------------------------------
+
+/// Thumbnails made per video file, spread evenly along its length.
+const THUMBS: usize = 12;
+const THUMB_HEIGHT: u32 = 54;
+
+struct AssetJob {
+    epoch: u64,
+    id: MediaId,
+    path: PathBuf,
+    still: bool,
+    has_video: bool,
+    has_audio: bool,
+    secs: f64,
+    size: (u32, u32),
+}
+
+enum Asset {
+    Thumb { epoch: u64, id: MediaId, index: usize, count: usize, size: (u32, u32), rgba: Vec<u8> },
+    Wave { epoch: u64, id: MediaId, peaks: Vec<f32> },
+}
+
+/// One background thread that makes thumbnails and waveforms, a file at a
+/// time, so importing a folder never starts dozens of ffmpeg processes.
+/// Work for a project that has since been closed is skipped.
+fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, Receiver<Asset>) {
+    let (job_tx, job_rx) = channel::<AssetJob>();
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for job in job_rx {
+            let stale = || live.load(Relaxed) != job.epoch;
+            let count = if job.still { 1 } else { THUMBS };
+            let size = thumbs::thumb_size(job.size.0, job.size.1, THUMB_HEIGHT);
+            let thumb = |index: usize| {
+                let at = (index as f64 + 0.5) / count as f64 * job.secs;
+                if let Some(rgba) = thumbs::thumbnail(&job.path, job.still, at, size) {
+                    tx.send(Asset::Thumb { epoch: job.epoch, id: job.id, index, count, size, rgba }).ok();
+                    ctx.request_repaint();
+                }
+            };
+            // First picture, then the waveform, then the rest of the strip,
+            // so something useful shows up quickly.
+            if job.has_video && !stale() {
+                thumb(0);
+            }
+            if job.has_audio && !stale() {
+                if let Some(peaks) = thumbs::waveform(&job.path) {
+                    tx.send(Asset::Wave { epoch: job.epoch, id: job.id, peaks }).ok();
+                    ctx.request_repaint();
+                }
+            }
+            if job.has_video {
+                for index in 1..count {
+                    if stale() {
+                        break;
+                    }
+                    thumb(index);
+                }
+            }
+        }
+    });
+    (job_tx, rx)
+}
+
+/// The part of a timeline clip under its title band.
+fn clip_body(lane: Rect) -> Rect {
+    let r = lane.shrink2(Vec2::new(0.5, 2.0));
+    Rect::from_min_max(Pos2::new(r.left() + 2.0, r.top() + 15.0), r.max - Vec2::new(2.0, 2.0))
+}
+
+/// Tiles thumbnails along a video clip, each showing the source moment under
+/// it. Only the part inside `view` is drawn.
+fn paint_filmstrip(
+    p: &egui::Painter,
+    body: Rect,
+    view: Rect,
+    strip: &[Option<egui::TextureHandle>],
+    source_in: f64,
+    media_secs: f64,
+    pps: f32,
+) {
+    let Some(first) = strip.iter().flatten().next() else { return };
+    let visible = body.intersect(view);
+    if visible.width() <= 0.0 || body.height() < 6.0 {
+        return;
+    }
+    let size = first.size_vec2();
+    let w = (body.height() * size.x / size.y).max(8.0);
+    let p = p.with_clip_rect(visible);
+    let mut x = body.left() + ((visible.left() - body.left()) / w).floor().max(0.0) * w;
+    while x < visible.right() {
+        let t = source_in + ((x + w * 0.5 - body.left()) / pps) as f64;
+        let i = if media_secs > 0.0 { (t / media_secs * strip.len() as f64) as usize } else { 0 };
+        let tex = strip[i.min(strip.len() - 1)].as_ref().unwrap_or(first);
+        let rect = Rect::from_min_size(Pos2::new(x, body.top()), Vec2::new(w, body.height()));
+        p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        x += w;
+    }
+}
+
+/// Draws a waveform one pixel column at a time. Levels are shown on a
+/// square-root scale so quiet speech is still visible.
+fn paint_wave(p: &egui::Painter, body: Rect, view: Rect, peaks: &[f32], source_in: f64, pps: f32, colour: Color32) {
+    let visible = body.intersect(view);
+    if visible.width() <= 0.0 || body.height() < 4.0 {
+        return;
+    }
+    let rate = thumbs::WAVE_RATE as f64;
+    let (mid, half) = (body.center().y, body.height() * 0.5);
+    let per_px = (rate / pps as f64).max(1.0);
+    let mut x = visible.left().floor();
+    while x < visible.right() {
+        let a = (source_in + ((x - body.left()) / pps) as f64) * rate;
+        let (a, b) = (a.max(0.0) as usize, ((a + per_px).max(0.0) as usize).min(peaks.len()));
+        if a < b {
+            let peak = peaks[a..b].iter().fold(0f32, |m, v| m.max(*v));
+            let h = (peak.sqrt() * half).max(0.5);
+            p.line_segment([Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)], Stroke::new(1.0_f32, colour));
+        }
+        x += 1.0;
+    }
+}
+
+/// Draws a texture so it fills `rect`, cropping the edges that don't fit.
+fn paint_cover(p: &egui::Painter, tex: &egui::TextureHandle, rect: Rect) {
+    let size = tex.size_vec2();
+    let (ta, ra) = (size.x / size.y, rect.width() / rect.height());
+    let uv = if ta > ra {
+        let w = ra / ta;
+        Rect::from_min_max(Pos2::new(0.5 - w / 2.0, 0.0), Pos2::new(0.5 + w / 2.0, 1.0))
+    } else {
+        let h = ta / ra;
+        Rect::from_min_max(Pos2::new(0.0, 0.5 - h / 2.0), Pos2::new(1.0, 0.5 + h / 2.0))
+    };
+    p.image(tex.id(), rect, uv, Color32::WHITE);
 }
