@@ -30,7 +30,29 @@ clips cover the storyline instead of being composited, and frames come from
 ffmpeg through a pipe (needs `ffmpeg` on PATH), so cuts between clips can
 hitch briefly.
 
-Not yet: export (milestone 4), captions (milestone 5).
+Also working:
+- **Library page**: link footage folders (your Videos folder is linked on
+  first run). Files are listed newest first and stay where they are.
+- **Recent projects** in File > Open recent and on the Library page.
+- **Backdrop**: a picture shown behind footage that doesn't fill the frame,
+  in the preview and in the export.
+- **Ship page**: export the timeline to an MP4 in the active format (x264 or
+  NVIDIA). First version: one ffmpeg run, so very long edits (roughly 100+
+  cuts) can hit the command length limit.
+
+Not yet: captions (milestone 5), and the Look, Motion and Sound pages.
+
+## Use it from an AI assistant (MCP)
+
+`retrocut --mcp` is an MCP server on stdin/stdout. Its tools open and save
+projects, search the linked libraries, import media, cut, trim, move and
+delete clips, set the format and backdrop, render a frame to look at, and
+export. Changes are saved to the project file, and a RetroCut window with
+that project open reloads it, so edits show up live.
+
+```bash
+claude mcp add retrocut -- "C:/path/to/retrocut.exe" --mcp
+```
 
 ## Build
 

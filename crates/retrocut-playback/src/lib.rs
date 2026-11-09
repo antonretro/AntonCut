@@ -10,6 +10,7 @@
 
 mod audio;
 pub mod decode;
+pub mod export;
 mod plan;
 mod player;
 

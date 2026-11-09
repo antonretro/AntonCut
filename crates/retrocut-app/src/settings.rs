@@ -1,0 +1,108 @@
+//! App settings kept between runs: recent projects, the linked footage
+//! folders and the backdrop pictures. Plain JSON in the user's app-data folder.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+const MAX_RECENT: usize = 12;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Newest first.
+    pub recent: Vec<PathBuf>,
+    /// Folders the Library page lists footage from. Files stay where they are.
+    pub libraries: Vec<PathBuf>,
+    /// Pictures offered in the Backdrop menu.
+    pub backdrops: Vec<PathBuf>,
+}
+
+fn home(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_dir())
+}
+
+impl Settings {
+    pub fn file() -> PathBuf {
+        let base = home("APPDATA").or_else(|| home("HOME").map(|h| h.join(".config"))).unwrap_or_default();
+        base.join("RetroCut").join("settings.json")
+    }
+
+    /// Settings from disk. On first run the user's Videos folder is linked.
+    pub fn load() -> Settings {
+        let file = Self::file();
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            match serde_json::from_str(&text) {
+                Ok(settings) => return settings,
+                // Keep a damaged file for repair instead of saving over it.
+                Err(_) => drop(std::fs::rename(&file, file.with_extension("damaged.json"))),
+            }
+        }
+        let videos = home("USERPROFILE").or_else(|| home("HOME")).map(|h| h.join("Videos")).filter(|v| v.is_dir());
+        Settings { libraries: videos.into_iter().collect(), ..Default::default() }
+    }
+
+    pub fn save(&self) {
+        let file = Self::file();
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            std::fs::write(file, json).ok();
+        }
+    }
+
+    /// Put a project at the top of the recent list.
+    pub fn add_recent(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Returns false when the folder was already linked.
+    pub fn add_library(&mut self, dir: PathBuf) -> bool {
+        if self.libraries.contains(&dir) {
+            return false;
+        }
+        self.libraries.push(dir);
+        true
+    }
+
+    pub fn add_backdrop(&mut self, picture: PathBuf) {
+        if !self.backdrops.contains(&picture) {
+            self.backdrops.push(picture);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_list_is_newest_first_without_repeats() {
+        let mut s = Settings::default();
+        for name in ["a", "b", "a", "c"] {
+            s.add_recent(Path::new(name));
+        }
+        assert_eq!(s.recent, [PathBuf::from("c"), "a".into(), "b".into()]);
+        for i in 0..40 {
+            s.add_recent(Path::new(&i.to_string()));
+        }
+        assert_eq!(s.recent.len(), MAX_RECENT);
+    }
+
+    #[test]
+    fn a_folder_is_linked_once() {
+        let mut s = Settings::default();
+        assert!(s.add_library("D:/Videos".into()));
+        assert!(!s.add_library("D:/Videos".into()));
+        assert_eq!(s.libraries.len(), 1);
+    }
+
+    #[test]
+    fn old_settings_files_still_load() {
+        let s: Settings = serde_json::from_str(r#"{"recent":["x.rcproj"]}"#).unwrap();
+        assert_eq!(s.recent.len(), 1);
+        assert!(s.libraries.is_empty());
+    }
+}

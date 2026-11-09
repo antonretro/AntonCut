@@ -32,6 +32,10 @@ pub struct Project {
     pub timeline: Timeline,
     pub formats: Vec<Format>,
     pub active_format: usize,
+    /// Picture shown behind the video wherever it doesn't fill the frame
+    /// (4:3 or handheld footage in 16:9, wide footage in a Short).
+    #[serde(default)]
+    pub backdrop: Option<PathBuf>,
     next_media_id: MediaId,
 }
 
@@ -56,6 +60,7 @@ impl Default for Project {
             timeline: Timeline::default(),
             formats: Format::presets(),
             active_format: 0,
+            backdrop: None,
             next_media_id: 0,
         }
     }

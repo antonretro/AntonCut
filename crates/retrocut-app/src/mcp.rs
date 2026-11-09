@@ -1,0 +1,422 @@
+//! `retrocut --mcp`: a Model Context Protocol server on stdin/stdout, so an
+//! AI assistant can build and change edits.
+//!
+//! It works on project files. After every change the project is saved (once
+//! it has a file), and a RetroCut window with that project open reloads it,
+//! so the edit shows up live. All times are in seconds.
+
+use crate::library;
+use crate::settings::Settings;
+use retrocut_core::{Project, Time};
+use retrocut_playback::export::{export, Encoder, ExportJob};
+use retrocut_playback::{Plan, VideoSeg};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+
+struct Server {
+    project: Project,
+    path: Option<PathBuf>,
+}
+
+/// (name, what it does, arguments as "name:type" with `?` for optional)
+const TOOLS: &[(&str, &str, &[&str])] = &[
+    ("new_project", "Start an empty project. Give a path to save it straight away (.rcproj).", &["name?:string", "path?:string"]),
+    ("open_project", "Open a .rcproj project file.", &["path:string"]),
+    ("save_project", "Save the project. A path is needed the first time.", &["path?:string"]),
+    ("project_info", "Name, file, formats, backdrop, imported media (with ids) and timeline length.", &[]),
+    ("list_recent", "Recently opened projects, newest first.", &[]),
+    ("search_library", "Footage in the linked library folders, newest first. Query matches file names.", &["query?:string", "limit?:number"]),
+    ("import_media", "Import video, audio or image files into the project. Returns their media ids.", &["paths:array"]),
+    ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
+    ("append_clip", "Add media to the main storyline. At the end, or at `index`. Optional source range.", &["media_id:number", "index?:number", "source_in?:number", "duration?:number"]),
+    ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover).", &["media_id:number", "at:number", "source_in?:number", "duration?:number"]),
+    ("split_at", "Cut the storyline clip at a timeline time.", &["time:number"]),
+    ("trim_clip", "Trim a storyline clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Later clips close up.", &["clip_id:number", "start_delta?:number", "end_delta?:number"]),
+    ("delete_clip", "Delete a clip. Later clips close the space.", &["clip_id:number"]),
+    ("move_clip", "Move a storyline clip to a new position (0 = first).", &["clip_id:number", "index:number"]),
+    ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
+    ("set_backdrop", "Picture shown behind footage that doesn't fill the frame. Leave path out to clear it.", &["path?:string"]),
+    ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
+    ("export", "Render the timeline to an .mp4 in the active format. encoder: \"x264\" (default) or \"nvenc\".", &["path:string", "encoder?:string"]),
+];
+
+pub fn run() {
+    let mut server = Server { project: Project::default(), path: None };
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = msg.get("id").cloned() else { continue }; // a notification
+        let reply = match msg["method"].as_str().unwrap_or("") {
+            "initialize" => Ok(json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "retrocut", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "RetroCut video editor. Times are seconds. import_media gives media ids; clips on the timeline have their own clip ids (see list_timeline). The timeline is magnetic: there are never gaps.",
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": TOOLS.iter().map(schema).collect::<Vec<_>>() })),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("").to_string();
+                Ok(match server.call(&name, &msg["params"]["arguments"]) {
+                    Ok(content) => json!({ "content": content }),
+                    Err(why) => json!({ "content": [{ "type": "text", "text": why }], "isError": true }),
+                })
+            }
+            other => Err(json!({ "code": -32601, "message": format!("unknown method {other}") })),
+        };
+        let msg = match reply {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+        };
+        if writeln!(out, "{msg}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+fn schema(tool: &(&str, &str, &[&str])) -> Value {
+    let (mut props, mut required) = (serde_json::Map::new(), Vec::new());
+    for arg in tool.2 {
+        let (name, kind) = arg.split_once(':').unwrap();
+        let (name, optional) = match name.strip_suffix('?') {
+            Some(n) => (n, true),
+            None => (name, false),
+        };
+        let mut prop = json!({ "type": kind });
+        if kind == "array" {
+            prop["items"] = json!({ "type": "string" });
+        }
+        props.insert(name.into(), prop);
+        if !optional {
+            required.push(name);
+        }
+    }
+    json!({ "name": tool.0, "description": tool.1, "inputSchema": { "type": "object", "properties": props, "required": required } })
+}
+
+fn text(value: Value) -> Result<Value, String> {
+    let s = match value {
+        Value::String(s) => s,
+        v => serde_json::to_string_pretty(&v).unwrap_or_default(),
+    };
+    Ok(json!([{ "type": "text", "text": s }]))
+}
+
+fn num(args: &Value, key: &str) -> Result<f64, String> {
+    args[key].as_f64().ok_or_else(|| format!("`{key}` (a number) is required"))
+}
+
+fn id(args: &Value, key: &str) -> Result<u64, String> {
+    args[key].as_u64().ok_or_else(|| format!("`{key}` (a whole number) is required"))
+}
+
+fn string(args: &Value, key: &str) -> Result<String, String> {
+    args[key].as_str().map(str::to_string).ok_or_else(|| format!("`{key}` (text) is required"))
+}
+
+fn secs(t: Time) -> f64 {
+    (t.secs() * 1000.0).round() / 1000.0
+}
+
+impl Server {
+    /// Save after a change, so an open RetroCut window picks it up.
+    fn changed(&mut self, what: impl Into<String>) -> Result<Value, String> {
+        let mut what = what.into();
+        match &self.path {
+            Some(path) => self.project.save(path).map_err(|e| e.to_string())?,
+            None => what += " (not saved yet: call save_project with a path)",
+        }
+        text(Value::String(what))
+    }
+
+    fn edit<R>(&mut self, f: impl FnOnce(&mut retrocut_core::Timeline) -> Result<R, retrocut_core::EditError>) -> Result<R, String> {
+        let before = self.project.timeline.clone();
+        f(&mut self.project.timeline).map_err(|e| {
+            self.project.timeline = before;
+            e.to_string()
+        })
+    }
+
+    fn timeline(&self) -> Value {
+        let tl = &self.project.timeline;
+        let clips: Vec<Value> = tl
+            .spans()
+            .iter()
+            .map(|s| {
+                let c = &tl.clips[s.index];
+                json!({ "clip_id": c.id, "index": s.index, "name": c.name, "media_id": c.media,
+                        "start": secs(s.start), "end": secs(s.end), "source_in": secs(c.source_in) })
+            })
+            .collect();
+        let connected: Vec<Value> = tl
+            .connected
+            .iter()
+            .filter_map(|c| {
+                let start = tl.connected_start(c)?;
+                Some(json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
+                             "start": secs(start), "end": secs(start + c.duration), "source_in": secs(c.source_in),
+                             "layer": if c.lane > 0 { "video above" } else { "audio below" } }))
+            })
+            .collect();
+        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected })
+    }
+
+    fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        match name {
+            "new_project" => {
+                self.project = Project::default();
+                self.path = a["path"].as_str().map(PathBuf::from);
+                if let Some(n) = a["name"].as_str() {
+                    self.project.name = n.into();
+                } else if let Some(stem) = self.path.as_ref().and_then(|p| p.file_stem()) {
+                    self.project.name = stem.to_string_lossy().into_owned();
+                }
+                self.changed(format!("New project \"{}\"", self.project.name))
+            }
+            "open_project" => {
+                let path = PathBuf::from(string(a, "path")?);
+                self.project = Project::load(&path).map_err(|e| e.to_string())?;
+                self.path = Some(path);
+                text(self.timeline())
+            }
+            "save_project" => {
+                if let Some(p) = a["path"].as_str() {
+                    self.path = Some(p.into());
+                }
+                let path = self.path.clone().ok_or("give a path the first time")?;
+                self.project.save(&path).map_err(|e| e.to_string())?;
+                let mut settings = Settings::load();
+                settings.add_recent(&path);
+                settings.save();
+                text(json!(format!("Saved {}", path.display())))
+            }
+            "project_info" => {
+                let p = &self.project;
+                let media: Vec<Value> = p
+                    .media
+                    .iter()
+                    .map(|m| {
+                        json!({ "media_id": m.id, "name": m.name, "path": m.path, "duration": secs(m.duration),
+                                "size": format!("{}x{}", m.width, m.height), "video": m.has_video, "audio": m.has_audio, "still": m.still })
+                    })
+                    .collect();
+                text(json!({
+                    "name": p.name, "file": self.path, "format": p.format().name,
+                    "formats": p.formats.iter().map(|f| format!("{} ({}x{})", f.name, f.width, f.height)).collect::<Vec<_>>(),
+                    "backdrop": p.backdrop, "duration": secs(p.timeline.duration()), "media": media,
+                }))
+            }
+            "list_recent" => text(json!(Settings::load().recent)),
+            "search_library" => {
+                let settings = Settings::load();
+                let query = a["query"].as_str().unwrap_or("").to_lowercase();
+                let limit = a["limit"].as_u64().unwrap_or(40) as usize;
+                let now = std::time::SystemTime::now();
+                let files: Vec<Value> = library::scan(&settings.libraries)
+                    .iter()
+                    .filter(|f| f.key.contains(&query))
+                    .take(limit)
+                    .map(|f| json!({ "path": f.path, "size": library::size_text(f.size), "changed": library::age_text(f.modified, now) }))
+                    .collect();
+                text(json!({ "folders": settings.libraries, "backdrops": settings.backdrops, "files": files }))
+            }
+            "import_media" => {
+                let paths = a["paths"].as_array().ok_or("`paths` (a list of file paths) is required")?;
+                let mut done = Vec::new();
+                for p in paths.iter().filter_map(Value::as_str) {
+                    match crate::media_item(p.into()) {
+                        Ok(item) => {
+                            let (name, duration) = (item.name.clone(), secs(item.duration));
+                            let media_id = self.project.add_media(item);
+                            done.push(json!({ "media_id": media_id, "name": name, "duration": duration }));
+                        }
+                        Err((_, why)) => done.push(json!({ "path": p, "error": why })),
+                    }
+                }
+                self.changed("Imported")?;
+                text(json!(done))
+            }
+            "list_timeline" => text(self.timeline()),
+            "append_clip" | "connect_clip" => {
+                let m = self.project.media(id(a, "media_id")?).cloned().ok_or("no media with that id (see project_info)")?;
+                let source_in = Time::from_secs(a["source_in"].as_f64().unwrap_or(0.0));
+                let length = if m.still { Time::from_secs(24.0 * 3600.0) } else { m.duration };
+                let duration = match a["duration"].as_f64() {
+                    Some(d) => Time::from_secs(d),
+                    None => m.duration - source_in,
+                };
+                if source_in < Time::ZERO || source_in + duration > length {
+                    return Err(format!("that range runs past the end of the file ({} s long)", secs(m.duration)));
+                }
+                let clip_id = if name == "append_clip" {
+                    let index = a["index"].as_u64().map_or(usize::MAX, |i| i as usize);
+                    self.edit(|t| t.insert(index, m.id, &m.name, source_in, duration, length))?
+                } else {
+                    let at = Time::from_secs(num(a, "at")?);
+                    let span = self.project.timeline.span_at(at).ok_or("no storyline clip at that time to attach to")?;
+                    let lane = if m.has_video { 1 } else { -1 };
+                    self.edit(|t| t.connect(span.id, at - span.start, m.id, &m.name, source_in, duration, lane))?
+                };
+                self.changed(format!("Added \"{}\" as clip {clip_id}", m.name))
+            }
+            "split_at" => {
+                let at = Time::from_secs(num(a, "time")?);
+                let (left, right) = self.edit(|t| t.split_at(at))?;
+                self.changed(format!("Split into clips {left} and {right}"))
+            }
+            "trim_clip" => {
+                let clip = id(a, "clip_id")?;
+                let (front, back) = (a["start_delta"].as_f64().unwrap_or(0.0), a["end_delta"].as_f64().unwrap_or(0.0));
+                self.edit(|t| {
+                    if front != 0.0 {
+                        t.trim_start(clip, Time::from_secs(front))?;
+                    }
+                    if back != 0.0 {
+                        t.trim_end(clip, Time::from_secs(back))?;
+                    }
+                    Ok(())
+                })?;
+                self.changed("Trimmed")
+            }
+            "delete_clip" => {
+                let clip = id(a, "clip_id")?;
+                self.edit(|t| t.remove(clip).map(|_| ()).or_else(|_| t.remove_connected(clip).map(|_| ())))?;
+                self.changed("Deleted")
+            }
+            "move_clip" => {
+                let (clip, index) = (id(a, "clip_id")?, id(a, "index")? as usize);
+                self.edit(|t| t.move_clip(clip, index))?;
+                self.changed("Moved")
+            }
+            "set_format" => {
+                let want = string(a, "name")?.to_lowercase();
+                let i = self.project.formats.iter().position(|f| f.name.to_lowercase().contains(&want)).ok_or("no format with that name (see project_info)")?;
+                self.project.active_format = i;
+                self.changed(format!("Format is now {}", self.project.formats[i].name))
+            }
+            "set_backdrop" => {
+                self.project.backdrop = match a["path"].as_str() {
+                    Some(p) if !std::path::Path::new(p).is_file() => return Err(format!("{p} is not a file")),
+                    Some(p) => Some(p.into()),
+                    None => None,
+                };
+                self.changed("Backdrop set")
+            }
+            "render_frame" => {
+                let plan = retrocut_playback::plan(&self.project);
+                let t = Time::from_secs(num(a, "time")?).min(plan.duration - plan.frame()).max(Time::ZERO);
+                let seg = plan.video_at(t).ok_or("the timeline is empty")?;
+                let mut source = seg.source.clone();
+                if let Some(s) = &mut source {
+                    s.source_in += t - seg.start;
+                }
+                let out = match a["path"].as_str() {
+                    Some(p) => PathBuf::from(p),
+                    None => std::env::temp_dir().join(format!("retrocut-frame-{}.png", std::process::id())),
+                };
+                let f = self.project.format();
+                // Half size is plenty to judge a frame and keeps the reply small.
+                let job = ExportJob {
+                    plan: Plan { video: vec![VideoSeg { start: Time::ZERO, end: plan.frame(), source }], audio: Vec::new(), duration: plan.frame(), fps: plan.fps },
+                    size: (f.width / 4 * 2, f.height / 4 * 2),
+                    backdrop: self.project.backdrop.clone(),
+                    out: out.clone(),
+                    encoder: Encoder::X264,
+                };
+                export(&job, |_| true)?;
+                let png = std::fs::read(&out).map_err(|e| e.to_string())?;
+                if a["path"].is_null() {
+                    std::fs::remove_file(&out).ok();
+                }
+                Ok(json!([
+                    { "type": "text", "text": format!("Frame at {} s ({})", secs(t), f.name) },
+                    { "type": "image", "data": base64(&png), "mimeType": "image/png" },
+                ]))
+            }
+            "export" => {
+                let out = PathBuf::from(string(a, "path")?);
+                let f = self.project.format();
+                let job = ExportJob {
+                    plan: retrocut_playback::plan(&self.project),
+                    size: (f.width, f.height),
+                    backdrop: self.project.backdrop.clone(),
+                    out: out.clone(),
+                    encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
+                };
+                export(&job, |_| true)?;
+                text(json!(format!("Exported {} ({} s, {})", out.display(), secs(job.plan.duration), f.name)))
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(SET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn every_tool_has_a_valid_schema() {
+        for tool in TOOLS {
+            let s = schema(tool);
+            assert_eq!(s["inputSchema"]["type"], "object");
+            assert!(s["description"].as_str().unwrap().len() > 10);
+        }
+    }
+
+    #[test]
+    fn an_edit_through_tools_keeps_the_timeline_gap_free() {
+        let mut s = Server { project: Project::default(), path: None };
+        let media = s.project.add_media(retrocut_core::MediaItem {
+            id: 0,
+            path: "a.mp4".into(),
+            name: "a.mp4".into(),
+            duration: Time::from_secs(10.0),
+            width: 400,
+            height: 240,
+            fps: 60.0,
+            has_video: true,
+            has_audio: true,
+            vfr: false,
+            still: false,
+            codec: "h264".into(),
+        });
+        s.call("append_clip", &json!({ "media_id": media })).unwrap();
+        s.call("split_at", &json!({ "time": 4.0 })).unwrap();
+        s.call("trim_clip", &json!({ "clip_id": 1, "end_delta": -1.0 })).unwrap();
+        let tl = s.timeline();
+        assert_eq!(tl["duration"], 9.0);
+        // The second clip moved up to close the space.
+        assert_eq!(tl["storyline"][1]["start"], 3.0);
+        // A bad edit reports an error and changes nothing.
+        assert!(s.call("split_at", &json!({ "time": 99.0 })).is_err());
+        assert!(s.call("append_clip", &json!({ "media_id": media, "source_in": 8.0, "duration": 5.0 })).is_err());
+        assert_eq!(s.timeline()["duration"], 9.0);
+    }
+}

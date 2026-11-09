@@ -5,6 +5,11 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod library;
+mod mcp;
+mod pages;
+mod settings;
+
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, History, MediaId, MediaItem, Project, Time, Timeline};
 use retrocut_media::thumbs;
@@ -50,7 +55,7 @@ impl Page {
         (Page::Motion, "Motion", "Titles and keyframes arrive in milestone 11."),
         (Page::Sound, "Sound", "The mixer, ducking and loudness arrive in milestone 11."),
         (Page::Captions, "Captions", "Anton Captions arrive in milestone 5."),
-        (Page::Ship, "Ship", "Export arrives in milestone 4."),
+        (Page::Ship, "Ship", ""),
     ];
 
     fn icon(self) -> Icon {
@@ -110,10 +115,38 @@ struct App {
     epoch_live: Arc<AtomicU64>,
     asset_tx: Sender<AssetJob>,
     asset_rx: Receiver<Asset>,
+    /// Library, backdrop, export and settings state (see `pages.rs`).
+    x: pages::State,
+}
+
+/// Reads a file's details and makes the library entry for it.
+pub(crate) fn media_item(path: PathBuf) -> Probed {
+    match retrocut_media::probe(&path) {
+        Ok(info) => Ok(MediaItem {
+            id: 0,
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            duration: Time::from_secs(info.duration.unwrap_or(STILL_SECS)),
+            width: info.width,
+            height: info.height,
+            fps: info.fps,
+            has_video: info.has_video,
+            has_audio: info.has_audio,
+            vfr: info.vfr,
+            still: info.still,
+            codec: if info.has_video { info.video_codec } else { info.audio_codec },
+            path,
+        }),
+        Err(e) => Err((path, e.to_string())),
+    }
 }
 
 fn main() -> eframe::Result {
     let started = Instant::now();
+    // `retrocut --mcp`: no window, an AI assistant drives the editor instead.
+    if std::env::args().any(|a| a == "--mcp") {
+        mcp::run();
+        return Ok(());
+    }
     // Probing every graphics backend costs about 0.4 s at start. DirectX 12 is
     // on every Windows 10/11 PC, so use it unless the user picked another.
     #[cfg(windows)]
@@ -170,7 +203,9 @@ fn main() -> eframe::Result {
                 epoch_live,
                 asset_tx,
                 asset_rx,
+                x: pages::State::new(),
             };
+            app.rescan_library(&cc.egui_ctx);
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
             let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
             let mut flag = |name: &str| {
@@ -180,6 +215,12 @@ fn main() -> eframe::Result {
             };
             app.auto_timeline = flag("--timeline");
             app.auto_play = flag("--play");
+            // Dev flags: start on another page.
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship)] {
+                if flag(name) {
+                    app.page = page;
+                }
+            }
             match args.first() {
                 Some(p) if p.extension().is_some_and(|e| e == "rcproj") => app.open(p.clone()),
                 _ => app.import(args, &cc.egui_ctx),
@@ -228,24 +269,7 @@ impl App {
             self.pending += 1;
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let result = match retrocut_media::probe(&path) {
-                    Ok(info) => Ok(MediaItem {
-                        id: 0,
-                        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                        duration: Time::from_secs(info.duration.unwrap_or(STILL_SECS)),
-                        width: info.width,
-                        height: info.height,
-                        fps: info.fps,
-                        has_video: info.has_video,
-                        has_audio: info.has_audio,
-                        vfr: info.vfr,
-                        still: info.still,
-                        codec: if info.has_video { info.video_codec } else { info.audio_codec },
-                        path,
-                    }),
-                    Err(e) => Err((path, e.to_string())),
-                };
-                tx.send(result).ok();
+                tx.send(media_item(path)).ok();
                 ctx.request_repaint();
             });
         }
@@ -289,6 +313,7 @@ impl App {
                 self.playhead = Time::ZERO;
                 self.dirty = false;
                 self.status = format!("Opened {}", path.display());
+                self.remember(&path);
                 self.path = Some(path);
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
@@ -310,6 +335,7 @@ impl App {
         match self.project.save(&path) {
             Ok(()) => {
                 self.status = format!("Saved {}", path.display());
+                self.remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
             }
@@ -472,6 +498,7 @@ impl App {
         self.reset_assets();
         self.history.clear();
         self.path = None;
+        self.x.forget_file();
         self.dirty = false;
         self.selected = None;
         self.lib_selected = None;
@@ -529,6 +556,7 @@ impl App {
             self.player.show(&plan, self.playhead);
         }
         self.collect_assets(ctx);
+        self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
                 self.texture = None;
@@ -625,6 +653,18 @@ impl App {
                 ui.close_menu();
                 self.open_dialog();
             }
+            ui.menu_button("Open recent", |ui| {
+                if self.x.settings.recent.is_empty() {
+                    ui.weak("No projects saved yet");
+                }
+                for path in self.x.settings.recent.clone() {
+                    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+                        ui.close_menu();
+                        self.open(path);
+                    }
+                }
+            });
             if ui.button("Save   Ctrl+S").clicked() {
                 ui.close_menu();
                 self.save(false);
@@ -670,6 +710,8 @@ impl App {
                         }
                     });
                     ui.label(egui::RichText::new("Format").color(DIM));
+                    ui.separator();
+                    self.backdrop_menu(ui);
                 });
             });
             ui.painter().text(
@@ -844,6 +886,10 @@ impl App {
         };
         let canvas = Rect::from_center_size(avail.center(), Vec2::new(w, h));
         p.rect_filled(canvas, 0.0, Color32::BLACK);
+        let backdrop = self.x.backdrop_texture();
+        if let Some(tex) = backdrop {
+            paint_cover(&p, tex, canvas);
+        }
         match &self.texture {
             Some(tex) => {
                 // Fit the frame inside the canvas, keeping its shape.
@@ -852,6 +898,7 @@ impl App {
                 let rect = Rect::from_center_size(canvas.center(), size * scale);
                 p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
+            None if backdrop.is_some() && !self.project.timeline.clips.is_empty() => {}
             None => {
                 let text = if self.project.timeline.clips.is_empty() { "Add a clip to the timeline" } else { "No picture here" };
                 p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
@@ -1172,8 +1219,9 @@ impl eframe::App for App {
                     .show(ctx, |ui| self.timeline(ui));
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
-            Page::Library => {
-                egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.media_pool(ui, ctx));
+            Page::Library => self.library_page(ctx),
+            Page::Ship => {
+                egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
             }
             page => {
                 let (_, name, note) = Page::ALL.into_iter().find(|(p, ..)| *p == page).unwrap();
