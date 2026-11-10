@@ -37,8 +37,12 @@ Also working:
 - **Backdrop**: a picture shown behind footage that doesn't fill the frame,
   in the preview and in the export.
 - **Ship page**: export the timeline to an MP4 in the active format (x264 or
-  NVIDIA). First version: one ffmpeg run, so very long edits (roughly 100+
-  cuts) can hit the command length limit.
+  NVIDIA). Exports are safe: RetroCut renders to a partial file, checks it
+  (every frame there, right size, full-length sound, a full decode with no
+  damaged frames) and only then replaces your file. A cancelled, failed or
+  short render is deleted with the reason shown; free space is checked
+  before starting; leftovers from a crash are removed on the next start.
+  Colours are converted and tagged as HD (BT.709).
 
 - **Captions page**: "Make captions" listens to the sound on the timeline
   (on this PC, nothing is uploaded) and writes word-timed captions in the

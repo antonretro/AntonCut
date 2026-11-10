@@ -1,6 +1,13 @@
 //! Export: renders a playback plan to a video file (or one PNG frame) with
 //! a single ffmpeg run.
 //!
+//! An export never leaves a broken file behind. It renders to a partial
+//! file next to the target, checks the result (every frame there, the right
+//! size, sound the full length, and a full decode with no damaged frames),
+//! and only then moves it into place, replacing any older file. A cancelled,
+//! failed or short render is deleted. Partial files left by a crash are
+//! listed in a small journal and removed the next time RetroCut starts.
+//!
 //! Every picture segment is scaled to fit the output frame and centred. The
 //! space around it is black, or the project's backdrop picture when one is
 //! set. Sound from every clip is mixed, the same as in the preview.
@@ -9,7 +16,7 @@ use crate::plan::Plan;
 use retrocut_core::Time;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +65,9 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
     let (w, h) = job.size;
     let (fps_n, fps_d) = job.plan.fps;
     let frame_only = job.single_frame();
+    // HD video uses the BT.709 colour formula; without saying so ffmpeg
+    // would use the old SD one and colours would shift slightly.
+    let finish = if frame_only { "format=rgb24" } else { "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv" };
     let mut args: Vec<OsString> = Vec::new();
     fn add(args: &mut Vec<OsString>, items: &[&str]) {
         args.extend(items.iter().map(OsString::from));
@@ -111,12 +121,12 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
             args.push(path.clone().into());
             filter += &format!(
                 "[{n_in}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps_n}/{fps_d}[bg];\
-                 [bg][cat]overlay=shortest=1{burn},format=yuv420p[vout]"
+                 [bg][cat]overlay=shortest=1{burn},{finish}[vout]"
             );
         }
         None => {
             add(&mut args, &["-f", "lavfi", "-i", &format!("color=c=black:s={w}x{h}:r={fps_n}/{fps_d}")]);
-            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{burn},format=yuv420p[vout]");
+            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{burn},{finish}[vout]");
         }
     }
     n_in += 1;
@@ -152,11 +162,209 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
     (args, filter)
 }
 
-/// Run the export. `on_progress` gets 0.0 to 1.0 and returns false to cancel.
-pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64) -> bool) -> Result<(), String> {
+/// What a finished, checked export contains.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub path: PathBuf,
+    pub seconds: f64,
+    pub frames: u64,
+    pub size: (u32, u32),
+    pub audio: bool,
+    pub bytes: u64,
+    /// Set when the file had to be saved under another name.
+    pub note: Option<String>,
+}
+
+impl Report {
+    pub fn summary(&self) -> String {
+        let mb = self.bytes as f64 / 1_048_576.0;
+        let mut s = format!(
+            "{}×{}, {:.2} s, {} frames{}, {:.1} MB, every frame checked",
+            self.size.0,
+            self.size.1,
+            self.seconds,
+            self.frames,
+            if self.audio { ", sound" } else { "" },
+            mb
+        );
+        if let Some(n) = &self.note {
+            s += &format!(". {n}");
+        }
+        s
+    }
+}
+
+/// Free space on the drive holding `dir`, in bytes.
+#[cfg(windows)]
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: a valid null-terminated path and three valid out-pointers.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// A generous guess at an export's size, so it can be refused up front
+/// rather than run out of space halfway.
+pub fn estimate_bytes(seconds: f64, size: (u32, u32), fps: (u32, u32)) -> u64 {
+    let rate = fps.0 as f64 / fps.1.max(1) as f64;
+    let video_bits = size.0 as f64 * size.1 as f64 * rate * 0.18; // about 22 Mbps at 1080p60: busy gameplay at CRF 18
+    let audio_bits = 192_000.0;
+    ((video_bits + audio_bits) * seconds / 8.0 * 1.3) as u64 + 50 * 1_048_576
+}
+
+fn journal() -> PathBuf {
+    std::env::temp_dir().join("retrocut-exports-in-progress.txt")
+}
+
+fn journal_edit(f: impl FnOnce(&mut Vec<String>)) {
+    let path = journal();
+    let mut lines: Vec<String> = std::fs::read_to_string(&path).unwrap_or_default().lines().map(str::to_string).filter(|l| !l.is_empty()).collect();
+    f(&mut lines);
+    if lines.is_empty() {
+        std::fs::remove_file(&path).ok();
+    } else {
+        std::fs::write(&path, lines.join("\n")).ok();
+    }
+}
+
+/// Delete partial files left by an export that never finished (the app or
+/// PC stopped mid-render). Returns the files removed. Files still in use
+/// (an export running in another RetroCut) are left for next time.
+pub fn clean_leftovers() -> Vec<PathBuf> {
+    let mut removed = Vec::new();
+    journal_edit(|lines| {
+        lines.retain(|l| {
+            let p = PathBuf::from(l);
+            if !p.exists() {
+                return false;
+            }
+            if std::fs::remove_file(&p).is_ok() {
+                removed.push(p);
+                return false;
+            }
+            true
+        });
+    });
+    removed
+}
+
+/// The partial file an export renders into, next to its target.
+pub fn partial_path(out: &Path) -> PathBuf {
+    let name = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
+    out.with_file_name(format!("{name}.retrocut-partial.mp4"))
+}
+
+/// Check a rendered file: every frame there, the right size, sound the
+/// full length, and a full decode with no errors. `on_progress` gets 0..1
+/// for the decode and returns false to stop.
+pub fn verify(path: &Path, expect_secs: f64, size: (u32, u32), fps: (u32, u32), mut on_progress: impl FnMut(f64) -> bool) -> Result<(u64, bool), String> {
+    let out = retrocut_media::command("ffprobe")
+        .args(["-v", "error", "-count_packets", "-show_entries", "stream=codec_type,width,height,nb_read_packets,duration:format=duration", "-of", "json"])
+        .arg(path)
+        .output()
+        .map_err(|_| "ffprobe was not found, so the file could not be checked".to_string())?;
+    let info: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "the finished file could not be read back".to_string())?;
+    let streams = info["streams"].as_array().cloned().unwrap_or_default();
+    let video = streams.iter().find(|s| s["codec_type"] == "video").ok_or("the finished file has no picture")?;
+    let num = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64());
+    let frames = num(&video["nb_read_packets"]).unwrap_or(0.0) as u64;
+    let expected = (expect_secs * fps.0 as f64 / fps.1.max(1) as f64).round() as u64;
+    if frames + 1 < expected {
+        return Err(format!("the render stopped early: {frames} of {expected} frames ({:.1} of {:.1} s)", frames as f64 * fps.1 as f64 / fps.0.max(1) as f64, expect_secs));
+    }
+    let got = (video["width"].as_u64().unwrap_or(0) as u32, video["height"].as_u64().unwrap_or(0) as u32);
+    if got != size {
+        return Err(format!("the file is {}×{}, not {}×{}", got.0, got.1, size.0, size.1));
+    }
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio");
+    if let Some(a) = audio {
+        let secs = num(&a["duration"]).unwrap_or(0.0);
+        if secs + 0.1 < expect_secs {
+            return Err(format!("the sound stops early: {secs:.1} of {expect_secs:.1} s"));
+        }
+    }
+    // Decode every frame: catches damage that the counts can't.
+    let mut cmd = retrocut_media::command("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats", "-i"]).arg(path).args(["-map", "0", "-f", "null", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| "ffmpeg was not found, so the file could not be checked".to_string())?;
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    for line in BufReader::new(child.stdout.take().expect("stdout is piped")).lines().map_while(Result::ok) {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+            if !on_progress((us / 1e6 / expect_secs.max(0.001)).clamp(0.0, 1.0)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("cancelled".into());
+            }
+        }
+    }
+    let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    let errors = errors.join().unwrap_or_default();
+    if !ok || !errors.trim().is_empty() {
+        let first = errors.lines().next().unwrap_or("it could not be decoded");
+        return Err(format!("the file has damaged frames ({first})"));
+    }
+    Ok((frames, audio.is_some()))
+}
+
+fn friendly(errors: &str) -> String {
+    let lower = errors.to_lowercase();
+    if lower.contains("no space left") || lower.contains("not enough space") {
+        return "the drive ran out of space".into();
+    }
+    if lower.contains("permission denied") {
+        return "Windows would not let RetroCut write there (is the folder protected, or the file open?)".into();
+    }
+    if lower.contains("no nvenc capable devices") || lower.contains("cannot load nvcuda") || lower.contains("nvenc") && lower.contains("error") {
+        return "the NVIDIA encoder isn't available on this PC; choose Best quality (x264)".into();
+    }
+    let last: Vec<&str> = errors.lines().rev().take(3).collect();
+    format!("ffmpeg failed: {}", last.into_iter().rev().collect::<Vec<_>>().join(" | "))
+}
+
+/// Run the export. `on_progress(fraction, stage)` gets 0.0 to 1.0 and what
+/// is happening ("Rendering", "Checking"); it returns false to cancel.
+pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -> Result<Report, String> {
     if job.plan.duration <= Time::ZERO || job.plan.video.is_empty() {
         return Err("the timeline is empty".into());
     }
+    let out = std::path::absolute(&job.out).unwrap_or_else(|_| job.out.clone());
+    let dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
+    if !dir.is_dir() {
+        return Err(format!("the folder {} doesn't exist", dir.display()));
+    }
+    let frame_only = job.single_frame();
+    let seconds = job.plan.duration.secs();
+    if !frame_only {
+        let need = estimate_bytes(seconds, job.size, job.plan.fps);
+        if let Some(free) = free_space(&dir) {
+            if free < need {
+                let gb = |b: u64| b as f64 / 1_073_741_824.0;
+                return Err(format!(
+                    "not enough space: this export needs about {:.1} GB and the drive has {:.1} GB free. Free some space or choose another drive",
+                    gb(need),
+                    gb(free)
+                ));
+            }
+        }
+    }
+
     // The captions file is named without a folder (ffmpeg's filter syntax
     // trips over `C:\`), so ffmpeg runs in the temp folder to find it.
     let temp = std::env::temp_dir();
@@ -172,7 +380,7 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64) -> bool) -> Resu
     cmd.args(inputs);
     // A long edit makes a filter graph too long for a Windows command line,
     // so it goes in a file (needs ffmpeg 7 or newer).
-    let script = std::env::temp_dir().join(format!("retrocut-export-{}.txt", std::process::id()));
+    let script = temp.join(format!("retrocut-export-{}.txt", std::process::id()));
     if filter.len() > 6000 {
         std::fs::write(&script, &filter).map_err(|e| format!("could not write {}: {e}", script.display()))?;
         cmd.arg("-/filter_complex").arg(&script);
@@ -180,53 +388,100 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64) -> bool) -> Resu
         cmd.args(["-filter_complex", &filter]);
     }
     cmd.args(["-map", "[vout]"]);
-    if job.single_frame() {
-        cmd.args(["-frames:v", "1", "-update", "1"]);
+    // A video renders into a partial file first; a single frame is quick
+    // and written straight away.
+    let target = if frame_only { out.with_extension("retrocut-partial.png") } else { partial_path(&out) };
+    if frame_only {
+        cmd.args(["-frames:v", "1", "-update", "1", "-f", "image2"]);
     } else {
         cmd.args(["-map", "[aout]", "-t", &secs(job.plan.duration)]);
         match job.encoder {
             Encoder::X264 => cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"]),
             Encoder::Nvenc => cmd.args(["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]),
         };
-        cmd.args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
+        cmd.args(["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
+        cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
     }
-    cmd.arg(std::path::absolute(&job.out).unwrap_or_else(|_| job.out.clone()));
+    cmd.arg(&target);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|_| "ffmpeg was not found. Install ffmpeg or put ffmpeg.exe next to RetroCut".to_string())?;
+    let target_line = target.display().to_string();
+    journal_edit(|l| l.push(target_line.clone()));
+    let finish = |result: Result<Report, String>| {
+        // Whatever happened, no partial file is left behind.
+        if result.is_err() {
+            std::fs::remove_file(&target).ok();
+        }
+        std::fs::remove_file(&script).ok();
+        if let Some((file, _)) = &caps {
+            std::fs::remove_file(file).ok();
+        }
+        journal_edit(|l| l.retain(|x| *x != target_line));
+        result
+    };
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return finish(Err("ffmpeg was not found. Install ffmpeg or put ffmpeg.exe next to RetroCut".into())),
+    };
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let errors = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text);
         text
     });
-    let total = job.plan.duration.secs().max(0.001);
+    // Rendering is most of the work; the check after it is the rest.
+    let render_share = if frame_only { 1.0 } else { 0.85 };
     let mut cancelled = false;
     for line in BufReader::new(child.stdout.take().expect("stdout is piped")).lines().map_while(Result::ok) {
         // "out_time_us=1234567" about twice a second.
         if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
-            if !on_progress((us / 1e6 / total).clamp(0.0, 1.0)) {
+            if !on_progress((us / 1e6 / seconds.max(0.001)).clamp(0.0, 1.0) * render_share, "Rendering") {
                 cancelled = true;
                 let _ = child.kill();
                 break;
             }
         }
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string());
     let errors = errors.join().unwrap_or_default();
-    std::fs::remove_file(&script).ok();
-    if let Some((file, _)) = &caps {
-        std::fs::remove_file(file).ok();
-    }
     if cancelled {
-        std::fs::remove_file(&job.out).ok();
-        return Err("cancelled".into());
+        return finish(Err("cancelled".into()));
     }
-    if !status.success() {
-        let last: Vec<&str> = errors.lines().rev().take(3).collect();
-        return Err(format!("ffmpeg failed: {}", last.into_iter().rev().collect::<Vec<_>>().join(" | ")));
+    match status {
+        Ok(s) if s.success() => {}
+        _ => return finish(Err(friendly(&errors))),
     }
-    on_progress(1.0);
-    Ok(())
+    if !target.is_file() {
+        return finish(Err("ffmpeg finished but wrote no file".into()));
+    }
+
+    let (frames, audio) = if frame_only {
+        (1, false)
+    } else {
+        match verify(&target, seconds, job.size, job.plan.fps, |p| on_progress(render_share + p * (1.0 - render_share), "Checking")) {
+            Ok(r) => r,
+            Err(why) => return finish(Err(why)),
+        }
+    };
+
+    // Swap it into place. If the old file can't be replaced (it's open in
+    // a player), keep the new one under a free name instead of losing it.
+    let mut path = out.clone();
+    let mut note = None;
+    if std::fs::rename(&target, &out).is_err() {
+        let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = out.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+        let free = (2..1000).map(|n| out.with_file_name(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists());
+        match free.filter(|p| std::fs::rename(&target, p).is_ok()) {
+            Some(p) => {
+                note = Some(format!("{} couldn't be replaced (is it open somewhere?), so this one is saved as {}", out.display(), p.display()));
+                path = p;
+            }
+            None => return finish(Err(format!("the finished file couldn't be moved to {}", out.display()))),
+        }
+    }
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    on_progress(1.0, "Done");
+    finish(Ok(Report { path, seconds, frames, size: job.size, audio, bytes, note }))
 }
 
 #[cfg(test)]
@@ -271,6 +526,6 @@ mod tests {
         assert!(filter.contains("volume='clip((1.5-t)/1,0,1)':eval=frame,adelay=500:all=1"));
         assert!(filter.contains("amix=inputs=2"));
         // Captions go on last, over the picture and the backdrop.
-        assert!(filter.contains("overlay=shortest=1,ass=caps.ass,format=yuv420p[vout]"));
+        assert!(filter.contains("overlay=shortest=1,ass=caps.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"));
     }
 }

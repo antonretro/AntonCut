@@ -61,6 +61,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
 ];
 
 pub fn run() {
+    retrocut_playback::export::clean_leftovers();
     let mut server = Server { project: Project::default(), path: None };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -382,7 +383,7 @@ impl Server {
                     out: out.clone(),
                     encoder: Encoder::X264,
                 };
-                export(&job, |_| true)?;
+                export(&job, |_, _| true)?;
                 let png = std::fs::read(&out).map_err(|e| e.to_string())?;
                 if a["path"].is_null() {
                     std::fs::remove_file(&out).ok();
@@ -404,8 +405,8 @@ impl Server {
                     out: out.clone(),
                     encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
                 };
-                export(&job, |_| true)?;
-                text(json!(format!("Exported {} ({} s, {})", out.display(), secs(job.plan.duration), f.name)))
+                let report = export(&job, |_, _| true)?;
+                text(json!(format!("Exported and checked {} ({}; {})", report.path.display(), report.summary(), f.name)))
             }
             "list_transition_kinds" => {
                 let kinds: Vec<Value> = retrocut_core::transitions::KINDS.iter().map(|(id, name, group)| json!({ "kind": id, "name": name, "group": group })).collect();

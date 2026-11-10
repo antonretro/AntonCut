@@ -9,3 +9,4 @@ license.workspace = true
 retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 cpal = "0.15"
+serde_json.workspace = true

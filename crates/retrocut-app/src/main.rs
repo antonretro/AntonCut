@@ -233,6 +233,11 @@ fn main() -> eframe::Result {
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
+            // Partial files from an export that never finished (crash or power cut).
+            let leftovers = retrocut_playback::export::clean_leftovers();
+            if !leftovers.is_empty() {
+                app.status = format!("Removed {} unfinished export file(s) from last time.", leftovers.len());
+            }
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
             let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
             let mut flag = |name: &str| {
@@ -1366,6 +1371,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        // Never leave ffmpeg writing a half file after the window closes.
+        self.x.stop_export();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_millis());

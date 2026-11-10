@@ -2521,6 +2521,7 @@ dependencies = [
  "cpal",
  "retrocut-core",
  "retrocut-media",
+ "serde_json",
 ]
 
 [[package]]

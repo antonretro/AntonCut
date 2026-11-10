@@ -6,7 +6,7 @@ use crate::relink;
 use crate::settings::Settings;
 use crate::{strip, App, ACCENT, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
-use retrocut_playback::export::{export, Encoder, ExportJob};
+use retrocut_playback::export::{export, Encoder, ExportJob, Report};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 enum ExportMsg {
-    Progress(f64),
-    Done(Result<(), String>),
+    Progress(f64, String),
+    Done(Result<Report, String>),
 }
 
 type Picture = (PathBuf, (u32, u32), Vec<u8>);
@@ -41,9 +41,12 @@ pub struct State {
     out: String,
     encoder: Encoder,
     export_rx: Option<Receiver<ExportMsg>>,
+    /// The export thread, so closing the window can stop it cleanly.
+    export_thread: Option<std::thread::JoinHandle<()>>,
+    stage: String,
     cancel: Arc<AtomicBool>,
     progress: f32,
-    result: Option<Result<PathBuf, String>>,
+    result: Option<Result<Report, String>>,
     // Footage that has gone missing, and the search for it.
     missing: Vec<u64>,
     relink_rx: Option<Receiver<Vec<(u64, PathBuf)>>>,
@@ -81,6 +84,8 @@ impl State {
             out: String::new(),
             encoder: Encoder::X264,
             export_rx: None,
+            export_thread: None,
+            stage: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             progress: 0.0,
             result: None,
@@ -98,6 +103,14 @@ impl State {
 
     pub fn is_missing(&self, id: u64) -> bool {
         self.missing.contains(&id)
+    }
+
+    /// Closing the window: stop a running export and wait for it to clean up.
+    pub fn stop_export(&mut self) {
+        if let Some(t) = self.export_thread.take() {
+            self.cancel.store(true, Relaxed);
+            let _ = t.join();
+        }
     }
 
     pub fn forget_file(&mut self) {
@@ -161,18 +174,23 @@ impl App {
         if let Some(rx) = &self.x.export_rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
-                    ExportMsg::Progress(p) => self.x.progress = p as f32,
+                    ExportMsg::Progress(p, stage) => {
+                        self.x.progress = p as f32;
+                        self.x.stage = stage;
+                    }
                     ExportMsg::Done(r) => finished = Some(r),
                 }
             }
         }
         if let Some(result) = finished {
             self.x.export_rx = None;
+            self.x.export_thread = None;
             self.status = match &result {
-                Ok(()) => format!("Exported {}", self.x.out),
-                Err(why) => format!("Export stopped: {why}"),
+                Ok(r) => format!("Exported and checked {}", r.path.display()),
+                Err(why) if why == "cancelled" => "Export cancelled. Nothing was left behind.".into(),
+                Err(why) => format!("Export failed: {why}. The unfinished file was deleted."),
             };
-            self.x.result = Some(result.map(|()| PathBuf::from(&self.x.out)));
+            self.x.result = Some(result);
         }
 
         // The project file changed on disk (an AI edit through MCP): reload
@@ -557,15 +575,16 @@ impl App {
         self.x.progress = 0.0;
         self.x.result = None;
         let (cancel, ctx) = (self.x.cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let result = export(&job, |p| {
-                tx.send(ExportMsg::Progress(p)).ok();
+        self.x.stage = "Starting".into();
+        self.x.export_thread = Some(std::thread::spawn(move || {
+            let result = export(&job, |p, stage| {
+                tx.send(ExportMsg::Progress(p, stage.to_string())).ok();
                 ctx.request_repaint();
                 !cancel.load(Relaxed)
             });
             tx.send(ExportMsg::Done(result)).ok();
             ctx.request_repaint();
-        });
+        }));
     }
 
     pub(crate) fn ship_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -625,6 +644,12 @@ impl App {
             });
             ui.add_space(16.0);
             if running {
+                let doing = match self.x.stage.as_str() {
+                    "Checking" => "Checking every frame of the finished file…",
+                    "Rendering" => "Rendering…",
+                    _ => "Starting…",
+                };
+                ui.label(egui::RichText::new(doing).color(TEXT));
                 ui.add(egui::ProgressBar::new(self.x.progress).show_percentage().desired_width(560.0));
                 ui.add_space(8.0);
                 if ui.button("Cancel").clicked() {
@@ -639,15 +664,28 @@ impl App {
             }
             ui.add_space(12.0);
             match self.x.result.clone() {
-                Some(Ok(path)) => {
-                    ui.label(egui::RichText::new(format!("Done: {}", path.display())).color(Color32::from_rgb(120, 220, 150)));
-                    if ui.button("Show in folder").clicked() {
-                        #[cfg(windows)]
-                        std::process::Command::new("explorer").arg("/select,").arg(&path).spawn().ok();
-                    }
+                Some(Ok(report)) => {
+                    egui::Frame::new().fill(Color32::from_rgb(24, 52, 34)).corner_radius(6.0).inner_margin(12.0).show(ui, |ui| {
+                        ui.set_width(536.0);
+                        ui.label(egui::RichText::new("✔ Exported and checked").strong().color(Color32::from_rgb(130, 230, 160)));
+                        ui.label(report.path.display().to_string());
+                        ui.label(egui::RichText::new(report.summary()).color(DIM));
+                        if ui.button("Show in folder").clicked() {
+                            #[cfg(windows)]
+                            std::process::Command::new("explorer").arg("/select,").arg(&report.path).spawn().ok();
+                        }
+                    });
+                }
+                Some(Err(why)) if why == "cancelled" => {
+                    ui.label(egui::RichText::new("Cancelled. Nothing was left behind, and any older file with that name is untouched.").color(DIM));
                 }
                 Some(Err(why)) => {
-                    ui.label(egui::RichText::new(why).color(Color32::from_rgb(240, 110, 100)));
+                    egui::Frame::new().fill(Color32::from_rgb(60, 26, 24)).corner_radius(6.0).inner_margin(12.0).show(ui, |ui| {
+                        ui.set_width(536.0);
+                        ui.label(egui::RichText::new("Export failed").strong().color(Color32::from_rgb(240, 120, 110)));
+                        ui.label(why);
+                        ui.label(egui::RichText::new("The unfinished file was deleted. Any older file with that name is untouched.").color(DIM));
+                    });
                 }
                 None => {}
             }
