@@ -1,0 +1,176 @@
+//! Sound settings (the Sound page): per clip, per track and for the whole
+//! mix.
+//!
+//! The preview and the export use the same mixer, so what you hear while
+//! editing is what ships. Clip effects (noise removal, voice clean-up, bass
+//! and treble) are an ffmpeg filter chain run as each clip is read; volume,
+//! fades and ducking are worked out by the mixer.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    /// Volume change in dB (-60 to +12).
+    pub gain_db: f32,
+    pub mute: bool,
+    /// Fade in and out, in seconds.
+    pub fade_in: f32,
+    pub fade_out: f32,
+    /// Background noise removal, 0 (off) to 1 (strong).
+    pub denoise: f32,
+    /// Voice clean-up: cuts rumble and evens out loud and quiet words.
+    pub voice: bool,
+    /// Bass and treble in dB (-12 to +12).
+    pub bass: f32,
+    pub treble: f32,
+    /// Duck: turn this clip down while other sound (a voice) plays. For
+    /// music.
+    pub duck: bool,
+}
+
+impl Sound {
+    pub fn is_neutral(&self) -> bool {
+        *self == Sound::default()
+    }
+
+    /// Linear volume.
+    pub fn gain(&self) -> f32 {
+        if self.mute { 0.0 } else { db(self.gain_db.clamp(-60.0, 12.0)) }
+    }
+
+    /// ffmpeg audio filters for the clip's effects, or `None`.
+    pub fn filter(&self) -> Option<String> {
+        let mut f = Vec::new();
+        if self.denoise > 0.0 {
+            f.push(format!("afftdn=nr={:.1}:nf=-40", 6.0 + self.denoise.clamp(0.0, 1.0) * 30.0));
+        }
+        if self.voice {
+            f.push("highpass=f=80".to_string());
+            f.push("acompressor=threshold=0.125:ratio=3:attack=10:release=250:makeup=2".to_string());
+        }
+        if self.bass.abs() > 0.05 {
+            f.push(format!("bass=g={:.1}:f=110", self.bass.clamp(-12.0, 12.0)));
+        }
+        if self.treble.abs() > 0.05 {
+            f.push(format!("treble=g={:.1}:f=4000", self.treble.clamp(-12.0, 12.0)));
+        }
+        (!f.is_empty()).then(|| f.join(","))
+    }
+}
+
+pub fn db(x: f32) -> f32 {
+    10f32.powf(x / 20.0)
+}
+
+/// Loudness target for the export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Loudness {
+    #[default]
+    Off,
+    /// -14 LUFS: YouTube, Spotify, most platforms.
+    Web,
+    /// -16 LUFS: podcasts and Apple.
+    Podcast,
+    /// -23 LUFS: TV (EBU R128).
+    Broadcast,
+}
+
+impl Loudness {
+    pub const ALL: [(Loudness, &'static str); 4] = [
+        (Loudness::Off, "Off (as mixed)"),
+        (Loudness::Web, "YouTube / web (-14 LUFS)"),
+        (Loudness::Podcast, "Podcast (-16 LUFS)"),
+        (Loudness::Broadcast, "TV (-23 LUFS)"),
+    ];
+
+    pub fn lufs(self) -> Option<f32> {
+        match self {
+            Loudness::Off => None,
+            Loudness::Web => Some(-14.0),
+            Loudness::Podcast => Some(-16.0),
+            Loudness::Broadcast => Some(-23.0),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        Loudness::ALL.iter().find(|(l, _)| *l == self).map_or("", |(_, n)| n)
+    }
+}
+
+/// The mixer: track faders, mute and solo, ducking depth and the master.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mix {
+    /// Track volume in dB, by lane (0 = main, -1, -2 ... below, 1 ... above).
+    pub tracks: BTreeMap<i32, f32>,
+    pub muted: Vec<i32>,
+    pub solo: Vec<i32>,
+    /// How far ducked clips go down under a voice, in dB (positive).
+    pub duck_db: f32,
+    pub master_db: f32,
+    pub loudness: Loudness,
+    /// Gain the last loudness measurement asked for, in dB, so the preview
+    /// sounds like the export. The export always measures again.
+    pub measured_db: Option<f32>,
+}
+
+impl Default for Mix {
+    fn default() -> Mix {
+        Mix { tracks: BTreeMap::new(), muted: Vec::new(), solo: Vec::new(), duck_db: 12.0, master_db: 0.0, loudness: Loudness::Off, measured_db: None }
+    }
+}
+
+impl Mix {
+    pub fn is_default(&self) -> bool {
+        *self == Mix::default()
+    }
+
+    /// Linear volume of a track, counting mute and solo.
+    pub fn track_gain(&self, lane: i32) -> f32 {
+        if self.muted.contains(&lane) || (!self.solo.is_empty() && !self.solo.contains(&lane)) {
+            return 0.0;
+        }
+        db(self.tracks.get(&lane).copied().unwrap_or(0.0).clamp(-60.0, 12.0))
+    }
+
+    /// Master volume including the loudness correction, as heard in the preview.
+    pub fn master_gain(&self) -> f32 {
+        let correction = if self.loudness == Loudness::Off { 0.0 } else { self.measured_db.unwrap_or(0.0) };
+        db((self.master_db + correction).clamp(-60.0, 24.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutral_sound_adds_no_filters_and_full_volume() {
+        let s = Sound::default();
+        assert!(s.is_neutral());
+        assert_eq!(s.filter(), None);
+        assert_eq!(s.gain(), 1.0);
+        assert_eq!(Sound { mute: true, ..s.clone() }.gain(), 0.0);
+        assert!((Sound { gain_db: -6.0, ..s }.gain() - 0.501).abs() < 0.001);
+    }
+
+    #[test]
+    fn effects_become_ffmpeg_filters() {
+        let s = Sound { denoise: 0.5, voice: true, bass: 3.0, ..Sound::default() };
+        assert_eq!(s.filter().unwrap(), "afftdn=nr=21.0:nf=-40,highpass=f=80,acompressor=threshold=0.125:ratio=3:attack=10:release=250:makeup=2,bass=g=3.0:f=110");
+    }
+
+    #[test]
+    fn solo_silences_the_other_tracks() {
+        let mut m = Mix::default();
+        m.tracks.insert(-1, -6.0);
+        assert!((m.track_gain(-1) - 0.501).abs() < 0.001);
+        m.solo.push(0);
+        assert_eq!(m.track_gain(-1), 0.0);
+        assert_eq!(m.track_gain(0), 1.0);
+        m.muted.push(0);
+        assert_eq!(m.track_gain(0), 0.0);
+    }
+}

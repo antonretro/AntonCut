@@ -44,7 +44,7 @@ in a private binary format. Your caption settings came from your
 | **Edit** | Cut + Edit | ✅ magnetic timeline, 🔜 trim tools, groups |
 | **Look** | Color | ✅ wheels, sliders, curves, colour ranges, masks, LUTs, quick looks, retro filters |
 | **Motion** | Fusion | 📋 titles, keyframes, templates |
-| **Sound** | Fairlight | 📋 mixer, ducking, loudness, noise removal |
+| **Sound** | Fairlight | ✅ mixer (faders, mute, solo, master), clip volume and fades, ducking, loudness target, noise removal, voice clean-up, EQ |
 | **Captions** | (AutoSubs plugin) | ✅ built in |
 | **Ship** | Deliver | ✅ MP4 export, 📋 queue + all formats at once |
 | **Photo** | Photo (v21) | 📋 later |

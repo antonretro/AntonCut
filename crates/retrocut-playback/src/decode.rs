@@ -172,11 +172,17 @@ pub(crate) struct AudioReader {
 }
 
 impl AudioReader {
-    pub fn open(path: &Path, source_time: Time, rate: u32) -> std::io::Result<AudioReader> {
+    /// `effects` is an ffmpeg audio filter chain for the clip (noise
+    /// removal, EQ ...), run before the sound is handed over.
+    pub fn open(path: &Path, source_time: Time, rate: u32, effects: Option<&str>) -> std::io::Result<AudioReader> {
         let mut cmd = retrocut_media::command("ffmpeg");
         cmd.args(["-v", "error", "-nostdin", "-ss", &format!("{:.6}", source_time.secs().max(0.0))]);
         cmd.arg("-i").arg(path);
-        cmd.args(["-vn", "-sn", "-ac", "2", "-ar", &rate.to_string(), "-f", "f32le", "-"]);
+        cmd.args(["-vn", "-sn"]);
+        if let Some(f) = effects {
+            cmd.args(["-af", f]);
+        }
+        cmd.args(["-ac", "2", "-ar", &rate.to_string(), "-f", "f32le", "-"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut proc = Proc(cmd.spawn()?);
         let out = proc.0.stdout.take().expect("stdout is piped");

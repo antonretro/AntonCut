@@ -4,7 +4,7 @@
 //! the storyline clip (real compositing comes with the Look page).
 //! Sound: every clip with audio plays, mixed together.
 
-use retrocut_core::{Grade, MediaItem, Project, Time};
+use retrocut_core::{Grade, MediaItem, Mix, Project, Sound, Time};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +75,15 @@ pub struct AudioSeg {
     /// from silent at `from` to full at `to`, or falling the other way.
     pub fade_in: Option<(Time, Time)>,
     pub fade_out: Option<(Time, Time)>,
+    /// Clip volume times track volume (0 when muted).
+    pub gain: f32,
+    /// The clip's own fades, as timeline (from, to, rising) ramps.
+    pub fades: Vec<(Time, Time, bool)>,
+    /// Turned down while other sound plays.
+    pub duck: bool,
+    /// ffmpeg audio filters for the clip's effects.
+    pub effects: Option<String>,
+    pub lane: i32,
 }
 
 impl AudioSeg {
@@ -88,7 +97,8 @@ impl AudioSeg {
             let x = ((t - a).secs() / len).clamp(0.0, 1.0) as f32;
             if up { x } else { 1.0 - x }
         };
-        self.fade_in.map_or(1.0, |r| ramp(r, true)) * self.fade_out.map_or(1.0, |r| ramp(r, false))
+        let fades: f32 = self.fades.iter().map(|&(a, b, up)| ramp((a, b), up)).product();
+        self.gain * fades * self.fade_in.map_or(1.0, |r| ramp(r, true)) * self.fade_out.map_or(1.0, |r| ramp(r, false))
     }
 }
 
@@ -100,6 +110,8 @@ pub struct Plan {
     pub fps: (u32, u32),
     /// The output frame size; transitions are drawn at this shape.
     pub size: (u32, u32),
+    /// Track faders, ducking and master.
+    pub mix: Mix,
 }
 
 impl Plan {
@@ -122,7 +134,7 @@ impl Plan {
             src.source_in += off;
         }
         (one.start, one.end) = (Time::ZERO, self.frame());
-        Some(Plan { video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size })
+        Some(Plan { video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size, mix: self.mix.clone() })
     }
 }
 
@@ -133,6 +145,9 @@ struct Layer<'a> {
     media: &'a MediaItem,
     source_in: Time,
     grade: &'a Grade,
+    sound: &'a Sound,
+    /// The clip's own start and end, for its fades.
+    clip: (Time, Time),
 }
 
 pub fn plan(project: &Project) -> Plan {
@@ -146,14 +161,14 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade });
+            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, clip: (s.start, s.end) });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade };
+        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, clip: (start, start + c.duration) };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -168,7 +183,27 @@ pub fn plan(project: &Project) -> Plan {
 
     let mut audio: Vec<AudioSeg> = Vec::new();
     for (i, l) in layers.iter().enumerate().filter(|(_, l)| l.media.has_audio) {
-        let mut seg = AudioSeg { start: l.start, end: l.end, path: l.media.path.clone(), source_in: l.source_in, fade_in: None, fade_out: None };
+        let (cs, ce) = l.clip;
+        let mut fades = Vec::new();
+        if l.sound.fade_in > 0.0 {
+            fades.push((cs, cs + Time::from_secs(l.sound.fade_in as f64), true));
+        }
+        if l.sound.fade_out > 0.0 {
+            fades.push((ce - Time::from_secs(l.sound.fade_out as f64), ce, false));
+        }
+        let mut seg = AudioSeg {
+            start: l.start,
+            end: l.end,
+            path: l.media.path.clone(),
+            source_in: l.source_in,
+            fade_in: None,
+            fade_out: None,
+            gain: l.sound.gain() * tl.mix.track_gain(l.lane),
+            fades,
+            duck: l.sound.duck,
+            effects: l.sound.filter(),
+            lane: l.lane,
+        };
         if l.lane == 0 {
             // Crossfade the storyline's sound under each transition.
             for w in &windows {
@@ -252,7 +287,7 @@ pub fn plan(project: &Project) -> Plan {
         video.push(seg);
     }
 
-    Plan { video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)) }
+    Plan { video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)), mix: tl.mix.clone() }
 }
 
 #[cfg(test)]

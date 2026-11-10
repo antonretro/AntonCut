@@ -9,6 +9,7 @@
 //! at an offset and travel with it.
 
 use crate::grade::Grade;
+use crate::sound::{Mix, Sound};
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,9 @@ pub struct Clip {
     /// Colour grade and retro look (the Look page).
     #[serde(default, skip_serializing_if = "Grade::is_neutral")]
     pub grade: Grade,
+    /// Volume, fades and effects (the Sound page).
+    #[serde(default, skip_serializing_if = "Sound::is_neutral")]
+    pub sound: Sound,
 }
 
 impl Clip {
@@ -55,6 +59,8 @@ pub struct Connected {
     pub linked: bool,
     #[serde(default, skip_serializing_if = "Grade::is_neutral")]
     pub grade: Grade,
+    #[serde(default, skip_serializing_if = "Sound::is_neutral")]
+    pub sound: Sound,
 }
 
 pub type GroupId = u64;
@@ -117,6 +123,9 @@ pub struct Timeline {
     pub transitions: Vec<crate::transitions::Transition>,
     #[serde(default)]
     pub titles: Vec<crate::titles::Title>,
+    /// Track faders, ducking depth, master and loudness (the Sound page).
+    #[serde(default, skip_serializing_if = "Mix::is_default")]
+    pub mix: Mix,
     next_id: ClipId,
 }
 
@@ -142,6 +151,18 @@ impl Timeline {
     /// The grade of a storyline or connected clip.
     pub fn grade(&self, id: ClipId) -> Option<&Grade> {
         self.clips.iter().find(|c| c.id == id).map(|c| &c.grade).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.grade))
+    }
+
+    /// The sound settings of a storyline or connected clip.
+    pub fn sound(&self, id: ClipId) -> Option<&Sound> {
+        self.clips.iter().find(|c| c.id == id).map(|c| &c.sound).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.sound))
+    }
+
+    pub fn sound_mut(&mut self, id: ClipId) -> Option<&mut Sound> {
+        if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
+            return Some(&mut c.sound);
+        }
+        self.connected.iter_mut().find(|c| c.id == id).map(|c| &mut c.sound)
     }
 
     pub fn grade_mut(&mut self, id: ClipId) -> Option<&mut Grade> {
@@ -203,7 +224,7 @@ impl Timeline {
         let index = index.min(self.clips.len());
         self.clips.insert(
             index,
-            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default() },
+            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default() },
         );
         Ok(id)
     }
@@ -404,6 +425,7 @@ impl Timeline {
             lane,
             linked: false,
             grade: Grade::default(),
+            sound: Sound::default(),
         });
         Ok(id)
     }

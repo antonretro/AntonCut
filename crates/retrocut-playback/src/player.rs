@@ -143,9 +143,8 @@ impl Player {
                 audio.shared.played.store(0, Relaxed);
                 audio.shared.finished.store(false, Relaxed);
             }
-            let (segs, shared, rate, stop) = (plan.audio.clone(), audio.shared.clone(), audio.rate, stop.clone());
-            let duration = plan.duration;
-            std::thread::spawn(move || mix(segs, from, duration, rate, shared, stop));
+            let (p, shared, rate, stop) = (plan.clone(), audio.shared.clone(), audio.rate, stop.clone());
+            std::thread::spawn(move || mix(p, from, rate, shared, stop));
         }
 
         // The decoder runs up to 12 frames ahead, which covers the short

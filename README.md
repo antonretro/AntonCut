@@ -88,8 +88,15 @@ Also working:
   the timeline. The viewer and the export run the same ffmpeg filters, so
   the viewer shows exactly what you will ship.
 
+- **Sound page**: a mixer with a fader, mute and solo per track and a
+  master; each clip's volume, fade in and out, noise removal, voice
+  clean-up, bass and treble; music that dips under voices (ducking); and a
+  loudness target (YouTube -14, podcast -16, TV -23 LUFS) the export is
+  brought to, with a limiter. The preview and the export share one mixer,
+  so you hear exactly what ships. Fades and volume show on the timeline.
+
 Not yet: text-based editing (delete words to cut the video), and the
-Motion and Sound pages.
+Motion page.
 
 ## Use it from an AI assistant (MCP)
 

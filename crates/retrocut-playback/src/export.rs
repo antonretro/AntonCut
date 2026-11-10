@@ -54,9 +54,61 @@ fn secs(t: Time) -> String {
     format!("{:.6}", t.secs().max(0.0))
 }
 
+/// Sample rate of the mixed sound track.
+pub const AUDIO_RATE: u32 = 48000;
+
+/// Measures the loudness of the plan's mixed sound: (integrated LUFS, true
+/// peak dBTP). `None` for silence.
+pub fn measure_loudness(plan: &Plan, mut on_progress: impl FnMut(f64) -> bool) -> Result<Option<(f32, f32)>, String> {
+    let mut cmd = retrocut_media::command("ffmpeg");
+    cmd.args(["-v", "info", "-nostdin", "-hide_banner", "-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
+    cmd.args(["-af", "loudnorm=print_format=json", "-f", "null", "-"]);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|_| "ffmpeg was not found".to_string())?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let mut stderr = child.stderr.take().expect("stderr is piped");
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let mut cancelled = false;
+    crate::audio::mix_all(plan, AUDIO_RATE, |buf, done| {
+        let bytes: Vec<u8> = buf.iter().flat_map(|v| v.to_le_bytes()).collect();
+        if std::io::Write::write_all(&mut stdin, &bytes).is_err() {
+            return false;
+        }
+        if !on_progress(done) {
+            cancelled = true;
+            return false;
+        }
+        true
+    });
+    drop(stdin);
+    let _ = child.wait();
+    let text = errors.join().unwrap_or_default();
+    if cancelled {
+        return Err("cancelled".into());
+    }
+    let json = text.rfind('{').and_then(|a| text[a..].find('}').map(|b| &text[a..a + b + 1])).ok_or("ffmpeg did not report the loudness")?;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let num = |k: &str| v[k].as_str().and_then(|x| x.trim().parse::<f32>().ok());
+    match (num("input_i"), num("input_tp")) {
+        (Some(i), Some(tp)) if i.is_finite() && i > -70.0 => Ok(Some((i, tp))),
+        _ => Ok(None),
+    }
+}
+
+/// The gain that brings a measured loudness to `target` LUFS, kept within
+/// +20 dB so near-silence isn't blown up.
+pub fn loudness_gain(measured: f32, target: f32) -> f32 {
+    (target - measured).clamp(-30.0, 20.0)
+}
+
 /// The ffmpeg inputs and the filter graph for a job. Separate from
-/// [`export`] so it can be tested without running ffmpeg.
-pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, String) {
+/// [`export`] so it can be tested without running ffmpeg. `loudness_db` is
+/// the gain that brings the mix to the loudness target, if one is set.
+pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Option<f32>) -> (Vec<OsString>, String) {
     let burn = match (captions_file, job.overlay_from > Time::ZERO) {
         (Some(f), true) => format!(",setpts=PTS+{}/TB,ass={f},setpts=PTS-STARTPTS", secs(job.overlay_from)),
         (Some(f), false) => format!(",ass={f}"),
@@ -132,35 +184,24 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
     }
     n_in += 1;
 
-    // Sound: every clip delayed to its place, then mixed.
+    // Sound: mixed by RetroCut's own mixer (the same one the preview
+    // uses) and sent to ffmpeg through its standard input.
     if !frame_only {
         let total = secs(job.plan.duration);
-        let mut labels = String::new();
-        for seg in &job.plan.audio {
-            add(&mut args, &["-ss", &secs(seg.source_in), "-t", &secs(seg.end - seg.start), "-i"]);
-            args.push(seg.path.clone().into());
-            let ms = (seg.start.secs() * 1000.0).round().max(0.0) as i64;
-            // Crossfade ramps, in seconds from the clip's own start (`t`).
-            let mut ramp = Vec::new();
-            if let Some((a, b)) = seg.fade_in {
-                ramp.push(format!("clip((t-{})/{},0,1)", (a - seg.start).secs(), (b - a).secs().max(0.001)));
-            }
-            if let Some((a, b)) = seg.fade_out {
-                ramp.push(format!("clip(({}-t)/{},0,1)", (b - seg.start).secs(), (b - a).secs().max(0.001)));
-            }
-            let volume = if ramp.is_empty() { String::new() } else { format!(",volume='{}':eval=frame", ramp.join("*")) };
-            filter += &format!(
-                ";[{n_in}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo{volume},adelay={ms}:all=1[a{n_in}]"
-            );
-            labels += &format!("[a{n_in}]");
-            n_in += 1;
-        }
-        // A silent bed, so there is always a sound track of the full length.
-        add(&mut args, &["-f", "lavfi", "-t", &total, "-i", "anullsrc=r=48000:cl=stereo"]);
-        let n = job.plan.audio.len() + 1;
-        filter += &format!(";{labels}[{n_in}:a]amix=inputs={n}:normalize=0:duration=longest,atrim=duration={total}[aout]");
+        add(&mut args, &["-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
+        let loud = match loudness_db {
+            // Bring it to the target, with a limiter so peaks stay under -1 dBTP.
+            Some(g) => format!("volume={g:.2}dB,alimiter=limit=0.891:level=false:latency=1,"),
+            None => String::new(),
+        };
+        filter += &format!(";[{n_in}:a]{loud}aresample=48000,atrim=duration={total}[aout]");
     }
     (args, filter)
+}
+
+/// [`build_with`] with no loudness change.
+pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, String) {
+    build_with(job, captions_file, None)
 }
 
 /// What a finished, checked export contains.
@@ -374,10 +415,20 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
     if let Some((file, script)) = &caps {
         std::fs::write(file, script).map_err(|e| format!("could not write {}: {e}", file.display()))?;
     }
-    let (inputs, filter) = build(job, caps.as_ref().map(|_| caps_name.as_str()));
+    // Loudness: measure the mix first, then the export brings it to the target.
+    let mut loudness_db = None;
+    if let (false, Some(target)) = (frame_only, job.plan.mix.loudness.lufs()) {
+        match measure_loudness(&job.plan, |p| on_progress(p * 0.05, "Measuring loudness")) {
+            Ok(Some((i, _))) => loudness_db = Some(loudness_gain(i, target)),
+            Ok(None) => {}
+            Err(e) if e == "cancelled" => return Err(e),
+            Err(e) => return Err(format!("could not measure the loudness: {e}")),
+        }
+    }
+    let (inputs, filter) = build_with(job, caps.as_ref().map(|_| caps_name.as_str()), loudness_db);
     let mut cmd = retrocut_media::command("ffmpeg");
     cmd.current_dir(&temp);
-    cmd.args(["-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"]);
+    cmd.args(["-v", "error", "-y", "-progress", "pipe:1", "-nostats"]);
     cmd.args(inputs);
     // A long edit makes a filter graph too long for a Windows command line,
     // so it goes in a file (needs ffmpeg 7 or newer).
@@ -404,7 +455,7 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
         cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
     }
     cmd.arg(&target);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if frame_only { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let target_line = target.display().to_string();
     journal_edit(|l| l.push(target_line.clone()));
     let finish = |result: Result<Report, String>| {
@@ -429,6 +480,16 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
         let _ = stderr.read_to_string(&mut text);
         text
     });
+    // The sound track, mixed while ffmpeg renders. Stops when ffmpeg goes.
+    let sound = child.stdin.take().map(|mut stdin| {
+        let plan = job.plan.clone();
+        std::thread::spawn(move || {
+            crate::audio::mix_all(&plan, AUDIO_RATE, |buf, _| {
+                let bytes: Vec<u8> = buf.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::io::Write::write_all(&mut stdin, &bytes).is_ok()
+            });
+        })
+    });
     // Rendering is most of the work; the check after it is the rest.
     let render_share = if frame_only { 1.0 } else { 0.85 };
     let mut cancelled = false;
@@ -443,6 +504,9 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
         }
     }
     let status = child.wait().map_err(|e| e.to_string());
+    if let Some(t) = sound {
+        let _ = t.join();
+    }
     let errors = errors.join().unwrap_or_default();
     if cancelled {
         return finish(Err("cancelled".into()));
@@ -503,10 +567,11 @@ mod tests {
                     VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None },
                     VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None },
                 ],
-                audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5), fade_in: None, fade_out: Some((s(1.0), s(2.0))) }],
+                audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5), fade_in: None, fade_out: Some((s(1.0), s(2.0))), gain: 1.0, fades: Vec::new(), duck: false, effects: None, lane: 0 }],
                 duration: s(3.0),
                 fps: (60, 1),
                 size: (1920, 1080),
+                mix: Default::default(),
             },
             size: (1920, 1080),
             backdrop: Some("bg.png".into()),
@@ -517,15 +582,17 @@ mod tests {
         };
         let (args, filter) = build(&job, Some("caps.ass"));
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        // a.mp4 (picture), the gap, the backdrop, a.mp4 (sound), silence.
-        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 5);
+        // a.mp4 (picture), the gap, the backdrop, and the mixed sound.
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 4);
+        assert!(args.iter().any(|a| a == "pipe:0"));
         assert!(filter.contains("concat=n=2:v=1:a=0[cat]"));
         // The small retro source keeps sharp pixels and the backdrop fills the frame.
         assert!(filter.contains("flags=neighbor"));
         assert!(filter.contains("force_original_aspect_ratio=increase,crop=1920:1080"));
-        // Sound starts half a second in, fading out over its last second.
-        assert!(filter.contains("volume='clip((1.5-t)/1,0,1)':eval=frame,adelay=500:all=1"));
-        assert!(filter.contains("amix=inputs=2"));
+        // The sound comes ready mixed, cut to the timeline's length.
+        assert!(filter.contains("[3:a]aresample=48000,atrim=duration=3.000000[aout]"), "{filter}");
+        let (_, loud) = build_with(&job, None, Some(4.5));
+        assert!(loud.contains("[3:a]volume=4.50dB,alimiter="), "{loud}");
         // Captions go on last, over the picture and the backdrop.
         assert!(filter.contains("overlay=shortest=1,ass=caps.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"));
     }

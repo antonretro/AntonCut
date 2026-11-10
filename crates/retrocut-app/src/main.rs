@@ -18,6 +18,7 @@ mod sections;
 mod titles_ui;
 mod transitions_ui;
 mod settings;
+mod sound_ui;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};
@@ -64,7 +65,7 @@ impl Page {
         (Page::Edit, "Edit", ""),
         (Page::Look, "Look", ""),
         (Page::Motion, "Motion", "Titles and keyframes arrive in milestone 11."),
-        (Page::Sound, "Sound", "The mixer, ducking and loudness arrive in milestone 11."),
+        (Page::Sound, "Sound", ""),
         (Page::Captions, "Captions", ""),
         (Page::Ship, "Ship", ""),
     ];
@@ -141,6 +142,8 @@ struct App {
     ti: titles_ui::State,
     /// The Look page: grades (see `look_ui.rs`).
     lk: look_ui::State,
+    /// The Sound page: mixer and clip sound (see `sound_ui.rs`).
+    sd: sound_ui::State,
     /// Open DaVinci Resolve project (see `resolve_ui.rs`).
     ri: resolve_ui::State,
 }
@@ -237,6 +240,7 @@ fn main() -> eframe::Result {
                 h: Default::default(),
                 ti: Default::default(),
                 lk: Default::default(),
+                sd: Default::default(),
                 ri: Default::default(),
             };
             app.apply_default_fps();
@@ -260,7 +264,7 @@ fn main() -> eframe::Result {
             app.t.browsing = flag("--transitions");
             app.ti.browsing = flag("--titles");
             let inspect = flag("--inspect");
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look)] {
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound)] {
                 if flag(name) {
                     app.page = page;
                 }
@@ -662,6 +666,7 @@ impl App {
         self.collect_transition_previews(ctx);
         self.settle_title_edits(ctx);
         self.settle_look_edits(ctx);
+        self.settle_sound_edits(ctx);
         self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
@@ -1280,6 +1285,28 @@ impl App {
                     );
                 };
 
+                // Fades as slopes and the volume change as a number on sound clips.
+                let sound_marks = |r: Rect, s: &retrocut_core::Sound| {
+                    let body = clip_body(r);
+                    let line = Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
+                    if s.fade_in > 0.0 {
+                        let x = (body.left() + s.fade_in * pps).min(body.right());
+                        p.line_segment([body.left_bottom(), Pos2::new(x, body.top())], line);
+                    }
+                    if s.fade_out > 0.0 {
+                        let x = (body.right() - s.fade_out * pps).max(body.left());
+                        p.line_segment([Pos2::new(x, body.top()), body.right_bottom()], line);
+                    }
+                    let label = if s.mute { Some("muted".to_string()) } else if s.gain_db != 0.0 { Some(format!("{:+.0} dB", s.gain_db)) } else { None };
+                    let label = match (label, s.duck) {
+                        (Some(l), true) => Some(format!("{l} · ducks")),
+                        (None, true) => Some("ducks".into()),
+                        (l, false) => l,
+                    };
+                    if let Some(l) = label.filter(|_| r.width() > 50.0) {
+                        p.with_clip_rect(r).text(r.right_top() + Vec2::new(-6.0, 1.5), Align2::RIGHT_TOP, l, FontId::proportional(10.0), Color32::WHITE);
+                    }
+                };
                 // A small colour dot on clips that have a look.
                 let graded = |r: Rect| {
                     if r.width() > 24.0 {
@@ -1301,6 +1328,9 @@ impl App {
                             draw(rect, &c.name, fill, on);
                             if lane == 1 && !c.grade.is_neutral() {
                                 graded(rect);
+                            }
+                            if lane == 2 && !c.sound.is_neutral() {
+                                sound_marks(rect, &c.sound);
                             }
                             let body = clip_body(rect);
                             if lane == 1 {
@@ -1333,6 +1363,9 @@ impl App {
                     draw(rect, &c.name, fill.linear_multiply(0.85), on);
                     if above && !c.grade.is_neutral() {
                         graded(rect);
+                    }
+                    if !above && !c.sound.is_neutral() {
+                        sound_marks(rect, &c.sound);
                     }
                     if c.linked && rect.width() > 30.0 {
                         let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));
@@ -1519,6 +1552,25 @@ impl eframe::App for App {
                     .frame(flat(BG0))
                     .resizable(true)
                     .default_height(240.0)
+                    .min_height(180.0)
+                    .show(ctx, |ui| self.timeline(ui));
+                egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
+            }
+            Page::Sound => {
+                egui::SidePanel::left("mixer")
+                    .frame(flat(BG1))
+                    .default_width(420.0)
+                    .width_range(260.0..=700.0)
+                    .show(ctx, |ui| self.mixer_panel(ui));
+                egui::SidePanel::right("clip-sound")
+                    .frame(flat(BG1))
+                    .default_width(330.0)
+                    .width_range(280.0..=480.0)
+                    .show(ctx, |ui| self.sound_inspector(ui));
+                egui::TopBottomPanel::bottom("timeline")
+                    .frame(flat(BG0))
+                    .resizable(true)
+                    .default_height(260.0)
                     .min_height(180.0)
                     .show(ctx, |ui| self.timeline(ui));
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));

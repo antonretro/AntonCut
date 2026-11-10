@@ -40,6 +40,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
     ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
+    ("set_sound", "A clip's sound (storyline or connected): volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
+    ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo. master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -694,6 +696,91 @@ impl Server {
                 let g = self.project.timeline.grade(ids[0]).cloned().unwrap_or_default();
                 let what = if g.is_neutral() { "no look".to_string() } else { serde_json::to_string(&g).unwrap_or_default() };
                 self.changed(&format!("Set the look on {} clip(s): {what}", ids.len()))
+            }
+            "set_sound" => {
+                let f = |k: &str, lo: f64, hi: f64| a[k].as_f64().map(|v| v.clamp(lo, hi) as f32);
+                let apply = |s: &mut retrocut_core::Sound| {
+                    if a["reset"].as_bool() == Some(true) {
+                        *s = Default::default();
+                    }
+                    if let Some(v) = f("volume_db", -60.0, 12.0) { s.gain_db = v; }
+                    if let Some(v) = a["mute"].as_bool() { s.mute = v; }
+                    if let Some(v) = f("fade_in", 0.0, 600.0) { s.fade_in = v; }
+                    if let Some(v) = f("fade_out", 0.0, 600.0) { s.fade_out = v; }
+                    if let Some(v) = f("denoise", 0.0, 1.0) { s.denoise = v; }
+                    if let Some(v) = a["voice"].as_bool() { s.voice = v; }
+                    if let Some(v) = f("bass", -12.0, 12.0) { s.bass = v; }
+                    if let Some(v) = f("treble", -12.0, 12.0) { s.treble = v; }
+                    if let Some(v) = a["duck"].as_bool() { s.duck = v; }
+                };
+                let ids: Vec<u64> = if a["all"].as_bool() == Some(true) {
+                    let p = &self.project;
+                    let audio = |m| p.media(m).is_some_and(|x| x.has_audio);
+                    p.timeline.clips.iter().filter(|c| audio(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| audio(c.media)).map(|c| c.id)).collect()
+                } else {
+                    vec![id(a, "clip_id")?]
+                };
+                if ids.is_empty() {
+                    return Err("there are no clips with sound".into());
+                }
+                self.edit(|t| {
+                    for i in &ids {
+                        apply(t.sound_mut(*i).ok_or(retrocut_core::EditError::NoSuchClip(*i))?);
+                    }
+                    Ok(())
+                })?;
+                let s = self.project.timeline.sound(ids[0]).cloned().unwrap_or_default();
+                let what = if s.is_neutral() { "as recorded".to_string() } else { serde_json::to_string(&s).unwrap_or_default() };
+                self.changed(&format!("Set the sound on {} clip(s): {what}", ids.len()))
+            }
+            "set_mix" => {
+                use retrocut_core::Loudness;
+                let f = |k: &str, lo: f64, hi: f64| a[k].as_f64().map(|v| v.clamp(lo, hi) as f32);
+                let mut mix = self.project.timeline.mix.clone();
+                if let Some(lane) = a["track"].as_i64() {
+                    let lane = lane as i32;
+                    if let Some(v) = f("track_db", -60.0, 12.0) {
+                        if v == 0.0 { mix.tracks.remove(&lane); } else { mix.tracks.insert(lane, v); }
+                    }
+                    if let Some(m) = a["track_mute"].as_bool() {
+                        mix.muted.retain(|x| *x != lane);
+                        if m { mix.muted.push(lane); }
+                    }
+                    if let Some(m) = a["track_solo"].as_bool() {
+                        mix.solo.retain(|x| *x != lane);
+                        if m { mix.solo.push(lane); }
+                    }
+                }
+                if let Some(v) = f("master_db", -30.0, 12.0) { mix.master_db = v; }
+                if let Some(v) = f("duck_db", 3.0, 30.0) { mix.duck_db = v; }
+                if let Some(l) = a["loudness"].as_str() {
+                    mix.loudness = match l.to_lowercase().as_str() {
+                        "off" | "none" => Loudness::Off,
+                        "web" | "youtube" | "-14" => Loudness::Web,
+                        "podcast" | "-16" => Loudness::Podcast,
+                        "tv" | "broadcast" | "-23" => Loudness::Broadcast,
+                        _ => return Err(format!("unknown loudness {l} (off, web, podcast, tv)")),
+                    };
+                    mix.measured_db = None;
+                }
+                let mut note = String::new();
+                if a["measure"].as_bool() == Some(true) {
+                    let mut p = self.project.clone();
+                    p.timeline.mix = mix.clone();
+                    match retrocut_playback::export::measure_loudness(&retrocut_playback::plan(&p), |_| true)? {
+                        Some((i, tp)) => {
+                            mix.measured_db = mix.loudness.lufs().map(|t| retrocut_playback::export::loudness_gain(i, t));
+                            note = format!(" Measured {i:.1} LUFS, true peak {tp:.1} dBTP.");
+                        }
+                        None => note = " The mix is silent.".into(),
+                    }
+                }
+                self.edit(|t| {
+                    t.mix = mix;
+                    Ok(())
+                })?;
+                let m = &self.project.timeline.mix;
+                self.changed(&format!("Mix: master {:+.1} dB, ducking -{:.0} dB, loudness {}.{note}", m.master_db, m.duck_db, m.loudness.name()))
             }
             "link_clip" => {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));

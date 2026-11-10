@@ -8,7 +8,7 @@
 //! - [`Player`] plays a plan. The sound card's clock drives the picture, so
 //!   audio and video can't drift apart.
 
-mod audio;
+pub mod audio;
 pub mod decode;
 pub mod export;
 mod plan;
