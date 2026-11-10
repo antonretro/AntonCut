@@ -99,9 +99,10 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
                 args.push(src.path.clone().into());
                 // Small (retro) sources are scaled up with sharp pixels.
                 let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
+                let grade = src.grade_filter((w, h));
                 filter += &format!(
                     "[{n_in}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
-                     setsar=1,format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
+                     setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
                      trim=duration={len},setpts=PTS-STARTPTS[v{n_in}];"
                 );
             }
@@ -495,7 +496,7 @@ mod tests {
 
     #[test]
     fn graph_has_one_branch_per_segment_and_mixes_sound() {
-        let src = |name: &str, w| VideoSource { path: name.into(), source_in: s(1.0), still: false, width: w, height: 240 };
+        let src = |name: &str, w| VideoSource { path: name.into(), source_in: s(1.0), still: false, width: w, height: 240, grade: None };
         let job = ExportJob {
             plan: Plan {
                 video: vec![

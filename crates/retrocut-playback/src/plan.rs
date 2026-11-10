@@ -4,7 +4,7 @@
 //! the storyline clip (real compositing comes with the Look page).
 //! Sound: every clip with audio plays, mixed together.
 
-use retrocut_core::{MediaItem, Project, Time};
+use retrocut_core::{Grade, MediaItem, Project, Time};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +15,28 @@ pub struct VideoSource {
     pub still: bool,
     pub width: u32,
     pub height: u32,
+    /// The clip's grade; `None` when neutral.
+    pub grade: Option<Grade>,
+}
+
+impl VideoSource {
+    /// The grade's ffmpeg filters for this source fitted inside `frame`,
+    /// followed by a comma, or nothing.
+    pub fn grade_filter(&self, frame: (u32, u32)) -> String {
+        let size = crate::decode::fit_inside(self.width, self.height, frame);
+        self.grade.as_ref().and_then(|g| g.filter(size)).map(|f| f + ",").unwrap_or_default()
+    }
+
+    /// The size the viewer decodes this source at. A graded source is
+    /// drawn at its place in the frame, the same shape as in the export, so
+    /// big pixels and scanlines match.
+    pub fn preview_size(&self, canvas: (u32, u32)) -> (u32, u32) {
+        if self.grade.is_some() {
+            crate::decode::fit_inside(self.width, self.height, canvas)
+        } else {
+            crate::decode::fit(self.width, self.height, crate::PREVIEW_MAX)
+        }
+    }
 }
 
 /// A transition: the segment's `source` is the outgoing clip, this is the
@@ -110,6 +132,7 @@ struct Layer<'a> {
     lane: i32,
     media: &'a MediaItem,
     source_in: Time,
+    grade: &'a Grade,
 }
 
 pub fn plan(project: &Project) -> Plan {
@@ -123,14 +146,14 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in });
+            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in };
+        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -182,6 +205,7 @@ pub fn plan(project: &Project) -> Plan {
         still: l.media.still,
         width: l.media.width,
         height: l.media.height,
+        grade: (!l.grade.is_neutral()).then(|| l.grade.clone()),
     };
     bounds.sort();
     bounds.dedup();

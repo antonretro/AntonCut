@@ -5,6 +5,7 @@
 
 pub mod captions;
 pub mod format;
+pub mod grade;
 pub mod history;
 pub mod project;
 pub mod time;
@@ -14,6 +15,7 @@ pub mod transitions;
 
 pub use captions::{CaptionOptions, CaptionRules, CaptionStyle, Word};
 pub use format::Format;
+pub use grade::{Grade, Palette};
 pub use history::History;
 pub use project::{MediaItem, Project, ProjectError};
 pub use time::Time;

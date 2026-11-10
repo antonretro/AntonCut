@@ -39,6 +39,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
     ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
+    ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -171,8 +172,12 @@ impl Server {
             .iter()
             .map(|s| {
                 let c = &tl.clips[s.index];
-                json!({ "clip_id": c.id, "index": s.index, "name": c.name, "media_id": c.media,
-                        "start": secs(s.start), "end": secs(s.end), "source_in": secs(c.source_in) })
+                let mut v = json!({ "clip_id": c.id, "index": s.index, "name": c.name, "media_id": c.media,
+                        "start": secs(s.start), "end": secs(s.end), "source_in": secs(c.source_in) });
+                if !c.grade.is_neutral() {
+                    v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
+                }
+                v
             })
             .collect();
         let connected: Vec<Value> = tl
@@ -180,9 +185,13 @@ impl Server {
             .iter()
             .filter_map(|c| {
                 let start = tl.connected_start(c)?;
-                Some(json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
+                let mut v = json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
                              "start": secs(start), "end": secs(start + c.duration), "source_in": secs(c.source_in),
-                             "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked }))
+                             "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked });
+                if !c.grade.is_neutral() {
+                    v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
+                }
+                Some(v)
             })
             .collect();
         let groups: Vec<Value> = tl
@@ -552,6 +561,97 @@ impl Server {
                 let tid = id(a, "title_id")?;
                 self.edit(|t| t.remove_title(tid).map(|_| ()))?;
                 self.changed("Removed title")
+            }
+            "set_look" => {
+                use retrocut_core::{Grade, Palette};
+                let f = |k: &str, lo: f64, hi: f64| a[k].as_f64().map(|v| v.clamp(lo, hi) as f32);
+                let point = |k: &str| -> Result<Option<[f32; 2]>, String> {
+                    let Some(v) = a[k].as_array() else { return Ok(None) };
+                    let xs: Vec<f32> = v.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+                    let [x, y] = xs[..] else { return Err(format!("`{k}` must be [x, y]")) };
+                    let len = (x * x + y * y).sqrt();
+                    Ok(Some(if len > 1.0 { [x / len, y / len] } else { [x, y] }))
+                };
+                let key = |s: &str| s.to_lowercase().replace(['&', '-', '_', ' '], "");
+                let look = match a["look"].as_str() {
+                    None => None,
+                    Some(n) => Some(crate::look_ui::colour_looks().into_iter().find(|(x, _)| key(x) == key(n)).ok_or(format!("unknown look {n}"))?.1),
+                };
+                let retro = match a["retro"].as_str() {
+                    None => None,
+                    Some(n) if key(n) == "none" => Some(Grade::default()),
+                    Some(n) => Some(Grade::retro_presets().into_iter().find(|(x, _)| key(x) == key(n)).ok_or(format!("unknown retro look {n}"))?.1),
+                };
+                let palette = match a["palette"].as_str() {
+                    None => None,
+                    Some(p) => Some(match key(p).as_str() {
+                        "full" | "fullcolour" | "fullcolor" => Palette::Full,
+                        "mono" | "bw" | "blackwhite" | "blackandwhite" => Palette::Mono,
+                        "sepia" => Palette::Sepia,
+                        "gameboy" => Palette::GameBoy,
+                        "8bit" | "eightbit" => Palette::EightBit,
+                        _ => return Err(format!("unknown palette {p}")),
+                    }),
+                };
+                let lut = match a["lut"].as_str() {
+                    None => None,
+                    Some("") => Some(None),
+                    Some(p) => {
+                        let text = std::fs::read_to_string(p).map_err(|e| format!("could not read {p}: {e}"))?;
+                        if !text.contains("LUT_3D_SIZE") || p.contains('\'') {
+                            return Err("lut must be a 3D .cube file with no ' in its path".into());
+                        }
+                        Some(Some(PathBuf::from(p)))
+                    }
+                };
+                let (sh, mi, hi) = (point("shadows")?, point("midtones")?, point("highlights")?);
+                let apply = |g: &mut Grade| {
+                    if a["reset"].as_bool() == Some(true) {
+                        *g = Grade::default();
+                    }
+                    if let Some(l) = &look {
+                        let mut n = l.clone();
+                        n.take_retro(g);
+                        n.lut = g.lut.take();
+                        *g = n;
+                    }
+                    if let Some(r) = &retro {
+                        g.take_retro(r);
+                    }
+                    if let Some(v) = f("exposure", -2.0, 2.0) { g.exposure = v; }
+                    if let Some(v) = f("contrast", -1.0, 1.0) { g.contrast = v; }
+                    if let Some(v) = f("saturation", -1.0, 1.0) { g.saturation = v; }
+                    if let Some(v) = f("temperature", -1.0, 1.0) { g.temperature = v; }
+                    if let Some(v) = f("tint", -1.0, 1.0) { g.tint = v; }
+                    if let Some(p) = sh { g.shadows = p; }
+                    if let Some(p) = mi { g.midtones = p; }
+                    if let Some(p) = hi { g.highlights = p; }
+                    if let Some(l) = &lut { g.lut = l.clone(); }
+                    if let Some(p) = palette { g.palette = p; }
+                    if let Some(v) = a["pixel_rows"].as_u64() { g.pixel_rows = if v == 0 { 0 } else { v.clamp(60, 480) as u32 }; }
+                    if let Some(v) = f("scanlines", 0.0, 1.0) { g.scanlines = v; }
+                    if let Some(v) = f("vignette", 0.0, 1.0) { g.vignette = v; }
+                    if let Some(v) = f("grain", 0.0, 1.0) { g.grain = v; }
+                };
+                let ids: Vec<u64> = if a["all"].as_bool() == Some(true) {
+                    let p = &self.project;
+                    let video = |m| p.media(m).is_some_and(|x| x.has_video);
+                    p.timeline.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| c.lane > 0 && video(c.media)).map(|c| c.id)).collect()
+                } else {
+                    vec![id(a, "clip_id")?]
+                };
+                if ids.is_empty() {
+                    return Err("there are no video clips".into());
+                }
+                self.edit(|t| {
+                    for i in &ids {
+                        apply(t.grade_mut(*i).ok_or(retrocut_core::EditError::NoSuchClip(*i))?);
+                    }
+                    Ok(())
+                })?;
+                let g = self.project.timeline.grade(ids[0]).cloned().unwrap_or_default();
+                let what = if g.is_neutral() { "no look".to_string() } else { serde_json::to_string(&g).unwrap_or_default() };
+                self.changed(&format!("Set the look on {} clip(s): {what}", ids.len()))
             }
             "link_clip" => {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));

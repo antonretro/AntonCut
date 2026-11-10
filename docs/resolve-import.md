@@ -159,8 +159,8 @@ timing were checked exactly.
 
 ### Not brought in yet (always listed in the report)
 - **Colour grades.** Most clips have a Color page version table. The node
-  graphs aren't decoded, and the Look page and `Grade` struct are being built
-  in another session.
+  graphs aren't decoded yet, so imported clips start with no look; RetroCut's
+  Look page (`Grade` on each clip) can grade them after import.
 - **Inspector zoom, position, rotation and crop** on video clips (effect 4).
   RetroCut has no per-clip transform yet.
 - **Fusion effects on footage** and Fusion clips with no Text+. They need

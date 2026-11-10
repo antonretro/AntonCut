@@ -34,6 +34,17 @@ pub fn fit(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
     (even(w as f64 * s), even(h as f64 * s))
 }
 
+/// Size of a `w`x`h` picture scaled (up or down) to fit inside `frame`,
+/// like ffmpeg's `force_original_aspect_ratio=decrease`, in even numbers.
+pub fn fit_inside(w: u32, h: u32, frame: (u32, u32)) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return frame;
+    }
+    let s = (frame.0 as f64 / w as f64).min(frame.1 as f64 / h as f64);
+    let even = |v: f64, max: u32| (((v.round() as u32).max(2)) & !1).min(max & !1);
+    (even(w as f64 * s, frame.0), even(h as f64 * s, frame.1))
+}
+
 /// ffmpeg inputs and filter graph for a transition: the outgoing clip
 /// `from` and `blend.to`, both brought to `size`, mixed with ffmpeg's xfade,
 /// cut to `length` starting `blend.skip` in. Inputs are numbered from
@@ -59,8 +70,9 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
+        let grade = src.grade_filter((w, h));
         graph += &format!(
-            "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,format=gbrap,\
+            "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=gbrap,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
              tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={win},\
              trim=duration={win},setpts=PTS-STARTPTS[x{i}];",
@@ -95,6 +107,8 @@ pub struct VideoJob<'a> {
     /// A transition: `path`/`source_time` are the outgoing clip at the start
     /// of the transition, and `out` must be the frame shape.
     pub blend: Option<(&'a VideoSource, &'a Blend)>,
+    /// The clip's grade filters (ignored for transitions, which carry their own).
+    pub grade: Option<&'a retrocut_core::Grade>,
 }
 
 /// Decodes RGBA frames and hands each to `on_frame(index, pixels)`. Stops at
@@ -120,7 +134,12 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     }
     cmd.arg("-i").arg(job.path);
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
-    cmd.args(["-an", "-sn", "-vf", &format!("fps={}/{},scale={}:{}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
+    // A graded source is scaled the way the export scales it, so it matches.
+    let (flags, grade) = match job.grade.and_then(|g| g.filter(job.out)) {
+        Some(f) => (if job.source_size.0 > 0 && job.source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" }, format!(",{f}")),
+        None => ("", String::new()),
+    };
+    cmd.args(["-an", "-sn", "-vf", &format!("fps={}/{},scale={}:{}{flags}{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     run_frames(cmd, job.out, on_frame)
 }

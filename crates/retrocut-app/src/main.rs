@@ -9,6 +9,7 @@ mod captions_ui;
 mod fonts;
 mod home;
 mod library;
+mod look_ui;
 mod mcp;
 mod pages;
 mod relink;
@@ -61,7 +62,7 @@ impl Page {
         (Page::Home, "Home", ""),
         (Page::Library, "Library", ""),
         (Page::Edit, "Edit", ""),
-        (Page::Look, "Look", "Colour, LUTs and the retro filters arrive in milestone 11."),
+        (Page::Look, "Look", ""),
         (Page::Motion, "Motion", "Titles and keyframes arrive in milestone 11."),
         (Page::Sound, "Sound", "The mixer, ducking and loudness arrive in milestone 11."),
         (Page::Captions, "Captions", ""),
@@ -138,6 +139,8 @@ struct App {
     h: home::State,
     /// Titles tab, selection and inspector (see `titles_ui.rs`).
     ti: titles_ui::State,
+    /// The Look page: grades (see `look_ui.rs`).
+    lk: look_ui::State,
     /// Open DaVinci Resolve project (see `resolve_ui.rs`).
     ri: resolve_ui::State,
 }
@@ -233,6 +236,7 @@ fn main() -> eframe::Result {
                 t: Default::default(),
                 h: Default::default(),
                 ti: Default::default(),
+                lk: Default::default(),
                 ri: Default::default(),
             };
             app.apply_default_fps();
@@ -256,7 +260,7 @@ fn main() -> eframe::Result {
             app.t.browsing = flag("--transitions");
             app.ti.browsing = flag("--titles");
             let inspect = flag("--inspect");
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions)] {
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look)] {
                 if flag(name) {
                     app.page = page;
                 }
@@ -596,12 +600,29 @@ impl App {
         }
     }
 
+    /// The plan for the viewer: with the grades, unless the Look page's
+    /// before / after is showing the original.
+    fn view_plan(&self) -> retrocut_playback::Plan {
+        let mut plan = retrocut_playback::plan(&self.project);
+        if self.lk.compare {
+            for seg in &mut plan.video {
+                if let Some(s) = &mut seg.source {
+                    s.grade = None;
+                }
+                if let Some(b) = &mut seg.blend {
+                    b.to.grade = None;
+                }
+            }
+        }
+        plan
+    }
+
     fn toggle_play(&mut self) {
         if self.player.is_playing() {
             self.stop_playback();
             return;
         }
-        let plan = retrocut_playback::plan(&self.project);
+        let plan = self.view_plan();
         if plan.duration <= Time::ZERO {
             self.status = "Nothing to play yet.".into();
             return;
@@ -634,12 +655,13 @@ impl App {
             ctx.request_repaint();
         } else if self.shown != Some((self.playhead, self.rev)) {
             self.shown = Some((self.playhead, self.rev));
-            let plan = retrocut_playback::plan(&self.project);
+            let plan = self.view_plan();
             self.player.show(&plan, self.playhead);
         }
         self.collect_assets(ctx);
         self.collect_transition_previews(ctx);
         self.settle_title_edits(ctx);
+        self.settle_look_edits(ctx);
         self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
@@ -683,6 +705,10 @@ impl App {
         });
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.toggle_play();
+        }
+        if self.page == Page::Look && ctx.input(|i| i.key_pressed(Key::Backslash)) {
+            self.lk.compare = !self.lk.compare;
+            self.rev += 1;
         }
         let (group, link, fit, transition) = ctx.input(|i| {
             let m = i.modifiers;
@@ -1248,6 +1274,13 @@ impl App {
                     );
                 };
 
+                // A small colour dot on clips that have a look.
+                let graded = |r: Rect| {
+                    if r.width() > 24.0 {
+                        let c = Pos2::new(r.right() - 9.0, r.top() + 9.0);
+                        p.circle(c, 4.0, ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+                    }
+                };
                 // Storyline: picture on V1, its sound on A1, always edge to edge.
                 for s in self.project.timeline.spans() {
                     let c = &self.project.timeline.clips[s.index];
@@ -1260,6 +1293,9 @@ impl App {
                         if show {
                             let rect = lane_rect(lane, s.start, s.end);
                             draw(rect, &c.name, fill, on);
+                            if lane == 1 && !c.grade.is_neutral() {
+                                graded(rect);
+                            }
                             let body = clip_body(rect);
                             if lane == 1 {
                                 if let Some(strip) = self.strips.get(&c.media) {
@@ -1289,6 +1325,9 @@ impl App {
                     // A linked clip lights up with its picture.
                     let on = self.selected == Some(c.id) || (c.linked && sel.contains(&c.anchor));
                     draw(rect, &c.name, fill.linear_multiply(0.85), on);
+                    if above && !c.grade.is_neutral() {
+                        graded(rect);
+                    }
                     if c.linked && rect.width() > 30.0 {
                         let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));
                         paint_icon(&p, Icon::Link, mark, Color32::WHITE);
@@ -1463,6 +1502,20 @@ impl eframe::App for App {
                 let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
                 self.h.areas.insert("timeline", timeline.response.rect);
                 self.h.areas.insert("viewer", viewer.response.rect);
+            }
+            Page::Look => {
+                egui::SidePanel::right("look")
+                    .frame(flat(BG1))
+                    .default_width(360.0)
+                    .width_range(330.0..=520.0)
+                    .show(ctx, |ui| self.look_inspector(ui));
+                egui::TopBottomPanel::bottom("timeline")
+                    .frame(flat(BG0))
+                    .resizable(true)
+                    .default_height(240.0)
+                    .min_height(180.0)
+                    .show(ctx, |ui| self.timeline(ui));
+                egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Home => self.home_page(ctx),
             Page::Library => self.library_page(ctx),

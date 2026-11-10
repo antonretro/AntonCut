@@ -81,7 +81,7 @@ impl Scrubber {
                     b.skip += job.offset;
                     b
                 });
-                let out = if blend.is_some() { job.canvas } else { fit(src.width, src.height, PREVIEW_MAX) };
+                let out = if blend.is_some() { job.canvas } else { src.preview_size(job.canvas) };
                 let _ = decode_video(
                     &VideoJob {
                         path: &src.path,
@@ -92,6 +92,7 @@ impl Scrubber {
                         out,
                         fps: job.fps,
                         blend: blend.as_ref().map(|b| (src, b)),
+                        grade: src.grade.as_ref(),
                     },
                     |_, rgba| {
                         frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
@@ -170,7 +171,7 @@ impl Player {
                     b.skip += a - seg.start;
                     b
                 });
-                let out = if blend.is_some() { canvas } else { fit(src.width, src.height, PREVIEW_MAX) };
+                let out = if blend.is_some() { canvas } else { src.preview_size(canvas) };
                 let mut gone = false;
                 let _ = decode_video(
                     &VideoJob {
@@ -182,6 +183,7 @@ impl Player {
                         out,
                         fps,
                         blend: blend.as_ref().map(|b| (src, b)),
+                        grade: src.grade.as_ref(),
                     },
                     |i, rgba| {
                         let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);

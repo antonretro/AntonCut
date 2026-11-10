@@ -8,6 +8,7 @@
 //! Connected clips (B-roll, titles, music, captions) hang off a storyline clip
 //! at an offset and travel with it.
 
+use crate::grade::Grade;
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,9 @@ pub struct Clip {
     pub duration: Time,
     /// Length of the source file, the limit for trimming out.
     pub media_duration: Time,
+    /// Colour grade and retro look (the Look page).
+    #[serde(default, skip_serializing_if = "Grade::is_neutral")]
+    pub grade: Grade,
 }
 
 impl Clip {
@@ -49,6 +53,8 @@ pub struct Connected {
     /// trimming or splitting the clip trims or splits this too.
     #[serde(default)]
     pub linked: bool,
+    #[serde(default, skip_serializing_if = "Grade::is_neutral")]
+    pub grade: Grade,
 }
 
 pub type GroupId = u64;
@@ -133,6 +139,18 @@ impl Timeline {
         self.clips.iter().position(|c| c.id == id).ok_or(EditError::NoSuchClip(id))
     }
 
+    /// The grade of a storyline or connected clip.
+    pub fn grade(&self, id: ClipId) -> Option<&Grade> {
+        self.clips.iter().find(|c| c.id == id).map(|c| &c.grade).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.grade))
+    }
+
+    pub fn grade_mut(&mut self, id: ClipId) -> Option<&mut Grade> {
+        if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
+            return Some(&mut c.grade);
+        }
+        self.connected.iter_mut().find(|c| c.id == id).map(|c| &mut c.grade)
+    }
+
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.clips.iter().find(|c| c.id == id)
     }
@@ -185,7 +203,7 @@ impl Timeline {
         let index = index.min(self.clips.len());
         self.clips.insert(
             index,
-            Clip { id, media, name: name.into(), source_in, duration, media_duration },
+            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default() },
         );
         Ok(id)
     }
@@ -385,6 +403,7 @@ impl Timeline {
             duration,
             lane,
             linked: false,
+            grade: Grade::default(),
         });
         Ok(id)
     }

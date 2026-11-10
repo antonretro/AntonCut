@@ -75,8 +75,18 @@ Also working:
 - **Frame rate that stays put**: the first clip sets the project's frame
   rate. Pick one yourself and it is kept, and used for new projects too.
 
-Not yet: text-based editing (delete words to cut the video), and the Look,
-Motion and Sound pages.
+- **Look page**: give each clip a colour grade and a retro look. Colour
+  wheels for shadows, midtones and highlights; exposure, contrast,
+  saturation, temperature and tint; a `.cube` LUT; quick looks (Warm, Cool,
+  Punchy, Faded, Teal & orange, Night). Retro: CRT TV, Game Boy, Arcade, VHS
+  tape, Old film and Black & white, or set the palette, big pixels,
+  scanlines, vignette and grain yourself. Before / after (`\`), copy and
+  paste a look, or paste it to every clip. Graded clips get an orange dot on
+  the timeline. The viewer and the export run the same ffmpeg filters, so
+  the viewer shows exactly what you will ship.
+
+Not yet: text-based editing (delete words to cut the video), curves and
+masks on the Look page, and the Motion and Sound pages.
 
 ## Use it from an AI assistant (MCP)
 
