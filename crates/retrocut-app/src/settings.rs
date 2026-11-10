@@ -18,6 +18,10 @@ pub struct Settings {
     /// The frame rate picked last, used for new projects. It only changes
     /// when the user picks another one.
     pub fps: Option<(u32, u32)>,
+    /// The first-run questions have been answered (or skipped).
+    pub onboarded: bool,
+    /// "youtube", "shorts" or "both": what new projects start as.
+    pub makes: Option<String>,
 }
 
 fn home(var: &str) -> Option<PathBuf> {

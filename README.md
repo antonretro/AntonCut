@@ -47,6 +47,11 @@ Also working:
   follow the edit, show in the viewer, burn into exports, and save as SRT
   or VTT. Double-click a line to fix its words.
   Speech to text currently needs Python with `pip install faster-whisper`.
+- **Home and first run**: RetroCut opens on Home: recent projects with a
+  picture of each, and one-click new projects in YouTube, Shorts, Instagram
+  or square shape. The first launch asks what you make and where your
+  footage is, then offers a one-minute tour. Help has the tour, every
+  keyboard shortcut, and About.
 - **Transitions**: 57 looks in a browser with moving previews. Drag one
   onto a cut, double-click it, or press Ctrl+T for a cross dissolve. They
   sit centred on the cut, keep the timeline length, crossfade the sound,

@@ -48,8 +48,8 @@ in a private binary format. Your caption settings came from your
 | **Captions** | (AutoSubs plugin) | ✅ built in |
 | **Ship** | Deliver | ✅ MP4 export, 📋 queue + all formats at once |
 | **Photo** | Photo (v21) | 📋 later |
-| **Home** (new) | Project Manager | 🔜 start screen: recent projects, new, open |
-| **About** (new) | About | 🔜 version, credits, licences, links |
+| **Home** (new) | Project Manager | ✅ recent projects with thumbnails, new in any shape, open |
+| **About** (new) | About | ✅ Help ▸ About: version, credits, licences |
 
 All pages share **one look**: the same colours, icons, spacing and button
 style. Nothing looks bolted on.
@@ -58,11 +58,11 @@ style. Nothing looks bolted on.
 
 ## 3. Easy to use
 
-- 🔜 **Onboarding**: first launch asks three things (what you make: YouTube /
+- ✅ **Onboarding**: first launch asks three things (what you make: YouTube /
   Shorts / both; where your footage lives; Resolve or CapCut keys), then
   opens a 30-second guided first edit on a sample clip. Skippable,
   re-openable from Help.
-- 🔜 **Home screen**: big recent-project cards with thumbnails, "New
+- ✅ **Home screen**: big recent-project cards with thumbnails, "New
   project", and "Open Resolve project".
 - 📋 **Simple / Pro switch**: Simple shows big buttons and hides panels;
   Pro shows everything.

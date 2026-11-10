@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod captions_ui;
+mod home;
 mod library;
 mod mcp;
 mod pages;
@@ -42,6 +43,7 @@ const STILL_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Home,
     Library,
     Edit,
     Look,
@@ -52,7 +54,8 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, &'static str); 7] = [
+    const ALL: [(Page, &'static str, &'static str); 8] = [
+        (Page::Home, "Home", ""),
         (Page::Library, "Library", ""),
         (Page::Edit, "Edit", ""),
         (Page::Look, "Look", "Colour, LUTs and the retro filters arrive in milestone 11."),
@@ -64,6 +67,7 @@ impl Page {
 
     fn icon(self) -> Icon {
         match self {
+            Page::Home => Icon::Home,
             Page::Library => Icon::Pool,
             Page::Edit => Icon::Edit,
             Page::Look => Icon::Look,
@@ -127,6 +131,8 @@ struct App {
     s: sections::State,
     /// Transitions browser and selection (see `transitions_ui.rs`).
     t: transitions_ui::State,
+    /// Home screen, first-run setup, tour and help (see `home.rs`).
+    h: home::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -218,6 +224,7 @@ fn main() -> eframe::Result {
                 c: Default::default(),
                 s: Default::default(),
                 t: Default::default(),
+                h: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -238,9 +245,26 @@ fn main() -> eframe::Result {
                     app.page = page;
                 }
             }
+            let setup = flag("--setup");
+            let tour = flag("--tour");
+            let home = flag("--home");
+            let plain = args.is_empty() && app.page == Page::Edit && !app.s.show && !app.t.browsing;
             match args.first() {
                 Some(p) if p.extension().is_some_and(|e| e == "rcproj") => app.open(p.clone()),
                 _ => app.import(args, &cc.egui_ctx),
+            }
+            // Opened with nothing: start at Home, and on first run ask the setup questions.
+            if plain || home {
+                app.page = Page::Home;
+                if !app.x.settings.onboarded {
+                    app.h.setup = Some(0);
+                }
+            }
+            if setup {
+                app.h.setup = Some(0);
+            }
+            if tour {
+                app.start_tour();
             }
             Ok(Box::new(app))
         }),
@@ -617,7 +641,7 @@ impl App {
     // ---- input -----------------------------------------------------------
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if ctx.wants_keyboard_input() || self.h.setup.is_some() {
             return;
         }
         let (del, split, undo, redo, save, save_as, open, left, right, home, end) = ctx.input(|i| {
@@ -766,7 +790,8 @@ impl App {
                 ui.toggle_value(&mut self.s.show, "Sections").on_hover_text("Show or hide the list of sections");
                 ui.separator();
                 self.file_menu(ui, ctx);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.help_menu(ui);
+                let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let current = self.project.format().name.clone();
                     egui::ComboBox::from_id_salt("format").selected_text(current).width(130.0).show_ui(ui, |ui| {
                         for (i, f) in self.project.formats.iter().enumerate() {
@@ -780,6 +805,7 @@ impl App {
                     ui.separator();
                     self.backdrop_menu(ui);
                 });
+                self.h.areas.insert("format", right.response.rect);
             });
             ui.painter().text(
                 bar.center(),
@@ -793,7 +819,7 @@ impl App {
 
     /// Page switcher along the bottom, centred, with the status on the left.
     fn bottom_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("pages").exact_height(46.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
+        let pages = egui::TopBottomPanel::bottom("pages").exact_height(46.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
             let bar = ui.max_rect();
             const W: f32 = 70.0;
             let x0 = bar.center().x - W * Page::ALL.len() as f32 / 2.0;
@@ -836,6 +862,7 @@ impl App {
                 }
             }
         });
+        self.h.areas.insert("pages", pages.response.rect);
     }
 
     /// Media pool: a searchable grid of everything imported.
@@ -1317,7 +1344,23 @@ impl eframe::App for App {
         self.collect_imports();
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
-            self.import(dropped, ctx);
+            if self.page == Page::Home {
+                // Footage dropped on Home: open the project it belongs to, or start one.
+                match dropped.iter().find(|p| p.extension().is_some_and(|e| e == "rcproj")) {
+                    Some(p) => self.open(p.clone()),
+                    None => {
+                        if self.path.is_some() || !self.project.media.is_empty() {
+                            self.new_project();
+                        }
+                        let f = self.preferred_format();
+                        if let Some(i) = self.project.formats.iter().position(|x| x.name == f) {
+                            self.project.active_format = i;
+                        }
+                    }
+                }
+                self.page = Page::Edit;
+            }
+            self.import(dropped.into_iter().filter(|p| !p.extension().is_some_and(|e| e == "rcproj")).collect(), ctx);
         }
         self.shortcuts(ctx);
         self.tick(ctx);
@@ -1333,7 +1376,7 @@ impl eframe::App for App {
         match self.page {
             Page::Edit => {
                 if self.show_pool {
-                    egui::SidePanel::left("pool")
+                    let pool = egui::SidePanel::left("pool")
                         .frame(flat(BG1))
                         .default_width(290.0)
                         .width_range(160.0..=560.0)
@@ -1345,6 +1388,7 @@ impl eframe::App for App {
                                 self.media_pool(ui, ctx);
                             }
                         });
+                    self.h.areas.insert("pool", pool.response.rect);
                 }
                 if self.s.show {
                     egui::SidePanel::right("sections")
@@ -1353,14 +1397,17 @@ impl eframe::App for App {
                         .width_range(180.0..=420.0)
                         .show(ctx, |ui| self.sections_panel(ui));
                 }
-                egui::TopBottomPanel::bottom("timeline")
+                let timeline = egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
                     .resizable(true)
                     .default_height(300.0)
                     .min_height(220.0)
                     .show(ctx, |ui| self.timeline(ui));
-                egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
+                let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
+                self.h.areas.insert("timeline", timeline.response.rect);
+                self.h.areas.insert("viewer", viewer.response.rect);
             }
+            Page::Home => self.home_page(ctx),
             Page::Library => self.library_page(ctx),
             Page::Captions => self.captions_page(ctx),
             Page::Ship => {
@@ -1373,6 +1420,10 @@ impl eframe::App for App {
                 });
             }
         }
+
+        self.help_windows(ctx);
+        self.setup_window(ctx);
+        self.tour_overlay(ctx);
 
         // A hint while files are dragged over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -1427,6 +1478,7 @@ enum Icon {
     Link,
     Group,
     Transition,
+    Home,
 }
 
 fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
@@ -1550,6 +1602,10 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
             // Two chain links.
             p.rect_stroke(Rect::from_min_max(at(0.0, 0.25), at(0.6, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
             p.rect_stroke(Rect::from_min_max(at(0.4, 0.25), at(1.0, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
+        }
+        Icon::Home => {
+            poly(&[(0.5, 0.02), (0.98, 0.46), (0.02, 0.46)]);
+            fill(0.16, 0.46, 0.84, 0.98);
         }
         Icon::Transition => {
             // Two clips meeting under a crossing.
