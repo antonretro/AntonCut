@@ -42,7 +42,7 @@ in a private binary format. Your caption settings came from your
 |---|---|---|
 | **Library** | Media | ✅ linked folders, search, recent projects |
 | **Edit** | Cut + Edit | ✅ magnetic timeline, 🔜 trim tools, groups |
-| **Look** | Color | ✅ wheels, sliders, LUTs, quick looks, retro filters · 📋 curves, HSL qualifier, masks |
+| **Look** | Color | ✅ wheels, sliders, curves, colour ranges, masks, LUTs, quick looks, retro filters |
 | **Motion** | Fusion | 📋 titles, keyframes, templates |
 | **Sound** | Fairlight | 📋 mixer, ducking, loudness, noise removal |
 | **Captions** | (AutoSubs plugin) | ✅ built in |

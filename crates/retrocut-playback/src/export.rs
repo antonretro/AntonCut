@@ -99,7 +99,7 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
                 args.push(src.path.clone().into());
                 // Small (retro) sources are scaled up with sharp pixels.
                 let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-                let grade = src.grade_filter((w, h));
+                let grade = src.grade_filter((w, h), &format!("v{n_in}"));
                 filter += &format!(
                     "[{n_in}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
                      setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\

@@ -1040,12 +1040,14 @@ impl App {
         if let Some(tex) = backdrop {
             paint_cover(&p, tex, canvas);
         }
+        self.lk.picture = None;
         match &self.texture {
             Some(tex) => {
                 // Fit the frame inside the canvas, keeping its shape.
                 let size = tex.size_vec2();
                 let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
                 let rect = Rect::from_center_size(canvas.center(), size * scale);
+                self.lk.picture = Some(rect);
                 p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
             None if backdrop.is_some() && !self.project.timeline.clips.is_empty() => {}
@@ -1054,7 +1056,11 @@ impl App {
                 p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
             }
         }
-        self.titles_on_canvas(ui, canvas);
+        if self.page == Page::Look {
+            self.mask_on_canvas(ui);
+        } else {
+            self.titles_on_canvas(ui, canvas);
+        }
         self.draw_captions(&p, canvas);
 
         let bar = strip(ui, 36.0, BG1);

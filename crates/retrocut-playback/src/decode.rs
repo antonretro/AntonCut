@@ -70,7 +70,7 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-        let grade = src.grade_filter((w, h));
+        let grade = src.grade_filter((w, h), &format!("x{}", first + k));
         graph += &format!(
             "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=gbrap,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
@@ -135,7 +135,7 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     cmd.arg("-i").arg(job.path);
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
     // A graded source is scaled the way the export scales it, so it matches.
-    let (flags, grade) = match job.grade.and_then(|g| g.filter(job.out)) {
+    let (flags, grade) = match job.grade.and_then(|g| g.filter(job.out, "g")) {
         Some(f) => (if job.source_size.0 > 0 && job.source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" }, format!(",{f}")),
         None => ("", String::new()),
     };

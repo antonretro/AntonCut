@@ -77,7 +77,10 @@ Also working:
 
 - **Look page**: give each clip a colour grade and a retro look. Colour
   wheels for shadows, midtones and highlights; exposure, contrast,
-  saturation, temperature and tint; a `.cube` LUT; quick looks (Warm, Cool,
+  saturation, temperature and tint; curves (master, red, green, blue);
+  colour ranges (turn just the blues, take out just the reds); a mask
+  (oval or box, soft edge, inside or outside) you drag in the viewer; a
+  `.cube` LUT; quick looks (Warm, Cool,
   Punchy, Faded, Teal & orange, Night). Retro: CRT TV, Game Boy, Arcade, VHS
   tape, Old film and Black & white, or set the palette, big pixels,
   scanlines, vignette and grain yourself. Before / after (`\`), copy and
@@ -85,8 +88,8 @@ Also working:
   the timeline. The viewer and the export run the same ffmpeg filters, so
   the viewer shows exactly what you will ship.
 
-Not yet: text-based editing (delete words to cut the video), curves and
-masks on the Look page, and the Motion and Sound pages.
+Not yet: text-based editing (delete words to cut the video), and the
+Motion and Sound pages.
 
 ## Use it from an AI assistant (MCP)
 

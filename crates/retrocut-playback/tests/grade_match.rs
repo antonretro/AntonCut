@@ -113,6 +113,9 @@ fn a_grade_looks_the_same_in_the_viewer_and_the_export() {
         palette: Palette::Mono,
         scanlines: 0.5,
         vignette: 0.4,
+        curves: retrocut_core::grade::Curves { master: vec![[0.0, 0.0], [0.4, 0.3], [1.0, 1.0]], ..Default::default() },
+        ranges: [[0.3, 0.5, 0.0], [0.0; 3], [0.0; 3], [0.0; 3], [-0.2, 0.0, 0.3], [0.0; 3]],
+        mask: Some(retrocut_core::grade::Mask::default()),
         ..Grade::default()
     };
     let (w, h, viewer) = viewer_frame(&p);

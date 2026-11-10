@@ -66,6 +66,163 @@ pub struct Grade {
     pub vignette: f32,
     /// Film grain / tape noise, 0 to 1.
     pub grain: f32,
+    /// Tone curves (points from 0 to 1; none = straight).
+    pub curves: Curves,
+    /// Change one range of colours: for reds, yellows, greens, cyans, blues
+    /// and magentas, a hue turn (-1..1 = -180..180 degrees), saturation and
+    /// lightness (-1..1).
+    pub ranges: [[f32; 3]; 6],
+    /// A power window: the colour part of the grade only shows inside (or
+    /// outside) this shape. Retro filters always cover the whole picture.
+    pub mask: Option<Mask>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curves {
+    pub master: Vec<[f32; 2]>,
+    pub red: Vec<[f32; 2]>,
+    pub green: Vec<[f32; 2]>,
+    pub blue: Vec<[f32; 2]>,
+}
+
+impl Curves {
+    pub fn is_straight(&self) -> bool {
+        [&self.master, &self.red, &self.green, &self.blue].iter().all(|c| straight(c))
+    }
+
+    pub fn channel_mut(&mut self, i: usize) -> &mut Vec<[f32; 2]> {
+        match i {
+            1 => &mut self.red,
+            2 => &mut self.green,
+            3 => &mut self.blue,
+            _ => &mut self.master,
+        }
+    }
+
+    pub fn channel(&self, i: usize) -> &Vec<[f32; 2]> {
+        match i {
+            1 => &self.red,
+            2 => &self.green,
+            3 => &self.blue,
+            _ => &self.master,
+        }
+    }
+}
+
+fn straight(points: &[[f32; 2]]) -> bool {
+    points.iter().all(|p| (p[0] - p[1]).abs() < 1e-3)
+}
+
+/// A curve's value at `x` (0..1): the natural cubic spline through the
+/// points, the same as ffmpeg's `curves` filter. No points is a straight line.
+pub fn curve_at(points: &[[f32; 2]], x: f32) -> f32 {
+    let mut p: Vec<[f32; 2]> = points.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    p.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4);
+    match p.len() {
+        0 => return x.clamp(0.0, 1.0),
+        1 => return p[0][1].clamp(0.0, 1.0),
+        _ => {}
+    }
+    if x <= p[0][0] {
+        return p[0][1].clamp(0.0, 1.0);
+    }
+    if x >= p[p.len() - 1][0] {
+        return p[p.len() - 1][1].clamp(0.0, 1.0);
+    }
+    let n = p.len();
+    let h: Vec<f32> = (0..n - 1).map(|i| p[i + 1][0] - p[i][0]).collect();
+    // Second derivatives, natural ends (zero at both ends).
+    let mut m = vec![0.0f32; n];
+    if n > 2 {
+        let k = n - 2;
+        let (mut a, mut b, mut c, mut d) = (vec![0.0f32; k], vec![0.0f32; k], vec![0.0f32; k], vec![0.0f32; k]);
+        for i in 0..k {
+            a[i] = h[i];
+            b[i] = 2.0 * (h[i] + h[i + 1]);
+            c[i] = h[i + 1];
+            d[i] = 6.0 * ((p[i + 2][1] - p[i + 1][1]) / h[i + 1] - (p[i + 1][1] - p[i][1]) / h[i]);
+        }
+        for i in 1..k {
+            let w = a[i] / b[i - 1];
+            b[i] -= w * c[i - 1];
+            d[i] -= w * d[i - 1];
+        }
+        m[k] = d[k - 1] / b[k - 1];
+        for i in (0..k - 1).rev() {
+            m[i + 1] = (d[i] - c[i] * m[i + 2]) / b[i];
+        }
+    }
+    let i = (0..n - 1).find(|&i| x <= p[i + 1][0]).unwrap_or(n - 2);
+    let (t, hi) = (x - p[i][0], h[i]);
+    let (y0, y1) = (p[i][1], p[i + 1][1]);
+    let b = (y1 - y0) / hi - hi * (2.0 * m[i] + m[i + 1]) / 6.0;
+    let v = y0 + b * t + m[i] / 2.0 * t * t + (m[i + 1] - m[i]) / (6.0 * hi) * t * t * t;
+    v.clamp(0.0, 1.0)
+}
+
+/// The six colour ranges, in `Grade::ranges` order: (ffmpeg name, label, colour).
+pub const RANGES: [(&str, &str, [u8; 3]); 6] = [
+    ("r", "Reds", [230, 60, 60]),
+    ("y", "Yellows", [230, 210, 60]),
+    ("g", "Greens", [70, 200, 80]),
+    ("c", "Cyans", [60, 210, 220]),
+    ("b", "Blues", [70, 100, 235]),
+    ("m", "Magentas", [215, 70, 210]),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaskShape {
+    #[default]
+    Oval,
+    Box,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mask {
+    pub shape: MaskShape,
+    /// Middle of the shape, as a share of the picture (0..1).
+    pub center: [f32; 2],
+    /// Half width and half height, as a share of the picture.
+    pub size: [f32; 2],
+    /// Soft edge, 0 (hard) to 1 (very soft).
+    pub feather: f32,
+    /// Grade the outside instead of the inside.
+    pub invert: bool,
+}
+
+impl Default for Mask {
+    fn default() -> Mask {
+        Mask { shape: MaskShape::Oval, center: [0.5, 0.5], size: [0.25, 0.3], feather: 0.3, invert: false }
+    }
+}
+
+impl Mask {
+    /// How much of the grade shows at (x, y) in the picture, 0 to 1. The
+    /// same sum as the ffmpeg expression, for drawing it in the viewer.
+    pub fn amount(&self, x: f32, y: f32) -> f32 {
+        let dx = (x - self.center[0]) / self.size[0].max(0.001);
+        let dy = (y - self.center[1]) / self.size[1].max(0.001);
+        let d = match self.shape {
+            MaskShape::Oval => (dx * dx + dy * dy).sqrt(),
+            MaskShape::Box => dx.abs().max(dy.abs()),
+        };
+        let m = ((1.0 - d) / self.feather.max(0.01)).clamp(0.0, 1.0);
+        if self.invert { 1.0 - m } else { m }
+    }
+
+    fn expr(&self) -> String {
+        let dx = format!("(X/W-{})/{}", n(self.center[0]), n(self.size[0].max(0.001)));
+        let dy = format!("(Y/H-{})/{}", n(self.center[1]), n(self.size[1].max(0.001)));
+        let d = match self.shape {
+            MaskShape::Oval => format!("hypot({dx},{dy})"),
+            MaskShape::Box => format!("max(abs({dx}),abs({dy}))"),
+        };
+        let m = format!("clip((1-{d})/{},0,1)", n(self.feather.max(0.01)));
+        if self.invert { format!("255*(1-{m})") } else { format!("255*{m}") }
+    }
 }
 
 /// Rec. 709 luma weights.
@@ -169,14 +326,9 @@ impl Grade {
         out
     }
 
-    /// The ffmpeg filter chain for this grade, for a picture of `size`
-    /// pixels. `None` when there is nothing to do.
-    pub fn filter(&self, size: (u32, u32)) -> Option<String> {
-        let (width, height) = (size.0.max(1), size.1.max(1));
+    /// The colour part (everything a mask can limit), as filters.
+    fn colour_filters(&self) -> Vec<String> {
         let mut f: Vec<String> = Vec::new();
-        if let Some(lut) = &self.lut {
-            f.push(format!("lut3d=file='{}'", filter_path(lut)));
-        }
         let m = self.matrix();
         let identity = (0..3).all(|i| (0..3).all(|j| (m[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-4));
         if !identity {
@@ -193,6 +345,59 @@ impl Grade {
                 "colorbalance=rs={}:gs={}:bs={}:rm={}:gm={}:bm={}:rh={}:gh={}:bh={}",
                 n(s[0]), n(s[1]), n(s[2]), n(m[0]), n(m[1]), n(m[2]), n(h[0]), n(h[1]), n(h[2])
             ));
+        }
+        if !self.curves.is_straight() {
+            let pts = |c: &Vec<[f32; 2]>| {
+                let mut c = c.clone();
+                c.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                c.iter().map(|p| format!("{}/{}", n(p[0].clamp(0.0, 1.0)), n(p[1].clamp(0.0, 1.0)))).collect::<Vec<_>>().join(" ")
+            };
+            let mut parts = Vec::new();
+            for (name, c) in [("master", &self.curves.master), ("red", &self.curves.red), ("green", &self.curves.green), ("blue", &self.curves.blue)] {
+                if !straight(c) {
+                    parts.push(format!("{name}='{}'", pts(c)));
+                }
+            }
+            f.push(format!("curves={}", parts.join(":")));
+        }
+        for (i, r) in self.ranges.iter().enumerate() {
+            if r.iter().any(|v| v.abs() > 1e-4) {
+                f.push(format!(
+                    "huesaturation=hue={}:saturation={}:intensity={}:colors={}",
+                    n(r[0].clamp(-1.0, 1.0) * 180.0),
+                    n(r[1].clamp(-1.0, 1.0)),
+                    n(r[2].clamp(-1.0, 1.0) * 0.5),
+                    RANGES[i].0
+                ));
+            }
+        }
+        f
+    }
+
+    /// The ffmpeg filter chain for this grade, for a picture of `size`
+    /// pixels. `None` when there is nothing to do. `tag` makes the labels
+    /// inside a masked grade unique when several sit in one filter graph.
+    pub fn filter(&self, size: (u32, u32), tag: &str) -> Option<String> {
+        let (width, height) = (size.0.max(1), size.1.max(1));
+        let mut f: Vec<String> = Vec::new();
+        if let Some(lut) = &self.lut {
+            f.push(format!("lut3d=file='{}'", filter_path(lut)));
+        }
+        let colour = self.colour_filters();
+        match &self.mask {
+            Some(mask) if !colour.is_empty() => {
+                // Graded copy and original mixed through a soft mask, worked
+                // out small (cheap) and scaled up.
+                let l = |k: u8| format!("[{tag}m{k}]");
+                f.push(format!(
+                    "format=gbrp,split=3{}{}{};{}{},format=gbrp{};{}scale=192:108,format=gray,geq=lum='{}',scale={width}:{height}:flags=bilinear,format=gbrp{};{}{}{}maskedmerge",
+                    l(0), l(1), l(2),
+                    l(1), colour.join(","), l(3),
+                    l(2), mask.expr(), l(4),
+                    l(0), l(3), l(4)
+                ));
+            }
+            _ => f.extend(colour),
         }
         if self.pixel_rows > 0 && self.pixel_rows < height {
             // Shrink to exactly that many rows, then blow back up with sharp
@@ -238,7 +443,7 @@ mod tests {
     #[test]
     fn neutral_grade_adds_nothing() {
         assert!(Grade::default().is_neutral());
-        assert_eq!(Grade::default().filter((1920, 1080)), None);
+        assert_eq!(Grade::default().filter((1920, 1080), "a"), None);
     }
 
     #[test]
@@ -253,26 +458,60 @@ mod tests {
     #[test]
     fn saturation_minus_one_is_grey() {
         let g = Grade { saturation: -1.0, ..Grade::default() };
-        let f = g.filter((1920, 1080)).unwrap();
+        let f = g.filter((1920, 1080), "a").unwrap();
         assert!(f.starts_with("colorchannelmixer=rr=0.2126:rg=0.7152:rb=0.0722:gr=0.2126"), "{f}");
     }
 
     #[test]
     fn sizes_follow_the_picture_height() {
         let g = Grade { pixel_rows: 144, scanlines: 0.5, ..Grade::default() };
-        assert!(g.filter((1920, 1080)).unwrap().contains("scale=256:144:flags=area,scale=1920:1080:flags=neighbor"));
-        assert!(g.filter((960, 540)).unwrap().contains("scale=256:144:flags=area,scale=960:540:flags=neighbor"));
+        assert!(g.filter((1920, 1080), "a").unwrap().contains("scale=256:144:flags=area,scale=1920:1080:flags=neighbor"));
+        assert!(g.filter((960, 540), "a").unwrap().contains("scale=256:144:flags=area,scale=960:540:flags=neighbor"));
         // 270 lines at both sizes.
-        assert!(g.filter((1920, 1080)).unwrap().contains("drawgrid=w=0:h=4:t=2:c=black@0.4"));
-        assert!(g.filter((960, 540)).unwrap().contains("drawgrid=w=0:h=2:t=1:c=black@0.4"));
+        assert!(g.filter((1920, 1080), "a").unwrap().contains("drawgrid=w=0:h=4:t=2:c=black@0.4"));
+        assert!(g.filter((960, 540), "a").unwrap().contains("drawgrid=w=0:h=2:t=1:c=black@0.4"));
         // Already smaller than the big pixels: nothing to do.
-        assert!(!Grade { pixel_rows: 240, ..Grade::default() }.filter((400, 240)).is_some_and(|f| f.contains("scale")));
+        assert!(!Grade { pixel_rows: 240, ..Grade::default() }.filter((400, 240), "a").is_some_and(|f| f.contains("scale")));
     }
 
     #[test]
     fn lut_paths_are_escaped_for_ffmpeg() {
         let g = Grade { lut: Some(PathBuf::from(r"C:\LUTs\My Look.cube")), ..Grade::default() };
-        assert_eq!(g.filter((1920, 1080)).unwrap(), r"lut3d=file='C\:/LUTs/My Look.cube'");
+        assert_eq!(g.filter((1920, 1080), "a").unwrap(), r"lut3d=file='C\:/LUTs/My Look.cube'");
+    }
+
+    #[test]
+    fn curves_match_a_straight_line_and_bend_through_their_points() {
+        assert_eq!(curve_at(&[], 0.3), 0.3);
+        let pts = [[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]];
+        assert!((curve_at(&pts, 0.5) - 0.7).abs() < 1e-5);
+        assert!(curve_at(&pts, 0.25) > 0.25);
+        let g = Grade { curves: Curves { red: pts.to_vec(), ..Curves::default() }, ..Grade::default() };
+        assert_eq!(g.filter((1920, 1080), "a").unwrap(), "curves=red='0/0 0.5/0.7 1/1'");
+        // Points on the diagonal are a straight curve: nothing to do.
+        assert!(Grade { curves: Curves { master: vec![[0.0, 0.0], [1.0, 1.0]], ..Curves::default() }, ..Grade::default() }.is_neutral() == false);
+        assert_eq!(Grade { curves: Curves { master: vec![[0.0, 0.0], [1.0, 1.0]], ..Curves::default() }, ..Grade::default() }.filter((1920, 1080), "a"), None);
+    }
+
+    #[test]
+    fn a_colour_range_turns_only_that_range() {
+        let mut g = Grade::default();
+        g.ranges[4] = [0.5, -1.0, 0.0];
+        assert_eq!(g.filter((1920, 1080), "a").unwrap(), "huesaturation=hue=90:saturation=-1:intensity=0:colors=b");
+    }
+
+    #[test]
+    fn a_mask_limits_the_colour_but_not_the_retro_filters() {
+        let g = Grade { saturation: -1.0, scanlines: 0.5, mask: Some(Mask::default()), ..Grade::default() };
+        let f = g.filter((1920, 1080), "v3").unwrap();
+        assert!(f.starts_with("format=gbrp,split=3[v3m0][v3m1][v3m2];[v3m1]colorchannelmixer="), "{f}");
+        assert!(f.contains("[v3m0][v3m3][v3m4]maskedmerge,drawgrid"), "{f}");
+        let m = Mask::default();
+        assert_eq!(m.amount(0.5, 0.5), 1.0);
+        assert_eq!(m.amount(0.0, 0.0), 0.0);
+        assert_eq!(Mask { invert: true, ..m }.amount(0.0, 0.0), 1.0);
+        // A mask with nothing to limit adds nothing.
+        assert_eq!(Grade { mask: Some(Mask::default()), ..Grade::default() }.filter((1920, 1080), "a"), None);
     }
 
     #[test]

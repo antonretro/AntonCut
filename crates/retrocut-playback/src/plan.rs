@@ -22,9 +22,9 @@ pub struct VideoSource {
 impl VideoSource {
     /// The grade's ffmpeg filters for this source fitted inside `frame`,
     /// followed by a comma, or nothing.
-    pub fn grade_filter(&self, frame: (u32, u32)) -> String {
+    pub fn grade_filter(&self, frame: (u32, u32), tag: &str) -> String {
         let size = crate::decode::fit_inside(self.width, self.height, frame);
-        self.grade.as_ref().and_then(|g| g.filter(size)).map(|f| f + ",").unwrap_or_default()
+        self.grade.as_ref().and_then(|g| g.filter(size, tag)).map(|f| f + ",").unwrap_or_default()
     }
 
     /// The size the viewer decodes this source at. A graded source is

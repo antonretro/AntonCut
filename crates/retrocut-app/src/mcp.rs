@@ -39,7 +39,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
     ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
-    ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
+    ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -605,6 +605,31 @@ impl Server {
                     }
                 };
                 let (sh, mi, hi) = (point("shadows")?, point("midtones")?, point("highlights")?);
+                let mut curves: Vec<(usize, Vec<[f32; 2]>)> = Vec::new();
+                for (i, k) in ["curve_master", "curve_red", "curve_green", "curve_blue"].iter().enumerate() {
+                    let Some(text) = a[*k].as_str() else { continue };
+                    let mut pts = Vec::new();
+                    for pair in text.split_whitespace() {
+                        let (x, y) = pair.split_once('/').ok_or(format!("`{k}` points look like 0.5/0.6"))?;
+                        let (x, y): (f32, f32) = (x.parse().map_err(|_| format!("bad number in {k}"))?, y.parse().map_err(|_| format!("bad number in {k}"))?);
+                        pts.push([x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)]);
+                    }
+                    curves.push((i, pts));
+                }
+                let range = match a["range"].as_str() {
+                    None => None,
+                    Some(r) => Some(retrocut_core::grade::RANGES.iter().position(|(_, name, _)| key(name) == key(r) || key(name).trim_end_matches('s') == key(r)).ok_or(format!("unknown range {r}"))?),
+                };
+                let mask_shape = match a["mask"].as_str() {
+                    None => None,
+                    Some(m) => Some(match key(m).as_str() {
+                        "none" | "off" | "" => None,
+                        "oval" | "circle" | "ellipse" => Some(retrocut_core::grade::MaskShape::Oval),
+                        "box" | "rectangle" | "rect" => Some(retrocut_core::grade::MaskShape::Box),
+                        _ => return Err(format!("unknown mask {m}")),
+                    }),
+                };
+                let (mc, ms) = (point("mask_center")?, a["mask_size"].as_array().map(|v| v.iter().filter_map(|x| x.as_f64()).map(|x| (x as f32).clamp(0.02, 1.0)).collect::<Vec<f32>>()));
                 let apply = |g: &mut Grade| {
                     if a["reset"].as_bool() == Some(true) {
                         *g = Grade::default();
@@ -627,6 +652,23 @@ impl Server {
                     if let Some(p) = mi { g.midtones = p; }
                     if let Some(p) = hi { g.highlights = p; }
                     if let Some(l) = &lut { g.lut = l.clone(); }
+                    for (i, pts) in &curves {
+                        *g.curves.channel_mut(*i) = pts.clone();
+                    }
+                    if let Some(i) = range {
+                        if let Some(v) = f("range_hue", -180.0, 180.0) { g.ranges[i][0] = v / 180.0; }
+                        if let Some(v) = f("range_saturation", -1.0, 1.0) { g.ranges[i][1] = v; }
+                        if let Some(v) = f("range_lightness", -1.0, 1.0) { g.ranges[i][2] = v; }
+                    }
+                    if let Some(shape) = mask_shape {
+                        g.mask = shape.map(|s| retrocut_core::grade::Mask { shape: s, ..g.mask.clone().unwrap_or_default() });
+                    }
+                    if let Some(m) = &mut g.mask {
+                        if let Some(c) = mc { m.center = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0)]; }
+                        if let Some(s) = ms.as_ref().filter(|s| s.len() == 2) { m.size = [s[0], s[1]]; }
+                        if let Some(v) = f("mask_feather", 0.0, 1.0) { m.feather = v; }
+                        if let Some(v) = a["mask_invert"].as_bool() { m.invert = v; }
+                    }
                     if let Some(p) = palette { g.palette = p; }
                     if let Some(v) = a["pixel_rows"].as_u64() { g.pixel_rows = if v == 0 { 0 } else { v.clamp(60, 480) as u32 }; }
                     if let Some(v) = f("scanlines", 0.0, 1.0) { g.scanlines = v; }
