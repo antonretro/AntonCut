@@ -47,6 +47,12 @@ Also working:
   follow the edit, show in the viewer, burn into exports, and save as SRT
   or VTT. Double-click a line to fix its words.
   Speech to text currently needs Python with `pip install faster-whisper`.
+- **Transitions**: 57 looks in a browser with moving previews. Drag one
+  onto a cut, double-click it, or press Ctrl+T for a cross dissolve. They
+  sit centred on the cut, keep the timeline length, crossfade the sound,
+  and render the same in the preview and the export.
+- **Sections and linked sound**: group clips into named sections (G) and
+  jump between them; link a voice to its clip so it trims and splits with it.
 - **Find missing files**: when footage has been moved, a red bar in the
   media pool offers to search the PC and link it back. A file only counts
   when its length and size match, so a different file with the same name

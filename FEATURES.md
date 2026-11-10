@@ -99,7 +99,17 @@ style. Nothing looks bolted on.
 
 ## 5. Transitions and effects (everything Resolve has, and more)
 
-📋 Built as GPU shaders that run the same in the preview and the export.
+✅ **Transitions (57)**: dissolves, dips, blur dissolve, push, slide in/out,
+wipes, soft wipes, corner and diagonal wipes, clock wipe, iris, box,
+barn door, split, blinds, wind, zoom, squeeze, pixelate. A browser with
+moving previews, your Resolve favourites first; drag onto a cut,
+double-click, or Ctrl+T. Centred on the cut like Resolve, uses spare
+footage on both sides (holds the edge frame when there is none), keeps the
+timeline length, crossfades the sound, and looks identical in the preview
+and the export. 📋 Next: drag the box's edges to change length, CapCut
+extras (whip pan, glitch, flash, shake).
+
+📋 Effects below: built as GPU shaders that run the same in the preview and the export.
 
 **Video transitions** (Resolve's built-in set, recreated from scratch):
 - Dissolve: Cross Dissolve, Additive, Blur, Dip To Color, Non-Additive, Smooth Cut

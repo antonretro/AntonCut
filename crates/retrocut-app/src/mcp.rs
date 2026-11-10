@@ -9,7 +9,6 @@ use crate::library;
 use crate::settings::Settings;
 use retrocut_core::{Project, Time};
 use retrocut_playback::export::{export, Encoder, ExportJob};
-use retrocut_playback::{Plan, VideoSeg};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -31,6 +30,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
     ("append_clip", "Add media to the main storyline. At the end, or at `index`. Optional source range.", &["media_id:number", "index?:number", "source_in?:number", "duration?:number"]),
     ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover). linked=true locks it to the clip's picture: it is trimmed and split with it (for voice recorded with the clip).", &["media_id:number", "at:number", "source_in?:number", "duration?:number", "linked?:boolean"]),
+    ("list_transition_kinds", "Every transition look, by id and name, grouped (dissolves, pushes and slides, wipes, shapes, blinds, zooms).", &[]),
+    ("add_transition", "Put a transition on a cut: the cut after `after_clip_id`, or the cut nearest time `at`. kind defaults to \"fade\" (cross dissolve), duration to 1 s. It is centred on the cut; the timeline keeps its length. audio=false leaves the sound as a hard cut.", &["after_clip_id?:number", "at?:number", "kind?:string", "duration?:number", "audio?:boolean"]),
+    ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -181,7 +183,16 @@ impl Server {
             .iter()
             .map(|(g, s)| json!({ "group_id": g.id, "name": g.name, "start": secs(s.start), "end": secs(s.end), "first_index": s.first, "last_index": s.last, "clip_ids": g.clips }))
             .collect();
-        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups })
+        let transitions: Vec<Value> = tl
+            .transition_windows()
+            .iter()
+            .filter_map(|w| {
+                let t = tl.transition(w.id)?;
+                Some(json!({ "transition_id": t.id, "kind": t.kind, "name": retrocut_core::transitions::name_of(&t.kind), "after_clip_id": t.after,
+                             "start": secs(w.start), "cut": secs(w.cut), "end": secs(w.end), "audio": t.audio }))
+            })
+            .collect();
+        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups, "transitions": transitions })
     }
 
     fn captions(&self) -> Value {
@@ -341,11 +352,8 @@ impl Server {
             "render_frame" => {
                 let plan = retrocut_playback::plan(&self.project);
                 let t = Time::from_secs(num(a, "time")?).min(plan.duration - plan.frame()).max(Time::ZERO);
-                let seg = plan.video_at(t).ok_or("the timeline is empty")?;
-                let mut source = seg.source.clone();
-                if let Some(s) = &mut source {
-                    s.source_in += t - seg.start;
-                }
+                // One frame, keeping its place inside any transition.
+                let one = plan.frame_at(t).ok_or("the timeline is empty")?;
                 let out = match a["path"].as_str() {
                     Some(p) => PathBuf::from(p),
                     None => std::env::temp_dir().join(format!("retrocut-frame-{}.png", std::process::id())),
@@ -353,7 +361,7 @@ impl Server {
                 let f = self.project.format();
                 // Half size is plenty to judge a frame and keeps the reply small.
                 let job = ExportJob {
-                    plan: Plan { video: vec![VideoSeg { start: Time::ZERO, end: plan.frame(), source }], audio: Vec::new(), duration: plan.frame(), fps: plan.fps },
+                    plan: one,
                     size: (f.width / 4 * 2, f.height / 4 * 2),
                     backdrop: self.project.backdrop.clone(),
                     captions: retrocut_core::captions::script(&self.project, (f.width / 4 * 2, f.height / 4 * 2), t),
@@ -383,6 +391,36 @@ impl Server {
                 };
                 export(&job, |_| true)?;
                 text(json!(format!("Exported {} ({} s, {})", out.display(), secs(job.plan.duration), f.name)))
+            }
+            "list_transition_kinds" => {
+                let kinds: Vec<Value> = retrocut_core::transitions::KINDS.iter().map(|(id, name, group)| json!({ "kind": id, "name": name, "group": group })).collect();
+                text(json!(kinds))
+            }
+            "add_transition" => {
+                let kind = a["kind"].as_str().unwrap_or(retrocut_core::transitions::DEFAULT_KIND).to_string();
+                if !retrocut_core::transitions::is_kind(&kind) {
+                    return Err(format!("unknown transition {kind} (see list_transition_kinds)"));
+                }
+                let clip = match (a["after_clip_id"].as_u64(), a["at"].as_f64()) {
+                    (Some(c), _) => c,
+                    (None, Some(at)) => self.project.timeline.cut_near(Time::from_secs(at)).ok_or("there is no cut yet (need two clips)")?.0,
+                    _ => return Err("give after_clip_id or at".into()),
+                };
+                let len = Time::from_secs(a["duration"].as_f64().unwrap_or(retrocut_core::transitions::DEFAULT_SECS));
+                let audio = a["audio"].as_bool().unwrap_or(true);
+                let tid = self.edit(|t| {
+                    let id = t.set_transition(clip, &kind, len)?;
+                    if let Some(x) = t.transitions.iter_mut().find(|x| x.id == id) {
+                        x.audio = audio;
+                    }
+                    Ok(id)
+                })?;
+                self.changed(format!("Added {} (transition {tid})", retrocut_core::transitions::name_of(&kind)))
+            }
+            "remove_transition" => {
+                let tid = id(a, "transition_id")?;
+                self.edit(|t| t.remove_transition(tid).map(|_| ()))?;
+                self.changed("Removed transition")
             }
             "link_clip" => {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));

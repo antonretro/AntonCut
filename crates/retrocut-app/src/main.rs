@@ -11,6 +11,7 @@ mod mcp;
 mod pages;
 mod relink;
 mod sections;
+mod transitions_ui;
 mod settings;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -124,6 +125,8 @@ struct App {
     c: captions_ui::State,
     /// Sections and selection ranges (see `sections.rs`).
     s: sections::State,
+    /// Transitions browser and selection (see `transitions_ui.rs`).
+    t: transitions_ui::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -214,6 +217,7 @@ fn main() -> eframe::Result {
                 x: pages::State::new(),
                 c: Default::default(),
                 s: Default::default(),
+                t: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -228,6 +232,7 @@ fn main() -> eframe::Result {
             app.auto_play = flag("--play");
             // Dev flags: start on another page.
             app.s.show = flag("--sections");
+            app.t.browsing = flag("--transitions");
             for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions)] {
                 if flag(name) {
                     app.page = page;
@@ -589,6 +594,7 @@ impl App {
             self.player.show(&plan, self.playhead);
         }
         self.collect_assets(ctx);
+        self.collect_transition_previews(ctx);
         self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
@@ -633,14 +639,18 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.toggle_play();
         }
-        let (group, link, fit) = ctx.input(|i| {
+        let (group, link, fit, transition) = ctx.input(|i| {
             let m = i.modifiers;
             (
                 !m.command && !m.alt && i.key_pressed(Key::G),
                 m.command && m.alt && i.key_pressed(Key::L),
                 m.shift && !m.command && i.key_pressed(Key::Z),
+                m.command && !m.shift && i.key_pressed(Key::T),
             )
         });
+        if transition {
+            self.add_default_transition();
+        }
         if group {
             self.group_selection();
         }
@@ -650,7 +660,7 @@ impl App {
         if fit {
             self.zoom_to_fit();
         }
-        if del {
+        if del && !self.delete_selected_transition() {
             self.delete_selected();
         }
         if split {
@@ -1010,6 +1020,10 @@ impl App {
                 if icon_btn(ui, Icon::Group, "Group the selected clips into a section (G). Shift+click to select several", self.selected.is_some(), false) {
                     self.group_selection();
                 }
+                let cuts = self.project.timeline.clips.len() > 1;
+                if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T): at both ends of the selected clip, or on the cut nearest the playhead. More in the Transitions tab", cuts, false) {
+                    self.add_default_transition();
+                }
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -1035,6 +1049,7 @@ impl App {
                 if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", self.history.can_redo(), false) {
                     self.redo();
                 }
+                self.transition_controls(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_btn(ui, Icon::Plus, "Zoom in", true, false) {
                         self.px_per_sec = (self.px_per_sec * 1.4).min(400.0);
@@ -1234,13 +1249,34 @@ impl App {
                     }
                 }
 
-                if let Some(id) = section_hit {
+                // Transitions sit over their cuts, on top of the clips.
+                let rows = [(tops[1], TRACKS[1].2), (tops[2], TRACKS[2].2)];
+                let transition_hit = self.paint_transitions(&p, rows, x_of, click.filter(|_| resp.clicked()));
+                // A transition dragged from the browser lands on the nearest cut.
+                let time_at = |x: f32| Time::from_secs(((x - o.x) / pps).max(0.0) as f64);
+                if resp.dnd_hover_payload::<transitions_ui::Dragged>().is_some() {
+                    if let Some(pos) = ui.ctx().pointer_hover_pos() {
+                        if let Some((_, cut)) = self.project.timeline.cut_near(time_at(pos.x)) {
+                            self.paint_drop_target(&p, x_of(cut), tops[0], tops[3] + TRACKS[3].2);
+                        }
+                    }
+                }
+                if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
+                    let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
+                    if let Some((clip, _)) = self.project.timeline.cut_near(at) {
+                        self.apply_transition(clip, &dropped.0);
+                    }
+                } else if let Some(id) = section_hit {
                     self.jump_to_group(id, resp.double_clicked());
+                } else if let Some(id) = transition_hit {
+                    self.t.selected = Some(id);
+                    self.selected = None;
                 } else if let Some(pos) = click {
                     let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
                     self.seek(Time::from_secs(secs as f64));
                     if resp.clicked() {
                         self.click_clip(hit, shift);
+                        self.t.selected = None;
                     }
                 }
 
@@ -1301,7 +1337,14 @@ impl eframe::App for App {
                         .frame(flat(BG1))
                         .default_width(290.0)
                         .width_range(160.0..=560.0)
-                        .show(ctx, |ui| self.media_pool(ui, ctx));
+                        .show(ctx, |ui| {
+                            self.left_tabs(ui);
+                            if self.t.browsing {
+                                self.transitions_browser(ui);
+                            } else {
+                                self.media_pool(ui, ctx);
+                            }
+                        });
                 }
                 if self.s.show {
                     egui::SidePanel::right("sections")
@@ -1383,6 +1426,7 @@ enum Icon {
     Picture,
     Link,
     Group,
+    Transition,
 }
 
 fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
@@ -1506,6 +1550,13 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
             // Two chain links.
             p.rect_stroke(Rect::from_min_max(at(0.0, 0.25), at(0.6, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
             p.rect_stroke(Rect::from_min_max(at(0.4, 0.25), at(1.0, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
+        }
+        Icon::Transition => {
+            // Two clips meeting under a crossing.
+            fill(0.0, 0.3, 0.4, 0.7);
+            fill(0.6, 0.3, 1.0, 0.7);
+            line((0.25, 0.05), (0.75, 0.95));
+            line((0.25, 0.95), (0.75, 0.05));
         }
         Icon::Group => {
             // A bracket over three clips.

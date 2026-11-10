@@ -107,6 +107,8 @@ pub struct Timeline {
     pub connected: Vec<Connected>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default)]
+    pub transitions: Vec<crate::transitions::Transition>,
     next_id: ClipId,
 }
 
@@ -114,6 +116,11 @@ impl Timeline {
     fn new_id(&mut self) -> ClipId {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// A new id for anything on the timeline (clips, groups, transitions).
+    pub(crate) fn fresh_id(&mut self) -> u64 {
+        self.new_id()
     }
 
     pub fn duration(&self) -> Time {
@@ -201,6 +208,7 @@ impl Timeline {
             g.clips.retain(|c| *c != id);
         }
         self.groups.retain(|g| !g.clips.is_empty());
+        self.transitions.retain(|t| t.after != id);
         Ok(self.clips.remove(i))
     }
 
@@ -227,6 +235,10 @@ impl Timeline {
         left.duration = at;
         let left_id = left.id;
         self.clips.insert(span.index + 1, right);
+        // The transition on the clip's end now sits on the right half's end.
+        for tr in self.transitions.iter_mut().filter(|tr| tr.after == left_id) {
+            tr.after = right_id;
+        }
         // The right half stays in the left half's group.
         for g in self.groups.iter_mut().filter(|g| g.clips.contains(&left_id)) {
             g.clips.push(right_id);
@@ -484,6 +496,11 @@ impl Timeline {
                 return Err(format!("connected clip {} has no length", c.id));
             }
         }
+        for t in &self.transitions {
+            if self.clip(t.after).is_none() || t.duration <= Time::ZERO || !seen.insert(t.id) {
+                return Err(format!("transition {} is broken", t.id));
+            }
+        }
         let mut grouped = std::collections::HashSet::new();
         for g in &self.groups {
             if g.clips.is_empty() {
@@ -665,7 +682,8 @@ mod tests {
             let pick = |t: &Timeline, r: u64| t.clips.get(r as usize % t.clips.len().max(1)).map(|c| c.id);
             let r = rnd(1000);
             let delta = Time::from_secs(rnd(4000) as f64 / 1000.0 - 2.0);
-            let ok = match rnd(10) {
+            let ok = match rnd(11) {
+                10 => pick(&t, r).map(|id| t.set_transition(id, "fade", s(0.2 + rnd(20) as f64 / 10.0)).is_ok()).unwrap_or(false),
                 7 => {
                     let ids: Vec<ClipId> = t.clips.iter().skip(r as usize % 3).take(1 + rnd(3) as usize).map(|c| c.id).collect();
                     t.make_group("g", &ids).is_ok()

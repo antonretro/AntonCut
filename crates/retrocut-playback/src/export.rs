@@ -61,6 +61,15 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
     let mut labels = String::new();
     for seg in &job.plan.video {
         let len = secs(seg.end - seg.start);
+        if let (Some(src), Some(blend)) = (&seg.source, &seg.blend) {
+            let (inputs, graph) = crate::decode::blend_graph(src, blend, (w, h), (fps_n, fps_d), seg.end - seg.start, n_in, &format!("v{n_in}"));
+            args.extend(inputs);
+            filter += &graph;
+            filter += ";";
+            labels += &format!("[v{n_in}]");
+            n_in += 2;
+            continue;
+        }
         match &seg.source {
             Some(src) => {
                 if src.still {
@@ -112,8 +121,17 @@ pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, St
             add(&mut args, &["-ss", &secs(seg.source_in), "-t", &secs(seg.end - seg.start), "-i"]);
             args.push(seg.path.clone().into());
             let ms = (seg.start.secs() * 1000.0).round().max(0.0) as i64;
+            // Crossfade ramps, in seconds from the clip's own start (`t`).
+            let mut ramp = Vec::new();
+            if let Some((a, b)) = seg.fade_in {
+                ramp.push(format!("clip((t-{})/{},0,1)", (a - seg.start).secs(), (b - a).secs().max(0.001)));
+            }
+            if let Some((a, b)) = seg.fade_out {
+                ramp.push(format!("clip(({}-t)/{},0,1)", (b - seg.start).secs(), (b - a).secs().max(0.001)));
+            }
+            let volume = if ramp.is_empty() { String::new() } else { format!(",volume='{}':eval=frame", ramp.join("*")) };
             filter += &format!(
-                ";[{n_in}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay={ms}:all=1[a{n_in}]"
+                ";[{n_in}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo{volume},adelay={ms}:all=1[a{n_in}]"
             );
             labels += &format!("[a{n_in}]");
             n_in += 1;
@@ -218,12 +236,13 @@ mod tests {
         let job = ExportJob {
             plan: Plan {
                 video: vec![
-                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)) },
-                    VideoSeg { start: s(2.0), end: s(3.0), source: None },
+                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None },
+                    VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None },
                 ],
-                audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5) }],
+                audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5), fade_in: None, fade_out: Some((s(1.0), s(2.0))) }],
                 duration: s(3.0),
                 fps: (60, 1),
+                size: (1920, 1080),
             },
             size: (1920, 1080),
             backdrop: Some("bg.png".into()),
@@ -239,8 +258,8 @@ mod tests {
         // The small retro source keeps sharp pixels and the backdrop fills the frame.
         assert!(filter.contains("flags=neighbor"));
         assert!(filter.contains("force_original_aspect_ratio=increase,crop=1920:1080"));
-        // Sound starts half a second in.
-        assert!(filter.contains("adelay=500:all=1"));
+        // Sound starts half a second in, fading out over its last second.
+        assert!(filter.contains("volume='clip((1.5-t)/1,0,1)':eval=frame,adelay=500:all=1"));
         assert!(filter.contains("amix=inputs=2"));
         // Captions go on last, over the picture and the backdrop.
         assert!(filter.contains("overlay=shortest=1,ass=caps.ass,format=yuv420p[vout]"));

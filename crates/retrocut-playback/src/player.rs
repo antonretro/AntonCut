@@ -2,7 +2,7 @@
 
 use crate::audio::{mix, AudioOut};
 use crate::decode::{decode_video, fit, VideoJob};
-use crate::plan::{Plan, VideoSource};
+use crate::plan::{Blend, Plan, VideoSource};
 use crate::PREVIEW_MAX;
 use retrocut_core::Time;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -43,6 +43,9 @@ struct Session {
 
 struct Still {
     source: Option<VideoSource>,
+    blend: Option<Blend>,
+    /// Frame shape for transitions.
+    canvas: (u32, u32),
     offset: Time,
     time: Time,
     fps: (u32, u32),
@@ -72,16 +75,23 @@ impl Scrubber {
             };
             let mut frame = Frame::blank(job.time);
             if let Some(src) = &job.source {
-                let out = fit(src.width, src.height, PREVIEW_MAX);
+                // In a transition the outgoing clip's time stays at the
+                // transition's start; the offset moves through the blend.
+                let blend = job.blend.clone().map(|mut b| {
+                    b.skip += job.offset;
+                    b
+                });
+                let out = if blend.is_some() { job.canvas } else { fit(src.width, src.height, PREVIEW_MAX) };
                 let _ = decode_video(
                     &VideoJob {
                         path: &src.path,
                         still: src.still,
-                        source_time: src.source_in + job.offset,
+                        source_time: if blend.is_some() { src.source_in } else { src.source_in + job.offset },
                         length: Time::from_secs(1.0),
                         source_size: (src.width, src.height),
                         out,
                         fps: job.fps,
+                        blend: blend.as_ref().map(|b| (src, b)),
                     },
                     |_, rgba| {
                         frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
@@ -142,6 +152,7 @@ impl Player {
         let (tx, frames) = sync_channel::<Frame>(12);
         let (wake, stop_v) = (self.wake.clone(), stop.clone());
         let (segs, fps) = (plan.video.clone(), plan.fps);
+        let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
         std::thread::spawn(move || {
             for seg in segs {
                 if seg.end <= from {
@@ -155,17 +166,22 @@ impl Player {
                     wake();
                     continue;
                 };
-                let out = fit(src.width, src.height, PREVIEW_MAX);
+                let blend = seg.blend.clone().map(|mut b| {
+                    b.skip += a - seg.start;
+                    b
+                });
+                let out = if blend.is_some() { canvas } else { fit(src.width, src.height, PREVIEW_MAX) };
                 let mut gone = false;
                 let _ = decode_video(
                     &VideoJob {
                         path: &src.path,
                         still: src.still,
-                        source_time: src.source_in + (a - seg.start),
+                        source_time: if blend.is_some() { src.source_in } else { src.source_in + (a - seg.start) },
                         length: seg.end - a,
                         source_size: (src.width, src.height),
                         out,
                         fps,
+                        blend: blend.as_ref().map(|b| (src, b)),
                     },
                     |i, rgba| {
                         let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
@@ -230,9 +246,10 @@ impl Player {
         }
         // At the very end, show the last frame instead of nothing.
         let t = time.min(plan.duration - plan.frame()).max(Time::ZERO);
+        let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
         let job = match plan.video_at(t) {
-            Some(seg) => Still { source: seg.source.clone(), offset: t - seg.start, time, fps: plan.fps },
-            None => Still { source: None, offset: Time::ZERO, time, fps: plan.fps },
+            Some(seg) => Still { source: seg.source.clone(), blend: seg.blend.clone(), canvas, offset: t - seg.start, time, fps: plan.fps },
+            None => Still { source: None, blend: None, canvas, offset: Time::ZERO, time, fps: plan.fps },
         };
         self.scrubber.ask(job);
     }

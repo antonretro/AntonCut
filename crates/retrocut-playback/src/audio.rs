@@ -124,7 +124,9 @@ pub(crate) fn mix(segs: Vec<AudioSeg>, from: Time, duration: Time, rate: u32, sh
                 }
             }
             if let Some(r) = &mut readers[i] {
-                r.add_into(&mut buf[(a - p) as usize * 2..(b - p) as usize * 2]);
+                let ramped = seg.fade_in.is_some() || seg.fade_out.is_some();
+                let at = |k: usize| Time::from_secs((a + k as i64) as f64 / rate as f64);
+                r.add_into(&mut buf[(a - p) as usize * 2..(b - p) as usize * 2], |k| if ramped { seg.gain(at(k)) } else { 1.0 });
             }
             if b == e {
                 readers[i] = None; // segment over: stop its ffmpeg

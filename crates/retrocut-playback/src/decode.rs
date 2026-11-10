@@ -4,7 +4,9 @@
 //! recordings, into evenly spaced frames using the real timestamps, so the
 //! preview stays in sync.
 
+use crate::plan::{Blend, VideoSource};
 use retrocut_core::Time;
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Stdio};
@@ -32,6 +34,53 @@ pub fn fit(w: u32, h: u32, max: (u32, u32)) -> (u32, u32) {
     (even(w as f64 * s), even(h as f64 * s))
 }
 
+/// ffmpeg inputs and filter graph for a transition: the outgoing clip
+/// `from` and `blend.to`, both brought to `size`, mixed with ffmpeg's xfade,
+/// cut to `length` starting `blend.skip` in. Inputs are numbered from
+/// `first`; the result is labelled `[out]` in RGBA with a clear border, so
+/// a backdrop shows around footage that doesn't fill the frame.
+///
+/// Used by both the preview and the export, so they always match.
+pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u32, u32), length: Time, first: usize, out: &str) -> (Vec<OsString>, String) {
+    let s = |t: Time| format!("{:.6}", t.secs().max(0.0));
+    let win = s(blend.window);
+    let mut args: Vec<OsString> = Vec::new();
+    let mut graph = String::new();
+    let (w, h) = size;
+    for (k, src) in [from, &blend.to].into_iter().enumerate() {
+        if src.still {
+            args.extend(["-loop", "1", "-t"].map(OsString::from));
+            args.push(s(blend.window + Time::from_secs(0.2)).into());
+        } else {
+            args.extend(["-ss".into(), s(src.source_in).into(), "-t".into(), OsString::from(&win)]);
+        }
+        args.push("-i".into());
+        args.push(src.path.clone().into());
+        // With no footage before the cut, hold the first frame until it starts.
+        let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
+        let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
+        graph += &format!(
+            "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,format=gbrap,\
+             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
+             tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={win},\
+             trim=duration={win},setpts=PTS-STARTPTS[x{i}];",
+            fps.0,
+            fps.1,
+            s(lead),
+            i = first + k,
+        );
+    }
+    graph += &format!(
+        "[x{a}][x{b}]xfade=transition={}:duration={win}:offset=0,trim=start={}:duration={},setpts=PTS-STARTPTS,format=rgba[{out}]",
+        blend.kind,
+        s(blend.skip),
+        s(length),
+        a = first,
+        b = first + 1,
+    );
+    (args, graph)
+}
+
 pub struct VideoJob<'a> {
     pub path: &'a Path,
     pub still: bool,
@@ -43,14 +92,23 @@ pub struct VideoJob<'a> {
     /// Size of the frames handed back.
     pub out: (u32, u32),
     pub fps: (u32, u32),
+    /// A transition: `path`/`source_time` are the outgoing clip at the start
+    /// of the transition, and `out` must be the frame shape.
+    pub blend: Option<(&'a VideoSource, &'a Blend)>,
 }
 
 /// Decodes RGBA frames and hands each to `on_frame(index, pixels)`. Stops at
 /// the end of `length`, the end of the file, or when `on_frame` returns false.
 /// Returns how many frames were handed over.
-pub fn decode_video(job: &VideoJob, mut on_frame: impl FnMut(u64, Vec<u8>) -> bool) -> std::io::Result<u64> {
+pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) -> std::io::Result<u64> {
     let mut cmd = retrocut_media::command("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]);
+    if let Some((from, blend)) = job.blend {
+        let (inputs, graph) = blend_graph(from, blend, job.out, job.fps, job.length, 0, "out");
+        cmd.args(inputs).args(["-filter_complex", &graph, "-map", "[out]"]);
+        cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
+        return run_frames(cmd, job.out, on_frame);
+    }
     // Hardware decoding costs start-up time, so only use it on big sources.
     if job.source_size.0 * job.source_size.1 > 1280 * 720 && !job.still {
         cmd.args(["-hwaccel", "auto"]);
@@ -64,10 +122,14 @@ pub fn decode_video(job: &VideoJob, mut on_frame: impl FnMut(u64, Vec<u8>) -> bo
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
     cmd.args(["-an", "-sn", "-vf", &format!("fps={}/{},scale={}:{}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
+    run_frames(cmd, job.out, on_frame)
+}
+
+fn run_frames(mut cmd: std::process::Command, out_size: (u32, u32), mut on_frame: impl FnMut(u64, Vec<u8>) -> bool) -> std::io::Result<u64> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut proc = Proc(cmd.spawn()?);
     let mut out = proc.0.stdout.take().expect("stdout is piped");
-    let size = job.out.0 as usize * job.out.1 as usize * 4;
+    let size = out_size.0 as usize * out_size.1 as usize * 4;
     let mut n = 0;
     loop {
         let mut frame = vec![0u8; size];
@@ -102,9 +164,10 @@ impl AudioReader {
         Ok(AudioReader { _proc: proc, out, done: false, bytes: Vec::new() })
     }
 
-    /// Adds the next samples into `dst` (interleaved stereo). Past the end of
-    /// the file it adds nothing, which leaves silence.
-    pub fn add_into(&mut self, dst: &mut [f32]) {
+    /// Adds the next samples into `dst` (interleaved stereo), each stereo
+    /// frame scaled by `gain(frame index)`. Past the end of the file it adds
+    /// nothing, which leaves silence.
+    pub fn add_into(&mut self, dst: &mut [f32], gain: impl Fn(usize) -> f32) {
         if self.done {
             return;
         }
@@ -119,8 +182,8 @@ impl AudioReader {
                 Ok(n) => got += n,
             }
         }
-        for (d, b) in dst.iter_mut().zip(self.bytes[..got - got % 4].chunks_exact(4)) {
-            *d += f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        for (i, (d, b)) in dst.iter_mut().zip(self.bytes[..got - got % 4].chunks_exact(4)).enumerate() {
+            *d += f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * gain(i / 2);
         }
     }
 }

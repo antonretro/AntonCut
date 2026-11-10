@@ -17,12 +17,29 @@ pub struct VideoSource {
     pub height: u32,
 }
 
+/// A transition: the segment's `source` is the outgoing clip, this is the
+/// incoming one. Both source times are where they stand at the start of the
+/// transition, so the look is the same however the segment is cut up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blend {
+    /// ffmpeg's name for the look ("fade", "wipeleft", ...).
+    pub kind: String,
+    /// The incoming clip. Its source time can be below zero when it has no
+    /// footage before the cut; its first frame is then held.
+    pub to: VideoSource,
+    /// Length of the whole transition.
+    pub window: Time,
+    /// How far into the transition this segment starts.
+    pub skip: Time,
+}
+
 /// One stretch of the timeline with a single picture source (or none).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoSeg {
     pub start: Time,
     pub end: Time,
     pub source: Option<VideoSource>,
+    pub blend: Option<Blend>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +49,25 @@ pub struct AudioSeg {
     pub path: PathBuf,
     /// Source time heard at the segment's start.
     pub source_in: Time,
+    /// Volume ramps for crossfades, as timeline (from, to) times: rising
+    /// from silent at `from` to full at `to`, or falling the other way.
+    pub fade_in: Option<(Time, Time)>,
+    pub fade_out: Option<(Time, Time)>,
+}
+
+impl AudioSeg {
+    /// Volume at timeline time `t`, 0 to 1.
+    pub fn gain(&self, t: Time) -> f32 {
+        let ramp = |(a, b): (Time, Time), up: bool| {
+            let len = (b - a).secs();
+            if len <= 0.0 {
+                return 1.0;
+            }
+            let x = ((t - a).secs() / len).clamp(0.0, 1.0) as f32;
+            if up { x } else { 1.0 - x }
+        };
+        self.fade_in.map_or(1.0, |r| ramp(r, true)) * self.fade_out.map_or(1.0, |r| ramp(r, false))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +76,8 @@ pub struct Plan {
     pub audio: Vec<AudioSeg>,
     pub duration: Time,
     pub fps: (u32, u32),
+    /// The output frame size; transitions are drawn at this shape.
+    pub size: (u32, u32),
 }
 
 impl Plan {
@@ -49,6 +87,20 @@ impl Plan {
 
     pub fn video_at(&self, t: Time) -> Option<&VideoSeg> {
         self.video.iter().find(|s| t >= s.start && t < s.end)
+    }
+
+    /// A one-frame plan showing time `t`, for rendering a still.
+    pub fn frame_at(&self, t: Time) -> Option<Plan> {
+        let seg = self.video_at(t)?;
+        let off = t - seg.start;
+        let mut one = seg.clone();
+        if let Some(b) = &mut one.blend {
+            b.skip += off;
+        } else if let Some(src) = &mut one.source {
+            src.source_in += off;
+        }
+        (one.start, one.end) = (Time::ZERO, self.frame());
+        Some(Plan { video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size })
     }
 }
 
@@ -66,12 +118,16 @@ pub fn plan(project: &Project) -> Plan {
     let f = project.format();
 
     let mut layers = Vec::new();
+    // Storyline index -> its layer.
+    let mut story: Vec<Option<usize>> = Vec::new();
     for s in tl.spans() {
         let c = &tl.clips[s.index];
-        if let Some(media) = project.media(c.media) {
+        story.push(project.media(c.media).map(|media| {
             layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in });
-        }
+            layers.len() - 1
+        }));
     }
+    let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
         let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in };
@@ -87,50 +143,92 @@ pub fn plan(project: &Project) -> Plan {
         }
     }
 
-    let audio = layers
-        .iter()
-        .filter(|l| l.media.has_audio)
-        .map(|l| AudioSeg { start: l.start, end: l.end, path: l.media.path.clone(), source_in: l.source_in })
-        .collect();
+    let mut audio: Vec<AudioSeg> = Vec::new();
+    for (i, l) in layers.iter().enumerate().filter(|(_, l)| l.media.has_audio) {
+        let mut seg = AudioSeg { start: l.start, end: l.end, path: l.media.path.clone(), source_in: l.source_in, fade_in: None, fade_out: None };
+        if l.lane == 0 {
+            // Crossfade the storyline's sound under each transition.
+            for w in &windows {
+                let wants_audio = tl.transition(w.id).is_none_or(|t| t.audio);
+                if !wants_audio {
+                    continue;
+                }
+                if story.get(w.from) == Some(&Some(i)) {
+                    seg.end = w.end; // plays on past the cut, fading out
+                    seg.fade_out = Some((w.start, w.end));
+                } else if story.get(w.to) == Some(&Some(i)) {
+                    // Starts early, fading in, as far as there is sound before the cut.
+                    let early = (w.cut - w.start).min(seg.source_in);
+                    seg.start -= early;
+                    seg.source_in -= early;
+                    seg.fade_in = Some((w.start, w.end));
+                }
+            }
+        }
+        audio.push(seg);
+    }
 
     let is_video = |l: &Layer| l.media.has_video && l.lane >= 0;
     let mut bounds = vec![Time::ZERO, duration];
     for l in layers.iter().filter(|l| is_video(l)) {
         bounds.extend([l.start, l.end]);
     }
+    for w in &windows {
+        bounds.extend([w.start, w.end]);
+    }
+    let source_of = |l: &Layer, at: Time| VideoSource {
+        path: l.media.path.clone(),
+        source_in: l.source_in + (at - l.start),
+        still: l.media.still,
+        width: l.media.width,
+        height: l.media.height,
+    };
     bounds.sort();
     bounds.dedup();
 
     let mut video: Vec<VideoSeg> = Vec::new();
-    let mut last: Option<Option<usize>> = None;
-    for w in bounds.windows(2) {
-        let (a, b) = (w[0], w[1]);
+    let mut last: Option<(Option<usize>, Option<u64>)> = None;
+    for pair in bounds.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
         let top = layers
             .iter()
             .enumerate()
             .filter(|(_, l)| is_video(l) && l.start <= a && a < l.end)
             .max_by_key(|(i, l)| (l.lane, *i))
             .map(|(i, _)| i);
+        // Inside a transition, when the storyline is what shows, blend the
+        // outgoing and incoming clips.
+        let blend = top.filter(|i| layers[*i].lane == 0).and_then(|_| {
+            let w = windows.iter().find(|w| w.start <= a && a < w.end)?;
+            let (from, to) = ((*story.get(w.from)?)?, (*story.get(w.to)?)?);
+            let (lf, lt) = (&layers[from], &layers[to]);
+            if !lf.media.has_video || !lt.media.has_video {
+                return None;
+            }
+            let kind = tl.transition(w.id)?.kind.clone();
+            let blend = Blend { kind, to: source_of(lt, w.start), window: w.end - w.start, skip: a - w.start };
+            Some((w.id, source_of(lf, w.start), blend))
+        });
+        // A transition is one segment from start to end, whichever clip is
+        // on top on each side of the cut.
+        let key = match &blend {
+            Some(b) => (None, Some(b.0)),
+            None => (top, None),
+        };
         // Same source carrying on: one segment, so the decoder isn't restarted.
-        if last == Some(top) {
+        if last == Some(key) {
             video.last_mut().unwrap().end = b;
             continue;
         }
-        last = Some(top);
-        let source = top.map(|i| {
-            let l = &layers[i];
-            VideoSource {
-                path: l.media.path.clone(),
-                source_in: l.source_in + (a - l.start),
-                still: l.media.still,
-                width: l.media.width,
-                height: l.media.height,
-            }
-        });
-        video.push(VideoSeg { start: a, end: b, source });
+        last = Some(key);
+        let seg = match blend {
+            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend) },
+            None => VideoSeg { start: a, end: b, source: top.map(|i| source_of(&layers[i], a)), blend: None },
+        };
+        video.push(seg);
     }
 
-    Plan { video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)) }
+    Plan { video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)) }
 }
 
 #[cfg(test)]
@@ -206,7 +304,7 @@ mod tests {
         // Music runs past the end of the timeline and must be cut off there.
         p.timeline.connect(clip, s(1.0), music, "music", s(0.0), s(9.0), -1).unwrap();
         let plan = plan(&p);
-        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(4.0), source: None }]);
+        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(4.0), source: None, blend: None }]);
         assert_eq!(plan.audio.len(), 2);
         assert_eq!((plan.audio[1].start, plan.audio[1].end), (s(1.0), s(4.0)));
     }
@@ -229,5 +327,32 @@ mod tests {
         let plan = plan(&Project::default());
         assert!(plan.video.is_empty() && plan.audio.is_empty());
         assert_eq!(plan.duration, Time::ZERO);
+    }
+
+    #[test]
+    fn a_transition_blends_both_clips_and_crossfades_their_sound() {
+        let mut p = Project::default();
+        let (a, b) = (media(&mut p, "a.mp4", true, true), media(&mut p, "b.mp4", true, true));
+        let ca = p.timeline.append(a, "a", s(1.0), s(4.0), s(10.0)).unwrap();
+        // b starts 0.2 s into its file: only 0.2 s of footage before the cut.
+        p.timeline.append(b, "b", s(0.2), s(4.0), s(10.0)).unwrap();
+        p.timeline.set_transition(ca, "wipeleft", s(1.0)).unwrap();
+        let plan = plan(&p);
+        let got: Vec<_> = plan.video.iter().map(|v| (v.start, v.end, v.blend.is_some())).collect();
+        assert_eq!(got, [(s(0.0), s(3.5), false), (s(3.5), s(4.5), true), (s(4.5), s(8.0), false)]);
+        let mid = &plan.video[1];
+        // At the start of the transition a is 3.5 s in (from 1.0) and b is 0.5 s before its in point.
+        assert_eq!(mid.source.as_ref().unwrap().source_in, s(4.5));
+        let blend = mid.blend.as_ref().unwrap();
+        assert_eq!((blend.kind.as_str(), blend.to.source_in, blend.window), ("wipeleft", s(-0.3), s(1.0)));
+        // a's sound runs on to 4.5 s fading out; b's starts as early as its footage allows.
+        assert_eq!((plan.audio[0].end, plan.audio[0].fade_out), (s(4.5), Some((s(3.5), s(4.5)))));
+        assert_eq!((plan.audio[1].start, plan.audio[1].source_in), (s(3.8), s(0.0)));
+        assert_eq!(plan.audio[1].gain(s(4.0)), 0.5);
+        assert_eq!(plan.audio[0].gain(s(4.0)), 0.5);
+        // A still taken halfway through keeps its place in the transition.
+        let one = plan.frame_at(s(4.0)).unwrap();
+        assert_eq!(one.video[0].blend.as_ref().unwrap().skip, s(0.5));
+        assert_eq!(plan.duration, s(8.0));
     }
 }
