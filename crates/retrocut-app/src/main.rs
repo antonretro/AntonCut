@@ -6,12 +6,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod captions_ui;
+mod fonts;
 mod home;
 mod library;
 mod mcp;
 mod pages;
 mod relink;
 mod sections;
+mod titles_ui;
 mod transitions_ui;
 mod settings;
 
@@ -133,6 +135,8 @@ struct App {
     t: transitions_ui::State,
     /// Home screen, first-run setup, tour and help (see `home.rs`).
     h: home::State,
+    /// Titles tab, selection and inspector (see `titles_ui.rs`).
+    ti: titles_ui::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -225,6 +229,7 @@ fn main() -> eframe::Result {
                 s: Default::default(),
                 t: Default::default(),
                 h: Default::default(),
+                ti: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -240,6 +245,8 @@ fn main() -> eframe::Result {
             // Dev flags: start on another page.
             app.s.show = flag("--sections");
             app.t.browsing = flag("--transitions");
+            app.ti.browsing = flag("--titles");
+            let inspect = flag("--inspect");
             for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions)] {
                 if flag(name) {
                     app.page = page;
@@ -248,7 +255,7 @@ fn main() -> eframe::Result {
             let setup = flag("--setup");
             let tour = flag("--tour");
             let home = flag("--home");
-            let plain = args.is_empty() && app.page == Page::Edit && !app.s.show && !app.t.browsing;
+            let plain = args.is_empty() && app.page == Page::Edit && !app.s.show && !app.t.browsing && !app.ti.browsing;
             match args.first() {
                 Some(p) if p.extension().is_some_and(|e| e == "rcproj") => app.open(p.clone()),
                 _ => app.import(args, &cc.egui_ctx),
@@ -265,6 +272,10 @@ fn main() -> eframe::Result {
             }
             if tour {
                 app.start_tour();
+            }
+            // Dev flag: open with the first title selected, to see the inspector.
+            if inspect {
+                app.ti.selected = app.project.timeline.titles.first().map(|t| t.id);
             }
             Ok(Box::new(app))
         }),
@@ -619,6 +630,7 @@ impl App {
         }
         self.collect_assets(ctx);
         self.collect_transition_previews(ctx);
+        self.settle_title_edits(ctx);
         self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
@@ -684,7 +696,7 @@ impl App {
         if fit {
             self.zoom_to_fit();
         }
-        if del && !self.delete_selected_transition() {
+        if del && !self.delete_selected_title() && !self.delete_selected_transition() {
             self.delete_selected();
         }
         if split {
@@ -1003,6 +1015,7 @@ impl App {
                 p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
             }
         }
+        self.titles_on_canvas(ui, canvas);
         self.draw_captions(&p, canvas);
 
         let bar = strip(ui, 36.0, BG1);
@@ -1101,6 +1114,7 @@ impl App {
         const HEAD: f32 = 124.0;
         const RULER: f32 = 28.0;
         const SECT: f32 = 20.0;
+        const TITLES: f32 = 24.0;
         // (short name, long name, height)
         const TRACKS: [(&str, &str, f32); 4] =
             [("V2", "Overlay", 32.0), ("V1", "Main", 46.0), ("A1", "Main audio", 40.0), ("A2", "Music & VO", 32.0)];
@@ -1122,7 +1136,13 @@ impl App {
             let sect = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER), Vec2::new(HEAD, SECT));
             hp.rect_filled(sect, 0.0, Color32::from_rgb(23, 23, 27));
             hp.text(sect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(10.5), DIM);
-            let mut y = h.top() + RULER + SECT;
+            let trow = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER + SECT), Vec2::new(HEAD, TITLES));
+            hp.rect_filled(trow, 0.0, Color32::from_rgb(22, 20, 26));
+            let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, trow.center().y), Vec2::new(26.0, 17.0));
+            hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
+            hp.text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(10.5), Color32::WHITE);
+            hp.text(Pos2::new(trow.left() + 40.0, trow.center().y), Align2::LEFT_CENTER, "Titles", FontId::proportional(11.0), TEXT);
+            let mut y = h.top() + RULER + SECT + TITLES;
             for (short, long, th) in TRACKS {
                 let row = Rect::from_min_size(Pos2::new(h.left(), y), Vec2::new(HEAD, th));
                 hp.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0_f32, LINE));
@@ -1151,7 +1171,7 @@ impl App {
 
                 // Lanes.
                 let mut tops = [0.0f32; 4];
-                let mut y = o.y + RULER + SECT;
+                let mut y = o.y + RULER + SECT + TITLES;
                 for (i, (_, _, th)) in TRACKS.into_iter().enumerate() {
                     tops[i] = y;
                     let lane = Rect::from_min_max(Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y + th));
@@ -1194,7 +1214,8 @@ impl App {
                 let shift = ui.input(|i| i.modifiers.shift);
                 let sel = self.selection();
                 let sect_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER), Vec2::new(size.x, SECT));
-                let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT), resp.rect.max);
+                let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT + TITLES), resp.rect.max);
+                let title_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER + SECT), Vec2::new(size.x, TITLES));
                 let section_hit = self.paint_sections(&p, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                 let mut hit: Option<ClipId> = None;
                 let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
@@ -1279,6 +1300,7 @@ impl App {
                 // Transitions sit over their cuts, on top of the clips.
                 let rows = [(tops[1], TRACKS[1].2), (tops[2], TRACKS[2].2)];
                 let transition_hit = self.paint_transitions(&p, rows, x_of, click.filter(|_| resp.clicked()));
+                let title_hit = self.paint_title_row(&p, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                 // A transition dragged from the browser lands on the nearest cut.
                 let time_at = |x: f32| Time::from_secs(((x - o.x) / pps).max(0.0) as f64);
                 if resp.dnd_hover_payload::<transitions_ui::Dragged>().is_some() {
@@ -1288,15 +1310,21 @@ impl App {
                         }
                     }
                 }
-                if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
+                if let Some(dropped) = resp.dnd_release_payload::<titles_ui::TitleDrag>() {
+                    let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
+                    self.add_title_at(dropped.0, at);
+                } else if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
                     let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
                     if let Some((clip, _)) = self.project.timeline.cut_near(at) {
                         self.apply_transition(clip, &dropped.0);
                     }
                 } else if let Some(id) = section_hit {
                     self.jump_to_group(id, resp.double_clicked());
+                } else if let Some(id) = title_hit {
+                    self.select_title(id, resp.double_clicked());
                 } else if let Some(id) = transition_hit {
                     self.t.selected = Some(id);
+                    self.ti.selected = None;
                     self.selected = None;
                 } else if let Some(pos) = click {
                     let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
@@ -1304,6 +1332,7 @@ impl App {
                     if resp.clicked() {
                         self.click_clip(hit, shift);
                         self.t.selected = None;
+                        self.ti.selected = None;
                     }
                 }
 
@@ -1384,11 +1413,20 @@ impl eframe::App for App {
                             self.left_tabs(ui);
                             if self.t.browsing {
                                 self.transitions_browser(ui);
+                            } else if self.ti.browsing {
+                                self.titles_browser(ui);
                             } else {
                                 self.media_pool(ui, ctx);
                             }
                         });
                     self.h.areas.insert("pool", pool.response.rect);
+                }
+                if self.ti.selected.is_some() {
+                    egui::SidePanel::right("inspector")
+                        .frame(flat(BG1))
+                        .default_width(300.0)
+                        .width_range(240.0..=460.0)
+                        .show(ctx, |ui| self.title_inspector(ui));
                 }
                 if self.s.show {
                     egui::SidePanel::right("sections")

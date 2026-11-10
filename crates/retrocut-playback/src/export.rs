@@ -26,8 +26,12 @@ pub struct ExportJob {
     /// Output frame size.
     pub size: (u32, u32),
     pub backdrop: Option<PathBuf>,
-    /// Captions to burn in, as an ASS subtitle script.
+    /// Captions and titles to burn in, as an ASS subtitle script in
+    /// timeline time.
     pub captions: Option<String>,
+    /// Timeline time of the render's first frame (for a single frame from
+    /// the middle), so the overlay lines up.
+    pub overlay_from: Time,
     /// `.mp4` for a video. `.png` writes the first frame only.
     pub out: PathBuf,
     pub encoder: Encoder,
@@ -46,7 +50,11 @@ fn secs(t: Time) -> String {
 /// The ffmpeg inputs and the filter graph for a job. Separate from
 /// [`export`] so it can be tested without running ffmpeg.
 pub fn build(job: &ExportJob, captions_file: Option<&str>) -> (Vec<OsString>, String) {
-    let burn = captions_file.map(|f| format!(",ass={f}")).unwrap_or_default();
+    let burn = match (captions_file, job.overlay_from > Time::ZERO) {
+        (Some(f), true) => format!(",setpts=PTS+{}/TB,ass={f},setpts=PTS-STARTPTS", secs(job.overlay_from)),
+        (Some(f), false) => format!(",ass={f}"),
+        (None, _) => String::new(),
+    };
     let (w, h) = job.size;
     let (fps_n, fps_d) = job.plan.fps;
     let frame_only = job.single_frame();
@@ -247,6 +255,7 @@ mod tests {
             size: (1920, 1080),
             backdrop: Some("bg.png".into()),
             captions: None,
+            overlay_from: Time::ZERO,
             out: "out.mp4".into(),
             encoder: Encoder::X264,
         };

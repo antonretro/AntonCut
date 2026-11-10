@@ -311,11 +311,15 @@ impl App {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if ui.selectable_label(!self.t.browsing, "Media").clicked() {
-                    self.t.browsing = false;
+                let media = !self.t.browsing && !self.ti.browsing;
+                if ui.selectable_label(media, "Media").clicked() {
+                    (self.t.browsing, self.ti.browsing) = (false, false);
                 }
                 if ui.selectable_label(self.t.browsing, "Transitions").clicked() {
-                    self.t.browsing = true;
+                    (self.t.browsing, self.ti.browsing) = (true, false);
+                }
+                if ui.selectable_label(self.ti.browsing, "Titles").clicked() {
+                    (self.t.browsing, self.ti.browsing) = (false, true);
                 }
             });
         });

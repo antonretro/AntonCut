@@ -52,6 +52,12 @@ Also working:
   or square shape. The first launch asks what you make and where your
   footage is, then offers a one-minute tour. Help has the tour, every
   keyboard shortcut, and About.
+- **Titles**: nine ready-made looks (Basic, Big Bold, Lower Third, Top 10
+  Number, Boxed, Chapter Card, Subscribe, Retro Pixel, Typewriter Note) in
+  a Titles tab. Drag one onto the timeline, type your text, pick a font,
+  colours, a place on screen (or drag it in the viewer) and an animation
+  (fade, pop, slide up, typewriter). Titles ride along with the clip they
+  sit on, and look the same in the viewer and the export.
 - **Transitions**: 57 looks in a browser with moving previews. Drag one
   onto a cut, double-click it, or press Ctrl+T for a cross dissolve. They
   sit centred on the cut, keep the timeline length, crossfade the sound,

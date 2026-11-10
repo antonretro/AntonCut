@@ -33,6 +33,10 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("list_transition_kinds", "Every transition look, by id and name, grouped (dissolves, pushes and slides, wipes, shapes, blinds, zooms).", &[]),
     ("add_transition", "Put a transition on a cut: the cut after `after_clip_id`, or the cut nearest time `at`. kind defaults to \"fade\" (cross dissolve), duration to 1 s. It is centred on the cut; the timeline keeps its length. audio=false leaves the sound as a hard cut.", &["after_clip_id?:number", "at?:number", "kind?:string", "duration?:number", "audio?:boolean"]),
     ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
+    ("list_title_presets", "Ready-made title looks (basic, big, lower third, Top 10 number, boxed, chapter card, subscribe, retro pixel, typewriter) and the fonts installed for titles.", &[]),
+    ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
+    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
+    ("remove_title", "Delete a title.", &["title_id:number"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -192,7 +196,16 @@ impl Server {
                              "start": secs(w.start), "cut": secs(w.cut), "end": secs(w.end), "audio": t.audio }))
             })
             .collect();
-        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups, "transitions": transitions })
+        let titles: Vec<Value> = tl
+            .titles
+            .iter()
+            .filter_map(|t| {
+                let start = tl.title_start(t)?;
+                Some(json!({ "title_id": t.id, "text": t.text, "start": secs(start), "end": secs(start + t.duration), "font": t.look.font,
+                             "size": (t.look.size * 1000.0).round() / 10.0, "animation": t.look.anim.name() }))
+            })
+            .collect();
+        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups, "transitions": transitions, "titles": titles })
     }
 
     fn captions(&self) -> Value {
@@ -364,7 +377,8 @@ impl Server {
                     plan: one,
                     size: (f.width / 4 * 2, f.height / 4 * 2),
                     backdrop: self.project.backdrop.clone(),
-                    captions: retrocut_core::captions::script(&self.project, (f.width / 4 * 2, f.height / 4 * 2), t),
+                    captions: retrocut_core::captions::script(&self.project, (f.width / 4 * 2, f.height / 4 * 2), &crate::fonts::ass_info),
+                    overlay_from: t,
                     out: out.clone(),
                     encoder: Encoder::X264,
                 };
@@ -385,7 +399,8 @@ impl Server {
                     plan: retrocut_playback::plan(&self.project),
                     size: (f.width, f.height),
                     backdrop: self.project.backdrop.clone(),
-                    captions: retrocut_core::captions::script(&self.project, (f.width, f.height), Time::ZERO),
+                    captions: retrocut_core::captions::script(&self.project, (f.width, f.height), &crate::fonts::ass_info),
+                    overlay_from: Time::ZERO,
                     out: out.clone(),
                     encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
                 };
@@ -421,6 +436,101 @@ impl Server {
                 let tid = id(a, "transition_id")?;
                 self.edit(|t| t.remove_transition(tid).map(|_| ()))?;
                 self.changed("Removed transition")
+            }
+            "list_title_presets" => {
+                let presets: Vec<Value> = retrocut_core::titles::presets().iter().map(|(id, name, text, _)| json!({ "preset": id, "name": name, "example_text": text })).collect();
+                let fonts: Vec<&str> = crate::fonts::list().iter().map(|f| f.name).collect();
+                text(json!({ "presets": presets, "fonts": fonts }))
+            }
+            "add_title" => {
+                let preset = a["preset"].as_str().unwrap_or("basic");
+                let (_, look) = retrocut_core::titles::preset(preset).ok_or("unknown preset (see list_title_presets)")?;
+                let (body, at) = (string(a, "text")?, Time::from_secs(num(a, "at")?));
+                let len = Time::from_secs(a["duration"].as_f64().unwrap_or(retrocut_core::titles::DEFAULT_SECS));
+                let tid = self.edit(|t| t.add_title(at, len, &body, look))?;
+                self.changed(format!("Added title {tid}"))
+            }
+            "edit_title" => {
+                let tid = id(a, "title_id")?;
+                let hex = |key: &str| -> Result<Option<[u8; 3]>, String> {
+                    let Some(v) = a[key].as_str() else { return Ok(None) };
+                    let v = v.trim_start_matches('#');
+                    let n = u32::from_str_radix(v, 16).map_err(|_| format!("`{key}` must look like #FFE14A"))?;
+                    Ok(Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
+                };
+                let (fill, outline) = (hex("colour")?, hex("outline")?);
+                let preset = match a["preset"].as_str() {
+                    Some(p) => Some(retrocut_core::titles::preset(p).ok_or("unknown preset")?.1),
+                    None => None,
+                };
+                if let Some(f) = a["font"].as_str() {
+                    if crate::fonts::find(f).is_none() {
+                        return Err(format!("font {f} is not installed (see list_title_presets)"));
+                    }
+                }
+                let place = match a["place"].as_str() {
+                    None => None,
+                    Some(p) => Some(match p.to_lowercase().replace(['_', ' '], "-").as_str() {
+                        "top-left" => (7, [0.06, 0.08]),
+                        "top" => (8, [0.5, 0.08]),
+                        "top-right" => (9, [0.94, 0.08]),
+                        "left" => (4, [0.06, 0.5]),
+                        "center" | "centre" | "middle" => (5, [0.5, 0.5]),
+                        "right" => (6, [0.94, 0.5]),
+                        "bottom-left" | "lower-left" => (1, [0.06, 0.92]),
+                        "bottom" => (2, [0.5, 0.92]),
+                        "bottom-right" | "lower-right" => (3, [0.94, 0.92]),
+                        _ => return Err("place is top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right".into()),
+                    }),
+                };
+                let anim = match a["animation"].as_str() {
+                    None => None,
+                    Some(n) => Some(retrocut_core::Anim::ALL.into_iter().find(|x| x.name().eq_ignore_ascii_case(n)).ok_or("animation is none, fade, pop, slide up or typewriter")?),
+                };
+                self.edit(|t| {
+                    t.update_title(tid, |x| {
+                        if let Some(p) = preset {
+                            x.look = p;
+                        }
+                        if let Some(s) = a["text"].as_str() {
+                            x.text = s.to_string();
+                        }
+                        if let Some(f) = a["font"].as_str() {
+                            x.look.font = f.to_string();
+                        }
+                        if let Some(sz) = a["size"].as_f64() {
+                            x.look.size = (sz as f32 / 100.0).clamp(0.01, 0.4);
+                        }
+                        if let Some(c) = fill {
+                            x.look.fill = c;
+                        }
+                        if let Some(c) = outline {
+                            x.look.outline = c;
+                        }
+                        if let Some(b) = a["boxed"].as_bool() {
+                            x.look.boxed = b;
+                        }
+                        if let Some((anchor, pos)) = place {
+                            (x.look.anchor, x.look.pos) = (anchor, pos);
+                        }
+                        if let Some(an) = anim {
+                            x.look.anim = an;
+                        }
+                        if let Some(d) = a["duration"].as_f64() {
+                            x.duration = Time::from_secs(d);
+                        }
+                    })?;
+                    if let Some(at) = a["at"].as_f64() {
+                        t.move_title(tid, Time::from_secs(at))?;
+                    }
+                    Ok(())
+                })?;
+                self.changed("Title changed")
+            }
+            "remove_title" => {
+                let tid = id(a, "title_id")?;
+                self.edit(|t| t.remove_title(tid).map(|_| ()))?;
+                self.changed("Removed title")
             }
             "link_clip" => {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));

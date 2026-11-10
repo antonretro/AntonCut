@@ -439,11 +439,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     out
 }
 
-/// The script to burn into a render of this project, or `None` when captions
-/// are switched off or there are none.
-pub fn script(project: &Project, size: (u32, u32), from: Time) -> Option<String> {
+/// The script to burn into a render of this project: captions (when shown)
+/// and titles, in timeline time. `None` when there is nothing to draw.
+/// `font(name)` gives a title font's file name and line height / letter size.
+pub fn script(project: &Project, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> Option<String> {
     let lines = lines(project);
-    (project.captions.show && !lines.is_empty()).then(|| ass(&lines, project.captions.style, size, from))
+    let caps = if project.captions.show && !lines.is_empty() { ass(&lines, project.captions.style, size, Time::ZERO) } else { ass(&[], project.captions.style, size, Time::ZERO) };
+    let tl = &project.timeline;
+    let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter_map(|t| Some((tl.title_start(t)?, t))).collect();
+    if !caps.contains("Dialogue:") && titles.is_empty() {
+        return None;
+    }
+    // Title styles go with the caption style; their events go at the end.
+    let caps = caps.replacen("\n\n[Events]", &format!("\n{}\n[Events]", crate::titles::ASS_STYLES.trim_end()), 1);
+    Some(caps + &crate::titles::ass_events(&titles, size, font))
 }
 
 // ---- subtitle files --------------------------------------------------------

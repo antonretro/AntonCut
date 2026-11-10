@@ -127,8 +127,10 @@ stabilise, speed ramps, freeze frame, reverse, crop, transform, drop
 shadow, mosaic, mirror, lens distortion, colour LUTs, and the retro pack
 (CRT, scanlines, LCD grid, pixel-perfect scaling, 3DS layouts).
 
-**Titles**: Text+ equivalent, lower thirds, animated title templates
-(your Fusion Title habit), Pop Wobble style animations.
+✅ **Titles**: nine looks (incl. lower third, Top 10 number, retro pixel),
+any installed font, colours, box or outline, 3×3 placing or drag in the
+viewer, fade / pop / slide up / typewriter in, fade out. 📋 Next: more
+animation styles (wobble, bounce), keyframes on the Motion page.
 
 ---
 

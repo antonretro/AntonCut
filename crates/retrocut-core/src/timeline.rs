@@ -109,6 +109,8 @@ pub struct Timeline {
     pub groups: Vec<Group>,
     #[serde(default)]
     pub transitions: Vec<crate::transitions::Transition>,
+    #[serde(default)]
+    pub titles: Vec<crate::titles::Title>,
     next_id: ClipId,
 }
 
@@ -209,6 +211,7 @@ impl Timeline {
         }
         self.groups.retain(|g| !g.clips.is_empty());
         self.transitions.retain(|t| t.after != id);
+        self.titles.retain(|t| t.anchor != id);
         Ok(self.clips.remove(i))
     }
 
@@ -242,6 +245,11 @@ impl Timeline {
         // The right half stays in the left half's group.
         for g in self.groups.iter_mut().filter(|g| g.clips.contains(&left_id)) {
             g.clips.push(right_id);
+        }
+        // Titles after the cut move onto the right half, keeping their place.
+        for t in self.titles.iter_mut().filter(|t| t.anchor == left_id && t.offset >= at) {
+            t.anchor = right_id;
+            t.offset -= at;
         }
         let mut halves = Vec::new();
         for c in self.connected.iter_mut().filter(|c| c.anchor == left_id) {
@@ -280,6 +288,9 @@ impl Timeline {
         }
         c.source_in += delta;
         c.duration -= delta;
+        for t in self.titles.iter_mut().filter(|t| t.anchor == id) {
+            t.offset -= delta; // stays on the same picture
+        }
         for con in self.connected.iter_mut().filter(|con| con.anchor == id) {
             if !con.linked {
                 con.offset -= delta; // stays on the same picture
@@ -496,6 +507,11 @@ impl Timeline {
                 return Err(format!("connected clip {} has no length", c.id));
             }
         }
+        for t in &self.titles {
+            if self.clip(t.anchor).is_none() || t.duration <= Time::ZERO || !seen.insert(t.id) {
+                return Err(format!("title {} is broken", t.id));
+            }
+        }
         for t in &self.transitions {
             if self.clip(t.after).is_none() || t.duration <= Time::ZERO || !seen.insert(t.id) {
                 return Err(format!("transition {} is broken", t.id));
@@ -682,7 +698,8 @@ mod tests {
             let pick = |t: &Timeline, r: u64| t.clips.get(r as usize % t.clips.len().max(1)).map(|c| c.id);
             let r = rnd(1000);
             let delta = Time::from_secs(rnd(4000) as f64 / 1000.0 - 2.0);
-            let ok = match rnd(11) {
+            let ok = match rnd(12) {
+                11 => t.add_title(Time((rnd(1_000_000) as i64) * t.duration().0.max(1) / 1_000_000), s(1.0), "t", crate::titles::TitleLook::default()).is_ok(),
                 10 => pick(&t, r).map(|id| t.set_transition(id, "fade", s(0.2 + rnd(20) as f64 / 10.0)).is_ok()).unwrap_or(false),
                 7 => {
                     let ids: Vec<ClipId> = t.clips.iter().skip(r as usize % 3).take(1 + rnd(3) as usize).map(|c| c.id).collect();

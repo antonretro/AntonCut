@@ -546,7 +546,8 @@ impl App {
             plan: retrocut_playback::plan(&self.project),
             size: (f.width, f.height),
             backdrop: self.project.backdrop.clone(),
-            captions: retrocut_core::captions::script(&self.project, (f.width, f.height), retrocut_core::Time::ZERO),
+            captions: retrocut_core::captions::script(&self.project, (f.width, f.height), &crate::fonts::ass_info),
+            overlay_from: retrocut_core::Time::ZERO,
             out: PathBuf::from(&self.x.out),
             encoder: self.x.encoder,
         };

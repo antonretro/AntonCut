@@ -50,6 +50,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
         fonts.families.insert(FontFamily::Name(family.into()), list);
     }
+    crate::fonts::install(&mut fonts);
     ctx.set_fonts(fonts);
 }
 

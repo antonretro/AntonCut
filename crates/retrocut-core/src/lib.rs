@@ -9,6 +9,7 @@ pub mod history;
 pub mod project;
 pub mod time;
 pub mod timeline;
+pub mod titles;
 pub mod transitions;
 
 pub use captions::{CaptionOptions, CaptionRules, CaptionStyle, Word};
@@ -16,5 +17,6 @@ pub use format::Format;
 pub use history::History;
 pub use project::{MediaItem, Project, ProjectError};
 pub use time::Time;
+pub use titles::{Anim, Title, TitleId, TitleLook};
 pub use transitions::{Transition, TransitionId};
 pub use timeline::{Clip, ClipId, Connected, EditError, Group, GroupId, GroupSpan, MediaId, Span, Timeline};
