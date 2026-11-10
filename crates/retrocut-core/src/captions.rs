@@ -392,11 +392,11 @@ PlayResY: {}
 ScaledBorderAndShadow: yes
 WrapStyle: 2
 
-         [V4+ Styles]
+[V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-         Style: Cap,{},{:.1},{fill},{fill},{},&H80000000&,-1,0,0,0,100,100,0,0,{border},{outline:.1},{shadow:.1},5,0,0,0,1
+Style: Cap,{},{:.1},{fill},{fill},{},&H80000000&,-1,0,0,0,100,100,0,0,{border},{outline:.1},{shadow:.1},5,0,0,0,1
 
-         [Events]
+[Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ",
         size.0,
@@ -698,6 +698,10 @@ mod tests {
         let lines = build(say("one two three"), &[], (60, 1), &CaptionRules::default());
         let script = ass(&lines, CaptionStyle::Outline, (1920, 1080), Time::ZERO);
         assert!(script.contains("PlayResX: 1920"));
+        // Section headers and styles must start their line, or libass skips them.
+        for head in ["[V4+ Styles]", "[Events]", "Style: Cap,"] {
+            assert!(script.lines().any(|l| l.starts_with(head)), "{head}");
+        }
         assert!(script.contains("Style: Cap,Open Sans,183.1,")); // 7% of the width, as a line height
         let events: Vec<&str> = script.lines().filter(|l| l.starts_with("Dialogue")).collect();
         assert_eq!(events.len(), 3);

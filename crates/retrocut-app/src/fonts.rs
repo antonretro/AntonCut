@@ -32,6 +32,14 @@ const WANTED: &[(&str, &[&str])] = &[
     ("Press Start 2P", &["PressStart2P.ttf", "PressStart2P-Regular.ttf"]),
     ("Segoe UI Bold", &["segoeuib.ttf"]),
     ("Georgia Bold", &["georgiab.ttf"]),
+    // Used in Anthony's Resolve titles (they come across by name).
+    ("LEMON MILK Medium Italic", &["LEMONMILK-MediumItalic.otf"]),
+    ("LEMON MILK Medium", &["LEMONMILK-Medium.otf"]),
+    ("LEMON MILK Bold", &["LEMONMILK-Bold.otf"]),
+    ("LEMON MILK Bold Italic", &["LEMONMILK-BoldItalic.otf"]),
+    ("LEMON MILK Regular", &["LEMONMILK-Regular.otf"]),
+    ("Open Sans Semibold", &["OpenSans-Semibold.ttf", "OpenSans-SemiBold.ttf"]),
+    ("Open Sans", &["OpenSans-Regular.ttf"]),
 ];
 
 fn font_dirs() -> Vec<PathBuf> {

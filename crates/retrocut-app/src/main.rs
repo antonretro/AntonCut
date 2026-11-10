@@ -12,6 +12,7 @@ mod library;
 mod mcp;
 mod pages;
 mod relink;
+mod resolve_ui;
 mod sections;
 mod titles_ui;
 mod transitions_ui;
@@ -137,6 +138,8 @@ struct App {
     h: home::State,
     /// Titles tab, selection and inspector (see `titles_ui.rs`).
     ti: titles_ui::State,
+    /// Open DaVinci Resolve project (see `resolve_ui.rs`).
+    ri: resolve_ui::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -230,6 +233,7 @@ fn main() -> eframe::Result {
                 t: Default::default(),
                 h: Default::default(),
                 ti: Default::default(),
+                ri: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -766,6 +770,10 @@ impl App {
                     }
                 }
             });
+            if ui.button("Open DaVinci Resolve project…").on_hover_text("Open a timeline from your Resolve projects (read-only)").clicked() {
+                ui.close_menu();
+                self.open_resolve_dialog();
+            }
             if ui.button("Save   Ctrl+S").clicked() {
                 ui.close_menu();
                 self.save(false);
@@ -1411,6 +1419,7 @@ impl eframe::App for App {
 
         self.top_bar(ctx);
         self.bottom_bar(ctx);
+        self.resolve_windows(ctx);
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {

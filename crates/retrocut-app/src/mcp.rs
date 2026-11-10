@@ -22,6 +22,8 @@ struct Server {
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("new_project", "Start an empty project. Give a path to save it straight away (.rcproj).", &["name?:string", "path?:string"]),
     ("open_project", "Open a .rcproj project file.", &["path:string"]),
+    ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new RetroCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .rcproj.", &["project:string", "timeline?:string", "path?:string"]),
+    ("list_resolve_projects", "The DaVinci Resolve projects on this PC, with their timelines when a name filter is given.", &["filter?:string"]),
     ("save_project", "Save the project. A path is needed the first time.", &["path?:string"]),
     ("project_info", "Name, file, formats, backdrop, imported media (with ids) and timeline length.", &[]),
     ("list_recent", "Recently opened projects, newest first.", &[]),
@@ -235,6 +237,24 @@ impl Server {
                 self.project = Project::load(&path).map_err(|e| e.to_string())?;
                 self.path = Some(path);
                 text(self.timeline())
+            }
+            "open_resolve_project" => {
+                let (project, report) = crate::resolve_ui::import(&string(a, "project")?, a["timeline"].as_str())?;
+                self.project = project;
+                self.path = a["path"].as_str().map(PathBuf::from);
+                self.changed(format!("Opened Resolve project \"{}\".\n{report}", self.project.name))
+            }
+            "list_resolve_projects" => {
+                let filter = a["filter"].as_str().unwrap_or("").to_lowercase();
+                let list: Vec<Value> = retrocut_import::list_projects()
+                    .into_iter()
+                    .filter(|(n, _)| n.to_lowercase().contains(&filter))
+                    .map(|(n, db)| {
+                        let timelines = if filter.is_empty() { Value::Null } else { json!(retrocut_import::timelines(&db).unwrap_or_default()) };
+                        json!({ "name": n, "timelines": timelines })
+                    })
+                    .collect();
+                text(json!(list))
             }
             "save_project" => {
                 if let Some(p) = a["path"].as_str() {

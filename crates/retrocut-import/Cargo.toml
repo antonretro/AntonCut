@@ -1,0 +1,13 @@
+[package]
+name = "retrocut-import"
+description = "Opens projects from other editors (DaVinci Resolve) as RetroCut projects"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+retrocut-core = { path = "../retrocut-core" }
+rusqlite = { version = "0.32", features = ["bundled"] }
+ruzstd = "0.7"
+flate2 = "1"
+thiserror.workspace = true

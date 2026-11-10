@@ -13,6 +13,7 @@ path = "src/main.rs"
 retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 retrocut-playback = { path = "../retrocut-playback" }
+retrocut-import = { path = "../retrocut-import" }
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
 wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
