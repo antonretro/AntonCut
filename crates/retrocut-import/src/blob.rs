@@ -168,8 +168,10 @@ pub struct Effect {
     pub numbers: BTreeMap<u64, f64>,
     /// Parameter id -> raw bytes, for text and other packed values.
     pub raw: BTreeMap<u64, Vec<u8>>,
-    /// Parameters with keyframes (field 10), whose values aren't decoded.
+    /// Parameters with keyframes (field 10).
     pub animated: Vec<u64>,
+    /// Their keyframes, when the record layout was understood.
+    pub keys: BTreeMap<u64, Vec<Key>>,
     /// For a ResolveFX plug-in (effect 50): its id after
     /// `com.blackmagicdesign.resolvefx.`, e.g. "dropshadow", "ofx3dkeyer".
     pub plugin: Option<String>,
@@ -199,8 +201,11 @@ pub fn effects(blob: &[u8]) -> Vec<Effect> {
                     }
                     let Some(p) = proto(raw) else { continue };
                     let id = p.iter().find_map(|(f, v)| match (f, v) { (1, Pv::Varint(x)) => Some(*x), _ => None });
-                    if let (Some(id), true) = (id, p.iter().any(|(f, _)| *f == 10)) {
+                    if let (Some(id), Some(kf)) = (id, p.iter().find_map(|(f, v)| match (f, v) { (10, Pv::Bytes(x)) => Some(*x), _ => None })) {
                         e.animated.push(id);
+                        if let Some(k) = keyframes(kf) {
+                            e.keys.insert(id, k);
+                        }
                     }
                     let val = p.iter().find_map(|(f, v)| match (f, v) { (3, Pv::Bytes(x)) => Some(*x), _ => None });
                     // Field 4 holds a second value (the Text title's style).
@@ -225,6 +230,44 @@ pub fn effects(blob: &[u8]) -> Vec<Effect> {
     out
 }
 
+/// One Inspector keyframe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    /// Source frame (counted at the timeline's rate, like a clip's `In`).
+    pub frame: f64,
+    /// The value (the first number, for a point).
+    pub value: f64,
+    /// Has curve handles (a smooth keyframe) rather than a straight line.
+    pub smooth: bool,
+}
+
+/// A keyframe list (field 10): `[i32 BE −(bytes after this)]`, then per
+/// keyframe `[u32 LE source frame][u16 0][u16 LE kind][value]`. Kind 0x0c is
+/// a number (f64 LE), 0x34 a point (two f64); bit 0 set means 48 more bytes
+/// of curve handles follow. `None` if the layout doesn't fit.
+pub fn keyframes(b: &[u8]) -> Option<Vec<Key>> {
+    let len = i32::from_be_bytes(b.get(0..4)?.try_into().ok()?);
+    if len >= 0 || (-len) as usize + 4 != b.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = 4;
+    while i < b.len() {
+        let frame = u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?);
+        let kind = u16::from_le_bytes(b.get(i + 6..i + 8)?.try_into().ok()?);
+        let size = match kind & !1 {
+            0x0c => 8,
+            0x34 => 16,
+            _ => return None,
+        };
+        let value = f64::from_le_bytes(b.get(i + 8..i + 16)?.try_into().ok()?);
+        let smooth = kind & 1 == 1;
+        out.push(Key { frame: frame as f64, value, smooth });
+        i += 8 + size + if smooth { 48 } else { 0 };
+    }
+    (i == b.len()).then_some(out)
+}
+
 /// Follows protobuf messages that hold a single bytes field down to the
 /// bytes inside.
 fn innermost(mut b: &[u8]) -> &[u8] {
@@ -247,7 +290,7 @@ fn number(val: &[u8]) -> Option<f64> {
     let inner = proto(inner)?;
     match inner.first()? {
         (2, Pv::Fixed64(d)) => Some(f64::from_le_bytes(*d)),
-        (4, Pv::Varint(x)) => Some(*x as i64 as f64),
+        (4 | 5, Pv::Varint(x)) => Some(*x as i64 as f64),
         (_, Pv::Fixed32(f)) => Some(f32::from_le_bytes(*f) as f64),
         _ => None,
     }
@@ -514,6 +557,21 @@ mod tests {
     fn lua_escapes() {
         assert_eq!(lua_string(r#""a\nb\146c""#).unwrap(), "a\nb’c");
         assert_eq!(lua_string(r#""Bowser\194\146s \226\128\153""#).unwrap(), "Bowser’s ’");
+    }
+
+    #[test]
+    fn keyframe_lists() {
+        // Zoom on a clip in the Shorts project: 14.04 held, then out to 1.71.
+        let hex = "ffffffa0c93d000000000c00e17a140e7c142c40f23d000000000c00e17a140e7c142c40f63d000000000d005c8fc2f5285cfb3f000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+        let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let k = keyframes(&b).unwrap();
+        assert_eq!(k.iter().map(|k| k.frame).collect::<Vec<_>>(), [15817.0, 15858.0, 15862.0]);
+        assert!((k[0].value - 14.04).abs() < 1e-3 && (k[2].value - 1.71).abs() < 1e-3, "{k:?}");
+        assert!(!k[0].smooth && k[2].smooth);
+        // A point list (anchor-like setting): two keys of 24 bytes.
+        let hex = "ffffffd0c93d00000000340000000000000000000000000000000000f23d00000000340000000000000000000000000000000000";
+        let b: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        assert_eq!(keyframes(&b).unwrap().len(), 2);
     }
 
     #[test]

@@ -133,7 +133,7 @@ impl App {
         let (fw, fh) = retrocut_playback::decode::fit_inside(sw, sh, (f.width, f.height));
         let k = canvas.width() / f.width.max(1) as f32;
         let [cl, ct, cr, cb] = t.crop;
-        let half = Vec2::new(fw as f32 * (1.0 - cl - cr), fh as f32 * (1.0 - ct - cb)) * k * t.scale / 2.0;
+        let half = Vec2::new(fw as f32 * (1.0 - cl - cr), fh as f32 * (1.0 - ct - cb) * t.stretch) * k * t.scale / 2.0;
         let c = canvas.center() + Vec2::new(t.pos[0] * canvas.width(), t.pos[1] * canvas.height());
         Some((c, half, t.rotation.to_radians(), t))
     }

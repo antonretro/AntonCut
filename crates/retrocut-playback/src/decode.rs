@@ -140,6 +140,13 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         f += &format!(",crop={}:{}:{}:{}", even(cw), even(ch), (fw as f32 * cl).round() as u32, (fh as f32 * ct).round() as u32);
     }
     let animated = m.is_animated();
+    // Mirror (as it is at the segment's start).
+    if now.flip[0] {
+        f += ",hflip";
+    }
+    if now.flip[1] {
+        f += ",vflip";
+    }
     // See-through.
     let opacity = m.expr(o.offset, "T", |t| t.opacity);
     if animated && m.keys.iter().any(|k| k.value.opacity != m.keys[0].value.opacity) {
@@ -148,18 +155,21 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         f += &format!(",colorchannelmixer=aa={:.4}", now.opacity.clamp(0.0, 1.0));
     }
     // Size.
+    // Size: width by `scale`, height by `scale × stretch`.
     let scale = m.expr(o.offset, "t", |t| t.scale.max(0.01));
-    if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale) {
+    let scale_h = m.expr(o.offset, "t", |t| t.scale.max(0.01) * t.stretch.max(0.01));
+    let (sx, sy) = (now.scale.max(0.01), now.scale.max(0.01) * now.stretch.max(0.01));
+    if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale || k.value.stretch != m.keys[0].value.stretch) {
         f += &format!(
-            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale})/2)*2)':eval=frame:flags=bilinear"
+            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear"
         );
-    } else if (now.scale - 1.0).abs() > 1e-4 {
-        f += &format!(",scale={}:{}:flags={flags}", even(cw * now.scale.max(0.01)), even(ch * now.scale.max(0.01)));
+    } else if (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
+        f += &format!(",scale={}:{}:flags={flags}", even(cw * sx), even(ch * sy));
     }
     // Turn, on a canvas big enough for any angle.
     let rotation = m.expr(o.offset, "t", |t| t.rotation);
     if animated && m.keys.iter().any(|k| k.value.rotation != m.keys[0].value.rotation) || now.rotation.abs() > 1e-3 {
-        let d = even((cw * cw + ch * ch).sqrt() * m.max_scale().max(now.scale) + 4.0);
+        let d = even((cw * cw + ch * ch).sqrt() * m.max_scale().max(sx).max(sy) + 4.0);
         f += &format!(",rotate=a='({rotation})*PI/180':ow={d}:oh={d}:c=black@0");
     }
     f += &format!("[o{input}];");

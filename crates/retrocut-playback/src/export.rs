@@ -564,6 +564,12 @@ mod tests {
         pip.plan.video[0].overlays.push(crate::plan::Overlay { src: src("b.mp4", 400), motion: retrocut_core::motion::Motion { base: retrocut_core::motion::Transform { scale: 0.5, ..Default::default() }, keys: Vec::new() }, offset: 0.0 });
         let (_, pip_filter) = build(&pip, None);
         assert!(pip_filter.contains("concat=n=2:v=1:a=0[cat]"), "{pip_filter}");
+        // Uneven zoom and mirroring (from Resolve's Inspector) are drawn.
+        pip.plan.video[0].overlays[0].motion.base.stretch = 1.5;
+        pip.plan.video[0].overlays[0].motion.base.flip = [true, false];
+        let (_, f) = build(&pip, None);
+        assert!(f.contains(",hflip") && !f.contains("vflip"), "{f}");
+        assert!(f.contains("scale=900:810:"), "{f}");
         // The small retro source keeps sharp pixels and the backdrop fills the frame.
         assert!(filter.contains("flags=neighbor"));
         assert!(filter.contains("force_original_aspect_ratio=increase,crop=1920:1080"));

@@ -13,7 +13,7 @@
 
 use crate::blob;
 use crate::inspector;
-use retrocut_core::motion::Transform;
+use retrocut_core::motion::{Keyframe, Motion, Transform};
 use crate::db::{Item, Kind, Sequence};
 use retrocut_core::titles::{Anim, TitleLook};
 use retrocut_core::{ClipId, Format, MediaItem, Project, Time};
@@ -156,6 +156,9 @@ fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, re
             let in_section = if track == 1 && base_video == 1 { section } else { None };
             let mut insp = if item.kind == Kind::Audio { inspector::Inspector::default() } else { inspector::read(&blob::effects(&item.effects), (item.media.width, item.media.height), frame) };
             insp.t = inspector::compose(&outer, &insp.t);
+            for k in &mut insp.keys {
+                k.1 = inspector::compose(&outer, &k.1);
+            }
             if let (Some(inner), false) = (&item.compound, item.kind == Kind::Transition) {
                 if inner.fps.round() != seq.fps.round() {
                     report.note(Level::Close, Some(fps_secs(start)), format!("compound clip \"{}\" has another frame rate; its inside may be off by a frame", item.name));
@@ -534,9 +537,9 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         let src_in = ctx.t(p.source_in + (s - p.start)) - ctx.t(0.0);
         let len = lens.get(&id_media).copied().unwrap_or(Time::ZERO);
         let id = tl.append(id_media, &p.item.name, src_in.max(Time::ZERO), d, len.max(src_in + d)).expect("clip");
-        if !p.insp.t.is_identity() {
+        if let Some(motion) = motion_of(&p.insp, p.source_in + (s - p.start), &ctx) {
             if let Some(m) = tl.motion_mut(id) {
-                m.base = p.insp.t;
+                *m = motion;
             }
             ctx.report.moved += 1;
         }
@@ -595,9 +598,9 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         }
         if let Ok(id) = project.timeline.connect(anchor, offset, id_media, &p.item.name, src_in.max(Time::ZERO), d, lane) {
             ctx.report.connected += 1;
-            if p.item.kind == Kind::Video && !p.insp.t.is_identity() {
+            if let (Kind::Video, Some(motion)) = (p.item.kind, motion_of(&p.insp, p.source_in, &ctx)) {
                 if let Some(m) = project.timeline.motion_mut(id) {
-                    m.base = p.insp.t;
+                    *m = motion;
                 }
                 ctx.report.moved += 1;
             }
@@ -707,6 +710,16 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
 }
 
 
+
+/// The Motion for a clip whose first frame shows source frame `first`
+/// (keyframes are stored by source frame). `None` when nothing is moved.
+fn motion_of(insp: &inspector::Inspector, first: f64, ctx: &Ctx) -> Option<Motion> {
+    if insp.t.is_identity() && insp.keys.is_empty() {
+        return None;
+    }
+    let keys = insp.keys.iter().map(|(f, t, ease)| Keyframe { at: ctx.t(f - first) - ctx.t(0.0), value: *t, ease: *ease }).collect();
+    Some(Motion { base: insp.t, keys })
+}
 
 /// Probes files in parallel (ffprobe is slow per file).
 fn probe_all(paths: &[String], probe: Probe) -> Vec<Option<MediaItem>> {

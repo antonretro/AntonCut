@@ -42,10 +42,11 @@ Resolve's programs were never opened up, which is the clean-room rule.
 | Transition look | `PrettyType` ("Dip To Color Dissolve", "Slide", "Fusion Transition"). Fusion transitions name their template in `FieldsBlob` (`Templates/Edit/Transitions/Slide Right`). |
 | Transition placement | `AlignmentType`: 2 = centred on the cut, 1 = starts on the cut, 0 = ends on it |
 | Edit-page Text title | `Sm2TiGenerator` named "Rich": the rich text, fonts and colour are inside `EffectFiltersBA` (effect 48, parameter 15). Its position and zoom are the Inspector's (below). |
-| Inspector: Transform | `EffectFiltersBA` effect 4. 42/43 = zoom X/Y (1 = fit). 40 = position X as a share of the frame width, 41 = position Y as a share of the height, **up is positive** (so −0.3277 is 354 px down on 1080). Unset slots mean the default. Rotation, anchor, pitch/yaw and flip were never set in the projects, so their ids are unknown; any other number found is reported. |
-| Inspector: Cropping | effect 6. 54 = left, 55 = right (shares of the frame width), 56 = top, 57 = bottom (shares of the height). The rest of the picture **stays where it was** ("Retain Image Position" doesn't change that here). |
-| Inspector: Composite | effect 2. Mode and opacity were left at Normal / 100% on every clip, so no values were stored. |
-| Dynamic Zoom | effect 118, with keyframes (field 10 instead of a value). Not decoded. |
+| Inspector: Transform | `EffectFiltersBA` effect 4, 12 slots in this order: 42 zoom X, 43 zoom Y (1 = fit; either can be set alone), 44 zoom link (no effect on the picture), 40 position X (share of the frame width), 41 position Y (share of the height, **up is positive**: −0.3277 is 354 px down on 1080), 47 rotation angle (degrees), 48 and 49 (points), 45 and 46 (numbers), then two slots never filled in any project (most likely flip H/V). 48/49/45/46 are anchor point and pitch/yaw, but which is which couldn't be told apart: they're non-zero on only 5 clips in 2 projects. 52 belongs to Text titles. Ids found by scanning every project in the database. |
+| Inspector: Cropping | effect 6: 54 left, 55 right (shares of the frame width), 56 top, 57 bottom (shares of the height), a softness slot never filled, 151 "Retain Image Position" (1 = on, 3 clips in 2 projects). With it off, the rest of the picture **stays where it was**. |
+| Inspector: Composite | effect 2: slot 0 composite mode (never set in any project), slot 1 = id 1 opacity in percent (51.91 and 76.34 seen). |
+| Keyframes | a setting with keyframes has field 10 instead of a value: `[i32 BE −(bytes after this)]`, then per key `[u32 LE source frame][u16 0][u16 LE kind][value]`. Kind 0x0c = number (f64 LE), 0x34 = point (two f64), bit 0 set = 48 more bytes of curve handles. Frames count like the clip's `In`. |
+| Dynamic Zoom | effect 118: 60 (position) and 61 (size), keyframed. They are stored with the default 0.8 → 1.0 move on 931 clips, so they only mean something when 59 is also there (62 clips). Not decoded further. |
 | ResolveFX | effect 50, named `com.blackmagicdesign.resolvefx.<id>`: `dropshadow`, `gaussianblur`, `ofx3dkeyer` in these projects |
 | Fusion title / Text+ | `Sm2TiVideoClip` with no file and a `CompositionTable` → `Sm2TiCompositionTable.CompositionBA` |
 | Compound clip | the item's `MediaRef` → `Sm2MpMedia` with `DbType = Sm2MpCompoundClip` and its own `Sequence` |
@@ -85,16 +86,27 @@ Blob wrappings:
 - **Text titles and Fusion titles** → RetroCut titles: text, font
   (`Font` + `Style`, e.g. "LEMON MILK Medium Italic"), size, colour, box,
   position and anchor, then moved and zoomed by the clip's Inspector values.
-- **Inspector zoom, position and crop → Motion** (`motion.base`) on the
-  storyline and connected clips, so stacked and scaled layers come in as
-  picture-in-picture. A moved clip is drawn over what's below it; an
-  unmoved one fills the frame and covers lower layers, as in Resolve.
-  Units: zoom stays as it is (both mean 1 = fit), RetroCut position
-  = (X, −Y), and crop is turned from a share of the frame into a share of
-  the fitted picture. Because RetroCut centres what's left after a crop and
-  Resolve doesn't, the position is shifted by half the cropped amount.
-  Zoom and position on a compound clip are combined with those of the clips
-  inside it.
+- **Inspector → Motion** on the storyline and connected clips, so stacked
+  and scaled layers come in as picture-in-picture. A moved clip is drawn
+  over what's below it; an unmoved one fills the frame and covers lower
+  layers, as in Resolve. Setting by setting:
+  - zoom X → `scale`, zoom Y → `scale × stretch`. `stretch` and `flip` are new
+    `Transform` fields, drawn in `decode::overlay_chain`, which the viewer and
+    the export share;
+  - position → `pos` = (X, −Y);
+  - rotation → `rotation` = −angle. RetroCut turns clockwise; Resolve is
+    taken to turn anticlockwise for a positive angle. That direction is the
+    one thing here not checked: no rotated clip's footage is on this PC;
+  - opacity (Composite) → `opacity`;
+  - crop: turned from a share of the frame into a share of the fitted
+    picture. RetroCut centres what's left after a crop and Resolve doesn't,
+    so the position is shifted by half the cropped amount;
+  - keyframes on any of these → Motion keyframes. Each one holds the whole
+    transform at every frame where any setting has a key. Values between
+    keys follow Resolve's straight lines. A key with curve handles makes the
+    curve ease at that end;
+  - moves on a compound clip are combined with those of the clips inside it
+    (zoom, position, rotation, opacity, stretch, flip).
 - The project's first format is set to the timeline's size, with its frame
   rate.
 
@@ -137,6 +149,9 @@ Inspector moves (test pictures have the real files' sizes, rendered at 960×540)
 | 15:37.5 | Surfshark logo (3127×720) on V4: zoom 0.64 | 614×141, centred. From 15:38.73 a full-frame clip on V5 covers it, in both |
 | 3DS eShop 00:46 | background copy at zoom 2.84 plus foreground at 0.89, both cropped 3.1% / 3.4% left/right | blown-up background behind an 797-wide centred picture |
 | 3DS eShop 05:13 | 400×480 3DS capture: bottom 50.1% cropped, zoom 1.78, Y −482 px | the top screen fills the frame, as the edit intends |
+| Shorts › PaintraShort 00:00.30 | **real footage** (`2026-10-22 01-49-03.mp4`, still on this PC): keyframed zoom 14.04 and position (0.917, −0.643) | a 14× close-up on the tomato hero |
+| PaintraShort 00:00.72 | between the keys at frames 41 and 45, where zoom drops to 1.71 | half-way through the pull-out |
+| PaintraShort 00:02.00 | 1.71× picture over a 6.1× copy of itself (the blurred background) | 1847×1038 band across the middle of the 1080×1920 frame |
 
 No Resolve render of this video exists on this PC, and opening the project in
 Resolve to render one would write to Resolve's database. So title **size and
@@ -170,8 +185,9 @@ timing were checked exactly.
 - **Edit-page Text titles**: text size before the Inspector zoom is a
   guess (8% of the frame). Text with several fonts is drawn in its first
   font.
-- **Zoom X ≠ zoom Y** (8 clips in the 3DS project, e.g. 0.84 × 0.89): drawn at
-  the average both ways.
+- **Curved keyframes**: the handles' lengths aren't read, so the ease is
+  RetroCut's standard ease in / out at that end.
+- **"Retain Image Position" on** (3 clips): drawn as with it off, and listed.
 - **Fonts in exports**: titles render through ffmpeg's libass, which on this
   PC finds "LEMON MILK Medium" but not "LEMON MILK Medium Italic", so lower
   thirds export in a fallback sans font. The viewer uses the right file. This
@@ -188,12 +204,15 @@ timing were checked exactly.
   sharp (221 blurs, 219 shadows). RetroCut has no blur or shadow yet.
 - **3D Keyer** (green screen): the subscribe-button clip's green isn't keyed
   out, so its whole picture shows (3 clips).
-- **Dynamic Zoom** (Ken Burns, 6 clips) and keyframes on any Inspector value
-  (none in these projects; the first value would be used).
-- **Composite modes and opacity** (Screen, Add and so on): reported if set;
-  none were in these projects. RetroCut has no blend modes.
-- Rotation, anchor point, pitch/yaw and flip: ids unknown (never used), so
-  they're reported by number if they turn up.
+- **Dynamic Zoom** where switched on (62 clips across all projects).
+- **Anchor point, pitch and yaw** (ids 45, 46, 48, 49; 5 clips in 2
+  projects): listed per clip with their ids. RetroCut has no anchor or 3D tilt.
+- **Composite modes** (Screen, Add and so on): none set in any project.
+  Listed if one turns up; RetroCut has no blend modes.
+- **Flip**: never used in any project, so its ids are unknown. RetroCut can
+  now draw flips (`Transform.flip`) once a project shows where they're
+  stored.
+- Crop softness: never used; listed if found.
 - Crops on a compound clip (its own zoom and position are applied).
 - **Fusion effects on footage** and Fusion clips with no Text+. They need
   rendering from Resolve with alpha (possible through `davinci-resolve-mcp`'s

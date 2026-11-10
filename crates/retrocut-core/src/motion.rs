@@ -22,11 +22,16 @@ pub struct Transform {
     pub opacity: f32,
     /// Cut off the left, top, right and bottom, as a share of the picture.
     pub crop: [f32; 4],
+    /// Height scale ÷ width scale (1 = even). Resolve's unlinked zoom
+    /// (zoom X ≠ zoom Y) comes in as `scale` = X and this = Y / X.
+    pub stretch: f32,
+    /// Mirror left-right and upside-down.
+    pub flip: [bool; 2],
 }
 
 impl Default for Transform {
     fn default() -> Transform {
-        Transform { pos: [0.0, 0.0], scale: 1.0, rotation: 0.0, opacity: 1.0, crop: [0.0; 4] }
+        Transform { pos: [0.0, 0.0], scale: 1.0, rotation: 0.0, opacity: 1.0, crop: [0.0; 4], stretch: 1.0, flip: [false; 2] }
     }
 }
 
@@ -43,6 +48,9 @@ impl Transform {
             rotation: l(a.rotation, b.rotation),
             opacity: l(a.opacity, b.opacity),
             crop: [l(a.crop[0], b.crop[0]), l(a.crop[1], b.crop[1]), l(a.crop[2], b.crop[2]), l(a.crop[3], b.crop[3])],
+            stretch: l(a.stretch, b.stretch),
+            // A flip can't be half done: it holds until the next keyframe.
+            flip: a.flip,
         }
     }
 }
@@ -197,7 +205,7 @@ impl Motion {
 
     /// The largest scale it ever reaches (for sizing a rotation canvas).
     pub fn max_scale(&self) -> f32 {
-        self.keys.iter().map(|k| k.value.scale).chain([self.base.scale]).fold(0.0, f32::max)
+        self.keys.iter().map(|k| &k.value).chain([&self.base]).map(|t| t.scale * t.stretch.max(1.0)).fold(0.0, f32::max)
     }
 
     /// An ffmpeg expression of `var` (the filter's time variable, in
