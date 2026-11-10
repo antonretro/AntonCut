@@ -1,0 +1,262 @@
+//! Groups ("sections") and linked sound on the Edit page.
+//!
+//! A section is a named run of storyline clips. It is never closed up like a
+//! compound clip: everything inside stays editable. Sections show as
+//! coloured bands above the tracks and in a list; click one to jump there.
+
+use crate::{strip, App, ACCENT, BG2, DIM, TEXT};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use retrocut_core::{ClipId, GroupId, Time};
+
+pub const COLOURS: [Color32; 8] = [
+    Color32::from_rgb(232, 120, 40),
+    Color32::from_rgb(70, 150, 230),
+    Color32::from_rgb(90, 190, 110),
+    Color32::from_rgb(200, 90, 200),
+    Color32::from_rgb(230, 200, 60),
+    Color32::from_rgb(60, 200, 200),
+    Color32::from_rgb(230, 80, 90),
+    Color32::from_rgb(150, 130, 230),
+];
+
+pub fn colour(i: u8) -> Color32 {
+    COLOURS[i as usize % COLOURS.len()]
+}
+
+#[derive(Default)]
+pub struct State {
+    /// The other end of a Shift+click range on the storyline.
+    pub from: Option<ClipId>,
+    /// Scroll the timeline to this x (pixels from its start) next frame.
+    pub scroll_to: Option<f32>,
+    /// Width of the visible part of the timeline, for zoom to fit.
+    pub view_width: f32,
+    pub show: bool,
+    renaming: Option<(GroupId, String)>,
+}
+
+impl App {
+    /// The storyline clips selected now: a Shift+click range, or one clip.
+    pub(crate) fn selection(&self) -> Vec<ClipId> {
+        let tl = &self.project.timeline;
+        let Some(Ok(b)) = self.selected.map(|id| tl.index_of(id)) else { return self.selected.into_iter().collect() };
+        let a = self.s.from.and_then(|id| tl.index_of(id).ok()).unwrap_or(b);
+        tl.clips[a.min(b)..=a.max(b)].iter().map(|c| c.id).collect()
+    }
+
+    /// A click on a clip. With Shift held on the storyline it extends the selection.
+    pub(crate) fn click_clip(&mut self, hit: Option<ClipId>, shift: bool) {
+        let on_storyline = |id: Option<ClipId>| id.is_some_and(|id| self.project.timeline.index_of(id).is_ok());
+        if shift && on_storyline(hit) && on_storyline(self.selected) {
+            self.s.from = self.s.from.or(self.selected);
+        } else {
+            self.s.from = hit;
+        }
+        self.selected = hit;
+    }
+
+    fn select_range(&mut self, first: usize, last: usize) {
+        let tl = &self.project.timeline;
+        self.s.from = tl.clips.get(first).map(|c| c.id);
+        self.selected = tl.clips.get(last).map(|c| c.id);
+    }
+
+    pub(crate) fn group_selection(&mut self) {
+        let clips: Vec<ClipId> = self.selection().into_iter().filter(|id| self.project.timeline.index_of(*id).is_ok()).collect();
+        if clips.is_empty() {
+            self.status = "Select clips first (Shift+click to select several), then press G.".into();
+            return;
+        }
+        let name = format!("Section {}", self.project.timeline.groups.len() + 1);
+        if let Some(id) = self.edit("Grouped into a section", |t| t.make_group(&name, &clips)) {
+            self.s.show = true;
+            self.s.renaming = Some((id, name));
+        }
+    }
+
+    /// Jump the playhead to a section and select it. `zoom` also fits it
+    /// to the visible timeline.
+    pub(crate) fn jump_to_group(&mut self, id: GroupId, zoom: bool) {
+        let Some(span) = self.project.timeline.group_span(id) else { return };
+        self.seek(span.start);
+        self.select_range(span.first, span.last);
+        let secs = (span.end - span.start).secs() as f32;
+        if zoom && secs > 0.0 && self.s.view_width > 50.0 {
+            self.px_per_sec = (self.s.view_width * 0.9 / secs).clamp(4.0, 400.0);
+        }
+        self.s.scroll_to = Some((span.start.secs() as f32 * self.px_per_sec - 30.0).max(0.0));
+    }
+
+    /// Fit the whole timeline in view (Shift+Z, like Resolve).
+    pub(crate) fn zoom_to_fit(&mut self) {
+        let secs = self.project.timeline.duration().secs() as f32;
+        if secs > 0.0 && self.s.view_width > 50.0 {
+            self.px_per_sec = (self.s.view_width * 0.95 / secs).clamp(4.0, 400.0);
+            self.s.scroll_to = Some(0.0);
+        }
+    }
+
+    /// Link the selected sound in the media pool to the selected clip: it
+    /// starts with the clip and is trimmed and split with it.
+    pub(crate) fn link_sound(&mut self) {
+        let (Some(media), Some(clip)) = (self.lib_selected, self.selected) else {
+            self.status = "Select a sound in the media pool and a clip on the timeline, then Link.".into();
+            return;
+        };
+        let Some(m) = self.project.media(media).cloned().filter(|m| m.has_audio) else {
+            self.status = "That media has no sound to link.".into();
+            return;
+        };
+        let Some(c) = self.project.timeline.clip(clip).cloned() else {
+            self.status = "Select a clip on the main storyline to link the sound to.".into();
+            return;
+        };
+        let len = c.duration.min(m.duration);
+        self.edit("Linked sound to clip", |t| {
+            let id = t.connect(c.id, Time::ZERO, m.id, &m.name, Time::ZERO, len, -1)?;
+            t.set_linked(id, true)
+        });
+    }
+
+    /// Link or unlink the selected connected clip (Ctrl+Alt+L, like Resolve).
+    pub(crate) fn toggle_link(&mut self) {
+        let Some(id) = self.selected else { return };
+        let Some(now) = self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.linked) else {
+            self.status = "Select a connected clip (music, voice, b-roll) to link or unlink it.".into();
+            return;
+        };
+        let what = if now { "Unlinked from its clip" } else { "Linked to its clip: it trims and splits with it now" };
+        self.edit(what, |t| t.set_linked(id, !now));
+    }
+
+    /// The coloured section bands in the row above the tracks. Returns the
+    /// section clicked, if any, and whether it was a double-click.
+    pub(crate) fn paint_sections(&self, p: &egui::Painter, row: Rect, lanes: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>) -> Option<GroupId> {
+        p.rect_filled(row, 0.0, Color32::from_rgb(23, 23, 27));
+        let sel = self.selection();
+        let mut hit = None;
+        for (g, span) in self.project.timeline.groups_in_order() {
+            let (a, b) = (x_of(span.start), x_of(span.end));
+            let band = Rect::from_min_max(Pos2::new(a + 1.0, row.top() + 3.0), Pos2::new(b - 1.0, row.bottom() - 3.0));
+            let c = colour(g.colour);
+            let chosen = g.clips.iter().all(|id| sel.contains(id));
+            p.rect_filled(band, 3.0, c.linear_multiply(if chosen { 0.95 } else { 0.6 }));
+            p.with_clip_rect(band.shrink2(Vec2::new(4.0, 0.0))).text(band.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, &g.name, FontId::proportional(10.5), Color32::WHITE);
+            // A faint wash over the tracks so the section reads at a glance.
+            p.rect_filled(Rect::from_min_max(Pos2::new(a, lanes.top()), Pos2::new(b, lanes.bottom())), 0.0, c.linear_multiply(0.025));
+            p.line_segment([Pos2::new(a, row.top()), Pos2::new(a, lanes.bottom())], Stroke::new(1.0_f32, c.linear_multiply(0.45)));
+            if click.is_some_and(|pos| band.expand(2.0).contains(pos)) {
+                hit = Some(g.id);
+            }
+        }
+        hit
+    }
+
+    /// The Sections list: every section in order. Click to jump there,
+    /// double-click the name to rename, arrows to move a whole section.
+    pub(crate) fn sections_panel(&mut self, ui: &mut egui::Ui) {
+        let head = strip(ui, 26.0, BG2);
+        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(12.0), TEXT);
+        let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
+        let (mut jump, mut zoom, mut up, mut down, mut drop, mut rename) = (None, None, None, None, None, None);
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let group = egui::Button::new("Group selected clips   G");
+            if ui.add_enabled(self.selected.is_some(), group).on_hover_text("Shift+click clips to select several first").clicked() {
+                self.group_selection();
+            }
+            ui.add_space(6.0);
+            if groups.is_empty() {
+                ui.label(egui::RichText::new("Group clips into sections like Intro, #10, #9… Outro.\n\nSections stay open: no need to expand them to edit. Click one here to jump straight to it.").color(DIM));
+            }
+            let here = self.project.timeline.span_at(self.playhead).and_then(|s| self.project.timeline.group_of(s.id)).map(|g| g.id);
+            for (i, (g, span)) in groups.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                let p = ui.painter().with_clip_rect(rect);
+                let on = here == Some(g.id);
+                p.rect_filled(rect, 3.0, if on { ACCENT.linear_multiply(0.2) } else if resp.hovered() { Color32::from_white_alpha(10) } else { Color32::TRANSPARENT });
+                p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(4.0, 6.0), Vec2::new(6.0, 18.0)), 2.0, colour(g.colour));
+                p.text(rect.right_center() - Vec2::new(64.0, 0.0), Align2::RIGHT_CENTER, (span.end - span.start).timecode(), FontId::monospace(10.0), DIM);
+                if let Some((id, text)) = &mut self.s.renaming {
+                    if *id == g.id {
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + Vec2::new(16.0, 4.0), Pos2::new(rect.right() - 130.0, rect.bottom() - 4.0))));
+                        let edit = child.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+                        if !edit.has_focus() && !edit.lost_focus() {
+                            edit.request_focus();
+                        }
+                        if edit.lost_focus() {
+                            rename = Some((g.id, text.clone(), ui.input(|i| i.key_pressed(egui::Key::Escape))));
+                        }
+                    }
+                }
+                if self.s.renaming.as_ref().is_none_or(|(id, _)| *id != g.id) {
+                    p.text(rect.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, &g.name, FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
+                }
+                // Small buttons on the right: move up, move down, ungroup.
+                let small = |k: f32| Rect::from_center_size(Pos2::new(rect.right() - 12.0 - k * 20.0, rect.center().y), Vec2::new(18.0, 18.0));
+                for (k, label, tip) in [(2.0, "▲", "Move this section earlier"), (1.0, "▼", "Move this section later"), (0.0, "✕", "Ungroup (the clips stay)")] {
+                    let r = ui.interact(small(k), ui.id().with(("sect", g.id, k as i32)), Sense::click());
+                    // Drawn, not typed: the UI font has no arrow or cross glyphs.
+                    let (c, colour) = (small(k).center(), if r.hovered() { Color32::WHITE } else { DIM });
+                    let _ = label;
+                    match k as i32 {
+                        2 => drop_shape(&p, vec![c + Vec2::new(-5.0, 3.0), c + Vec2::new(5.0, 3.0), c + Vec2::new(0.0, -4.0)], colour),
+                        1 => drop_shape(&p, vec![c + Vec2::new(-5.0, -3.0), c + Vec2::new(5.0, -3.0), c + Vec2::new(0.0, 4.0)], colour),
+                        _ => {
+                            p.line_segment([c + Vec2::new(-4.0, -4.0), c + Vec2::new(4.0, 4.0)], Stroke::new(1.5_f32, colour));
+                            p.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], Stroke::new(1.5_f32, colour));
+                        }
+                    }
+                    if r.on_hover_text(tip).clicked() {
+                        match k as i32 {
+                            2 => up = Some(i),
+                            1 => down = Some(i),
+                            _ => drop = Some(g.id),
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    jump = Some(g.id);
+                }
+                if resp.double_clicked() {
+                    zoom = Some(g.id);
+                    self.s.renaming = Some((g.id, g.name.clone()));
+                }
+                resp.on_hover_text("Click to jump here. Double-click to rename and zoom to it.");
+            }
+        });
+        if let Some(id) = jump {
+            self.jump_to_group(id, false);
+        }
+        if let Some(id) = zoom {
+            self.jump_to_group(id, true);
+        }
+        // Moving: the section swaps places with its neighbour.
+        let swap = |i: usize, j: usize| (groups[i].0.id, groups[j].1.first, groups[j].1.last);
+        if let Some(i) = up.filter(|i| *i > 0) {
+            let (id, to, _) = swap(i, i - 1);
+            self.edit("Moved section earlier", |t| t.move_group(id, to));
+            self.jump_to_group(id, false);
+        }
+        if let Some(i) = down.filter(|i| i + 1 < groups.len()) {
+            let (id, _, last) = swap(i, i + 1);
+            let size = groups[i].1.last - groups[i].1.first + 1;
+            self.edit("Moved section later", |t| t.move_group(id, last + 1 - size));
+            self.jump_to_group(id, false);
+        }
+        if let Some(id) = drop {
+            self.edit("Ungrouped (the clips stay)", |t| t.ungroup(id));
+        }
+        if let Some((id, name, cancelled)) = rename {
+            self.s.renaming = None;
+            let name = name.trim().to_string();
+            if !cancelled && !name.is_empty() && self.project.timeline.group(id).is_some_and(|g| g.name != name) {
+                self.edit("Renamed section", |t| t.rename_group(id, &name));
+            }
+        }
+    }
+}
+
+fn drop_shape(p: &egui::Painter, pts: Vec<Pos2>, colour: Color32) {
+    p.add(egui::Shape::convex_polygon(pts, colour, Stroke::NONE));
+}

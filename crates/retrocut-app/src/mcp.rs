@@ -30,7 +30,13 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("import_media", "Import video, audio or image files into the project. Returns their media ids.", &["paths:array"]),
     ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
     ("append_clip", "Add media to the main storyline. At the end, or at `index`. Optional source range.", &["media_id:number", "index?:number", "source_in?:number", "duration?:number"]),
-    ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover).", &["media_id:number", "at:number", "source_in?:number", "duration?:number"]),
+    ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover). linked=true locks it to the clip's picture: it is trimmed and split with it (for voice recorded with the clip).", &["media_id:number", "at:number", "source_in?:number", "duration?:number", "linked?:boolean"]),
+    ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
+    ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
+    ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
+    ("move_group", "Move a whole section so it starts at storyline position `index` (counted without the section's own clips).", &["group_id:number", "index:number"]),
+    ("ungroup", "Remove a section label. Its clips stay.", &["group_id:number"]),
+    ("delete_group", "Delete a section and every clip in it. Later clips close up.", &["group_id:number"]),
     ("split_at", "Cut the storyline clip at a timeline time.", &["time:number"]),
     ("trim_clip", "Trim a storyline clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Later clips close up.", &["clip_id:number", "start_delta?:number", "end_delta?:number"]),
     ("delete_clip", "Delete a clip. Later clips close the space.", &["clip_id:number"]),
@@ -94,6 +100,9 @@ fn schema(tool: &(&str, &str, &[&str])) -> Value {
         let mut prop = json!({ "type": kind });
         if kind == "array" {
             prop["items"] = json!({ "type": "string" });
+        }
+        if kind == "numbers" {
+            prop = json!({ "type": "array", "items": { "type": "number" } });
         }
         props.insert(name.into(), prop);
         if !optional {
@@ -164,10 +173,15 @@ impl Server {
                 let start = tl.connected_start(c)?;
                 Some(json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
                              "start": secs(start), "end": secs(start + c.duration), "source_in": secs(c.source_in),
-                             "layer": if c.lane > 0 { "video above" } else { "audio below" } }))
+                             "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked }))
             })
             .collect();
-        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected })
+        let groups: Vec<Value> = tl
+            .groups_in_order()
+            .iter()
+            .map(|(g, s)| json!({ "group_id": g.id, "name": g.name, "start": secs(s.start), "end": secs(s.end), "first_index": s.first, "last_index": s.last, "clip_ids": g.clips }))
+            .collect();
+        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups })
     }
 
     fn captions(&self) -> Value {
@@ -273,7 +287,11 @@ impl Server {
                     let at = Time::from_secs(num(a, "at")?);
                     let span = self.project.timeline.span_at(at).ok_or("no storyline clip at that time to attach to")?;
                     let lane = if m.has_video { 1 } else { -1 };
-                    self.edit(|t| t.connect(span.id, at - span.start, m.id, &m.name, source_in, duration, lane))?
+                    let linked = a["linked"].as_bool().unwrap_or(false);
+                    self.edit(|t| {
+                        let id = t.connect(span.id, at - span.start, m.id, &m.name, source_in, duration, lane)?;
+                        t.set_linked(id, linked).map(|()| id)
+                    })?
                 };
                 self.changed(format!("Added \"{}\" as clip {clip_id}", m.name))
             }
@@ -365,6 +383,37 @@ impl Server {
                 };
                 export(&job, |_| true)?;
                 text(json!(format!("Exported {} ({} s, {})", out.display(), secs(job.plan.duration), f.name)))
+            }
+            "link_clip" => {
+                let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));
+                self.edit(|t| t.set_linked(clip, linked))?;
+                self.changed(if linked { "Linked" } else { "Unlinked" })
+            }
+            "group_clips" => {
+                let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();
+                let name = a["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("Section {}", self.project.timeline.groups.len() + 1));
+                let gid = self.edit(|t| t.make_group(&name, &clips))?;
+                self.changed(format!("Grouped as \"{name}\" (group {gid})"))
+            }
+            "rename_group" => {
+                let (gid, name) = (id(a, "group_id")?, string(a, "name")?);
+                self.edit(|t| t.rename_group(gid, &name))?;
+                self.changed("Renamed")
+            }
+            "move_group" => {
+                let (gid, index) = (id(a, "group_id")?, id(a, "index")? as usize);
+                self.edit(|t| t.move_group(gid, index))?;
+                self.changed("Moved section")
+            }
+            "ungroup" => {
+                let gid = id(a, "group_id")?;
+                self.edit(|t| t.ungroup(gid))?;
+                self.changed("Ungrouped")
+            }
+            "delete_group" => {
+                let gid = id(a, "group_id")?;
+                self.edit(|t| t.delete_group(gid))?;
+                self.changed("Deleted section")
             }
             "set_frame_rate" => {
                 let (label, n, d) = retrocut_core::Format::nearest_rate(num(a, "fps")?);

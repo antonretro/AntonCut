@@ -82,12 +82,12 @@ style. Nothing looks bolted on.
 - ✅ Magnetic storyline: no gaps, ever.
 - ✅ Connected clips (B-roll, music, voiceover) that move with their clip.
 - ✅ Thumbnails and waveforms on clips.
-- 🔜 **Groups that never need uncompressing**: select clips, press `G`,
+- ✅ **Groups that never need uncompressing**: select clips, press `G`,
   name it ("Intro", "Top 10 #3", "Outro"). A group stays open on the
   timeline as a coloured band. A **Sections** list on the left shows
   every group; click one to jump there and zoom to fit. Collapse is
   optional and only for looks.
-- 🔜 **Linked voice**: a voiceover or sound linked to a clip moves, trims
+- ✅ **Linked voice**: a voiceover or sound linked to a clip moves, trims
   and deletes with it, and can be unlinked with one click. Lip-sync
   stays exact through any edit.
 - 🔜 Trim by dragging clip edges (ripple, roll), slip and slide.

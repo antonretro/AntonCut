@@ -10,6 +10,7 @@ mod library;
 mod mcp;
 mod pages;
 mod relink;
+mod sections;
 mod settings;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -121,6 +122,8 @@ struct App {
     x: pages::State,
     /// Captions state (see `captions_ui.rs`).
     c: captions_ui::State,
+    /// Sections and selection ranges (see `sections.rs`).
+    s: sections::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -210,6 +213,7 @@ fn main() -> eframe::Result {
                 asset_rx,
                 x: pages::State::new(),
                 c: Default::default(),
+                s: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -223,6 +227,7 @@ fn main() -> eframe::Result {
             app.auto_timeline = flag("--timeline");
             app.auto_play = flag("--play");
             // Dev flags: start on another page.
+            app.s.show = flag("--sections");
             for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions)] {
                 if flag(name) {
                     app.page = page;
@@ -414,6 +419,13 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
+        let range = self.selection();
+        if range.len() > 1 {
+            self.selected = None;
+            self.edit(&format!("Deleted {} clips", range.len()), |t| range.iter().try_for_each(|id| t.remove(*id).map(|_| ())));
+            self.playhead = self.playhead.min(self.project.timeline.duration());
+            return;
+        }
         let Some(id) = self.selected.take() else { return };
         self.edit("Deleted clip", |t| {
             t.remove(id).map(|_| ()).or_else(|_| t.remove_connected(id).map(|_| ()))
@@ -621,6 +633,23 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.toggle_play();
         }
+        let (group, link, fit) = ctx.input(|i| {
+            let m = i.modifiers;
+            (
+                !m.command && !m.alt && i.key_pressed(Key::G),
+                m.command && m.alt && i.key_pressed(Key::L),
+                m.shift && !m.command && i.key_pressed(Key::Z),
+            )
+        });
+        if group {
+            self.group_selection();
+        }
+        if link {
+            self.toggle_link();
+        }
+        if fit {
+            self.zoom_to_fit();
+        }
         if del {
             self.delete_selected();
         }
@@ -724,6 +753,7 @@ impl App {
             let bar = ui.max_rect();
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut self.show_pool, "Media Pool").on_hover_text("Show or hide the media pool");
+                ui.toggle_value(&mut self.s.show, "Sections").on_hover_text("Show or hide the list of sections");
                 ui.separator();
                 self.file_menu(ui, ctx);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -973,6 +1003,13 @@ impl App {
                 if icon_btn(ui, Icon::Connect, "Connect the selected media at the playhead (video above, audio below)", lib.is_some(), false) {
                     self.connect_media(lib.unwrap());
                 }
+                if icon_btn(ui, Icon::Link, "Link the selected sound to the selected clip: it trims and splits with the picture. On a connected clip: link or unlink it (Ctrl+Alt+L)", self.selected.is_some(), false) {
+                    let on_connected = self.selected.is_some_and(|id| self.project.timeline.connected.iter().any(|c| c.id == id));
+                    if on_connected { self.toggle_link() } else { self.link_sound() }
+                }
+                if icon_btn(ui, Icon::Group, "Group the selected clips into a section (G). Shift+click to select several", self.selected.is_some(), false) {
+                    self.group_selection();
+                }
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -1021,6 +1058,7 @@ impl App {
         self.timeline_tools(ui);
         const HEAD: f32 = 124.0;
         const RULER: f32 = 28.0;
+        const SECT: f32 = 20.0;
         // (short name, long name, height)
         const TRACKS: [(&str, &str, f32); 4] =
             [("V2", "Overlay", 32.0), ("V1", "Main", 46.0), ("A1", "Main audio", 40.0), ("A2", "Music & VO", 32.0)];
@@ -1039,7 +1077,10 @@ impl App {
             let corner = Rect::from_min_size(h.min, Vec2::new(HEAD, RULER));
             hp.rect_filled(corner, 0.0, BG2);
             hp.text(corner.center(), Align2::CENTER_CENTER, self.playhead.timecode(), FontId::monospace(15.0), Color32::WHITE);
-            let mut y = h.top() + RULER;
+            let sect = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER), Vec2::new(HEAD, SECT));
+            hp.rect_filled(sect, 0.0, Color32::from_rgb(23, 23, 27));
+            hp.text(sect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(10.5), DIM);
+            let mut y = h.top() + RULER + SECT;
             for (short, long, th) in TRACKS {
                 let row = Rect::from_min_size(Pos2::new(h.left(), y), Vec2::new(HEAD, th));
                 hp.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0_f32, LINE));
@@ -1053,7 +1094,12 @@ impl App {
             hp.line_segment([Pos2::new(h.left(), y), Pos2::new(h.right(), y)], Stroke::new(1.0_f32, LINE));
             hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
 
-            egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink(false).show(ui, |ui| {
+            let mut lanes_area = egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink(false);
+            if let Some(x) = self.s.scroll_to.take() {
+                lanes_area = lanes_area.horizontal_scroll_offset(x);
+            }
+            lanes_area.show(ui, |ui| {
+                self.s.view_width = ui.clip_rect().width();
                 let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), height);
                 let view = ui.clip_rect();
                 let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
@@ -1063,7 +1109,7 @@ impl App {
 
                 // Lanes.
                 let mut tops = [0.0f32; 4];
-                let mut y = o.y + RULER;
+                let mut y = o.y + RULER + SECT;
                 for (i, (_, _, th)) in TRACKS.into_iter().enumerate() {
                     tops[i] = y;
                     let lane = Rect::from_min_max(Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y + th));
@@ -1103,6 +1149,11 @@ impl App {
                 }
 
                 let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
+                let shift = ui.input(|i| i.modifiers.shift);
+                let sel = self.selection();
+                let sect_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER), Vec2::new(size.x, SECT));
+                let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT), resp.rect.max);
+                let section_hit = self.paint_sections(&p, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                 let mut hit: Option<ClipId> = None;
                 let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
                     let r = lane.shrink2(Vec2::new(0.5, 2.0));
@@ -1128,7 +1179,7 @@ impl App {
                         Some(m) => (m.has_video, m.has_audio, m.still, m.duration.secs()),
                         None => (true, false, false, 0.0),
                     };
-                    let on = self.selected == Some(c.id);
+                    let on = sel.contains(&c.id);
                     for (lane, show, fill) in [(1, video, if still { CLIP_STILL } else { CLIP_VIDEO }), (2, audio, CLIP_AUDIO)] {
                         if show {
                             let rect = lane_rect(lane, s.start, s.end);
@@ -1159,7 +1210,13 @@ impl App {
                         _ => CLIP_VIDEO,
                     };
                     let rect = lane_rect(if above { 0 } else { 3 }, start, start + c.duration);
-                    draw(rect, &c.name, fill.linear_multiply(0.85), self.selected == Some(c.id));
+                    // A linked clip lights up with its picture.
+                    let on = self.selected == Some(c.id) || (c.linked && sel.contains(&c.anchor));
+                    draw(rect, &c.name, fill.linear_multiply(0.85), on);
+                    if c.linked && rect.width() > 30.0 {
+                        let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));
+                        paint_icon(&p, Icon::Link, mark, Color32::WHITE);
+                    }
                     let body = clip_body(rect);
                     if above {
                         if let Some(strip) = self.strips.get(&c.media) {
@@ -1177,11 +1234,13 @@ impl App {
                     }
                 }
 
-                if let Some(pos) = click {
+                if let Some(id) = section_hit {
+                    self.jump_to_group(id, resp.double_clicked());
+                } else if let Some(pos) = click {
                     let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
                     self.seek(Time::from_secs(secs as f64));
                     if resp.clicked() {
-                        self.selected = hit;
+                        self.click_clip(hit, shift);
                     }
                 }
 
@@ -1243,6 +1302,13 @@ impl eframe::App for App {
                         .default_width(290.0)
                         .width_range(160.0..=560.0)
                         .show(ctx, |ui| self.media_pool(ui, ctx));
+                }
+                if self.s.show {
+                    egui::SidePanel::right("sections")
+                        .frame(flat(BG1))
+                        .default_width(250.0)
+                        .width_range(180.0..=420.0)
+                        .show(ctx, |ui| self.sections_panel(ui));
                 }
                 egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
@@ -1315,6 +1381,8 @@ enum Icon {
     Film,
     Wave,
     Picture,
+    Link,
+    Group,
 }
 
 fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
@@ -1433,6 +1501,20 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
                 let x = 0.04 + i as f32 * 0.14;
                 fill(x, 0.5 - h * 0.45, x + 0.08, 0.5 + h * 0.45);
             }
+        }
+        Icon::Link => {
+            // Two chain links.
+            p.rect_stroke(Rect::from_min_max(at(0.0, 0.25), at(0.6, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
+            p.rect_stroke(Rect::from_min_max(at(0.4, 0.25), at(1.0, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
+        }
+        Icon::Group => {
+            // A bracket over three clips.
+            line((0.02, 0.1), (0.98, 0.1));
+            line((0.02, 0.1), (0.02, 0.3));
+            line((0.98, 0.1), (0.98, 0.3));
+            fill(0.02, 0.45, 0.3, 0.9);
+            fill(0.36, 0.45, 0.64, 0.9);
+            fill(0.7, 0.45, 0.98, 0.9);
         }
         Icon::Picture => {
             frame(0.02, 0.12, 0.98, 0.88);

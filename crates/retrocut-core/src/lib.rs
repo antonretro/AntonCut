@@ -15,4 +15,4 @@ pub use format::Format;
 pub use history::History;
 pub use project::{MediaItem, Project, ProjectError};
 pub use time::Time;
-pub use timeline::{Clip, ClipId, Connected, EditError, MediaId, Span, Timeline};
+pub use timeline::{Clip, ClipId, Connected, EditError, Group, GroupId, GroupSpan, MediaId, Span, Timeline};

@@ -45,6 +45,35 @@ pub struct Connected {
     pub duration: Time,
     /// 1, 2, ... sit above the storyline; -1, -2, ... below (audio).
     pub lane: i32,
+    /// Linked to its clip's picture, like a voice recorded with it:
+    /// trimming or splitting the clip trims or splits this too.
+    #[serde(default)]
+    pub linked: bool,
+}
+
+pub type GroupId = u64;
+
+/// A named section of the storyline ("Intro", "Top 10 #3"). It never has
+/// to be opened to edit what's inside; it only labels a run of clips and
+/// lets them be found and moved together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    /// Index into the app's section colours.
+    pub colour: u8,
+    /// Storyline clips in the group.
+    pub clips: Vec<ClipId>,
+}
+
+/// Where a group sits on the storyline now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupSpan {
+    pub start: Time,
+    pub end: Time,
+    /// Storyline indexes of its first and last clip.
+    pub first: usize,
+    pub last: usize,
 }
 
 /// A storyline clip's place on the timeline, worked out from the clip order.
@@ -76,6 +105,8 @@ pub enum EditError {
 pub struct Timeline {
     pub clips: Vec<Clip>,
     pub connected: Vec<Connected>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
     next_id: ClipId,
 }
 
@@ -162,10 +193,14 @@ impl Timeline {
     }
 
     /// Delete a storyline clip. Later clips close the space. Clips connected
-    /// to it are deleted too.
+    /// to it are deleted too, and it leaves its group.
     pub fn remove(&mut self, id: ClipId) -> Result<Clip, EditError> {
         let i = self.index_of(id)?;
         self.connected.retain(|c| c.anchor != id);
+        for g in &mut self.groups {
+            g.clips.retain(|c| *c != id);
+        }
+        self.groups.retain(|g| !g.clips.is_empty());
         Ok(self.clips.remove(i))
     }
 
@@ -192,9 +227,30 @@ impl Timeline {
         left.duration = at;
         let left_id = left.id;
         self.clips.insert(span.index + 1, right);
-        for c in self.connected.iter_mut().filter(|c| c.anchor == left_id && c.offset >= at) {
-            c.anchor = right_id;
-            c.offset -= at;
+        // The right half stays in the left half's group.
+        for g in self.groups.iter_mut().filter(|g| g.clips.contains(&left_id)) {
+            g.clips.push(right_id);
+        }
+        let mut halves = Vec::new();
+        for c in self.connected.iter_mut().filter(|c| c.anchor == left_id) {
+            if c.offset >= at {
+                c.anchor = right_id;
+                c.offset -= at;
+            } else if c.linked && c.offset + c.duration > at {
+                // A linked clip across the cut is cut with it.
+                let cut = at - c.offset;
+                let mut half = c.clone();
+                half.anchor = right_id;
+                half.offset = Time::ZERO;
+                half.source_in += cut;
+                half.duration -= cut;
+                c.duration = cut;
+                halves.push(half);
+            }
+        }
+        for mut half in halves {
+            half.id = self.new_id();
+            self.connected.push(half);
         }
         Ok((left_id, right_id))
     }
@@ -213,9 +269,34 @@ impl Timeline {
         c.source_in += delta;
         c.duration -= delta;
         for con in self.connected.iter_mut().filter(|con| con.anchor == id) {
-            con.offset -= delta;
+            if !con.linked {
+                con.offset -= delta; // stays on the same picture
+                continue;
+            }
+            if delta > Time::ZERO {
+                // Cut the linked clip where the picture was cut.
+                con.offset -= delta;
+                if con.offset < Time::ZERO {
+                    con.source_in -= con.offset;
+                    con.duration += con.offset;
+                    con.offset = Time::ZERO;
+                }
+            } else if con.offset == Time::ZERO && con.source_in + delta >= Time::ZERO {
+                // Flush with the old start: grow with the picture.
+                con.source_in += delta;
+                con.duration -= delta;
+            } else {
+                con.offset -= delta;
+            }
         }
+        self.drop_empty_linked();
         Ok(())
+    }
+
+    /// A linked clip trimmed down to nothing goes.
+    fn drop_empty_linked(&mut self) {
+        let lens: std::collections::HashMap<ClipId, Time> = self.clips.iter().map(|c| (c.id, c.duration)).collect();
+        self.connected.retain(|c| !c.linked || (c.duration > Time::ZERO && lens.get(&c.anchor).is_some_and(|l| c.offset < *l)));
     }
 
     /// Move the end of a clip by `delta` (negative = cut more off the end).
@@ -229,7 +310,18 @@ impl Timeline {
         if c.source_out() + delta > c.media_duration {
             return Err(EditError::OutOfMedia);
         }
+        let old = c.duration;
         c.duration += delta;
+        let new = c.duration;
+        for con in self.connected.iter_mut().filter(|con| con.anchor == id && con.linked) {
+            let end = con.offset + con.duration;
+            if delta < Time::ZERO && end > new {
+                con.duration = new - con.offset; // cut where the picture ends
+            } else if delta > Time::ZERO && end == old {
+                con.duration += delta; // flush with the old end: grow with it
+            }
+        }
+        self.drop_empty_linked();
         Ok(())
     }
 
@@ -269,8 +361,94 @@ impl Timeline {
             source_in,
             duration,
             lane,
+            linked: false,
         });
         Ok(id)
+    }
+
+    /// Link or unlink a connected clip to its clip's picture.
+    pub fn set_linked(&mut self, id: ClipId, linked: bool) -> Result<(), EditError> {
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        c.linked = linked;
+        Ok(())
+    }
+
+    // ---- groups ----------------------------------------------------------
+
+    pub fn group(&self, id: GroupId) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// The group a storyline clip belongs to.
+    pub fn group_of(&self, clip: ClipId) -> Option<&Group> {
+        self.groups.iter().find(|g| g.clips.contains(&clip))
+    }
+
+    pub fn group_span(&self, id: GroupId) -> Option<GroupSpan> {
+        let g = self.group(id)?;
+        let spans = self.spans();
+        let mine: Vec<&Span> = spans.iter().filter(|s| g.clips.contains(&s.id)).collect();
+        let (a, b) = (mine.first()?, mine.last()?);
+        Some(GroupSpan { start: a.start, end: b.end, first: a.index, last: b.index })
+    }
+
+    /// Groups in storyline order.
+    pub fn groups_in_order(&self) -> Vec<(&Group, GroupSpan)> {
+        let mut out: Vec<_> = self.groups.iter().filter_map(|g| Some((g, self.group_span(g.id)?))).collect();
+        out.sort_by_key(|(_, s)| s.first);
+        out
+    }
+
+    /// Put storyline clips in a new group. Clips leave any group they were in.
+    pub fn make_group(&mut self, name: &str, clips: &[ClipId]) -> Result<GroupId, EditError> {
+        for id in clips {
+            self.index_of(*id)?;
+        }
+        if clips.is_empty() {
+            return Err(EditError::NothingThere);
+        }
+        for g in &mut self.groups {
+            g.clips.retain(|c| !clips.contains(c));
+        }
+        self.groups.retain(|g| !g.clips.is_empty());
+        let id = self.new_id();
+        let colour = (self.groups.len() % 8) as u8;
+        self.groups.push(Group { id, name: name.into(), colour, clips: clips.to_vec() });
+        Ok(id)
+    }
+
+    /// Remove the group. Its clips stay where they are.
+    pub fn ungroup(&mut self, id: GroupId) -> Result<(), EditError> {
+        let i = self.groups.iter().position(|g| g.id == id).ok_or(EditError::NoSuchClip(id))?;
+        self.groups.remove(i);
+        Ok(())
+    }
+
+    pub fn rename_group(&mut self, id: GroupId, name: &str) -> Result<(), EditError> {
+        let g = self.groups.iter_mut().find(|g| g.id == id).ok_or(EditError::NoSuchClip(id))?;
+        g.name = name.into();
+        Ok(())
+    }
+
+    /// Move a whole group so its first clip lands at storyline `index`
+    /// (counted without the group's own clips). Connected clips come along.
+    pub fn move_group(&mut self, id: GroupId, index: usize) -> Result<(), EditError> {
+        let members = self.group(id).ok_or(EditError::NoSuchClip(id))?.clips.clone();
+        let (mut block, rest): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips).into_iter().partition(|c| members.contains(&c.id));
+        self.clips = rest;
+        let at = index.min(self.clips.len());
+        self.clips.splice(at..at, block.drain(..));
+        Ok(())
+    }
+
+    /// Delete every clip in a group, and the group. Later clips close up.
+    pub fn delete_group(&mut self, id: GroupId) -> Result<(), EditError> {
+        let members = self.group(id).ok_or(EditError::NoSuchClip(id))?.clips.clone();
+        for clip in members {
+            self.remove(clip)?;
+        }
+        self.groups.retain(|g| g.id != id);
+        Ok(())
     }
 
     /// Checks the rules every edit must keep. Used by tests and on load.
@@ -301,6 +479,20 @@ impl Timeline {
             }
             if self.clip(c.anchor).is_none() {
                 return Err(format!("connected clip {} has no anchor", c.id));
+            }
+            if c.duration <= Time::ZERO {
+                return Err(format!("connected clip {} has no length", c.id));
+            }
+        }
+        let mut grouped = std::collections::HashSet::new();
+        for g in &self.groups {
+            if g.clips.is_empty() {
+                return Err(format!("group {} is empty", g.id));
+            }
+            for c in &g.clips {
+                if self.clip(*c).is_none() || !grouped.insert(*c) {
+                    return Err(format!("group {} lists clip {} wrongly", g.id, c));
+                }
             }
         }
         Ok(())
@@ -391,6 +583,68 @@ mod tests {
         t.check().unwrap();
     }
 
+    #[test]
+    fn a_linked_voice_is_trimmed_and_split_with_its_picture() {
+        let (mut t, a, ..) = three();
+        // Voice recorded with clip a: 4 s, starting with it.
+        let vo = t.connect(a, s(0.0), 9, "vo", s(0.0), s(4.0), -1).unwrap();
+        t.set_linked(vo, true).unwrap();
+        let get = |t: &Timeline, id| t.connected.iter().find(|c| c.id == id).cloned().unwrap();
+        // Cut 1 s off the front: the voice loses the same second.
+        t.trim_start(a, s(1.0)).unwrap();
+        let v = get(&t, vo);
+        assert_eq!((v.offset, v.source_in, v.duration), (s(0.0), s(1.0), s(3.0)));
+        // Cut 1 s off the end: so does the voice.
+        t.trim_end(a, s(-1.0)).unwrap();
+        assert_eq!(get(&t, vo).duration, s(2.0));
+        // Grow both edges back: the voice grows with them.
+        t.trim_start(a, s(-1.0)).unwrap();
+        t.trim_end(a, s(1.0)).unwrap();
+        let v = get(&t, vo);
+        assert_eq!((v.offset, v.source_in, v.duration), (s(0.0), s(0.0), s(4.0)));
+        // Split in the middle: the voice splits too and each half stays in sync.
+        let (l, r) = t.split_at(s(1.5)).unwrap();
+        let halves: Vec<_> = t.connected.iter().map(|c| (c.anchor, c.offset, c.source_in, c.duration)).collect();
+        assert_eq!(halves, [(l, s(0.0), s(0.0), s(1.5)), (r, s(0.0), s(1.5), s(2.5))]);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn an_unlinked_clip_keeps_its_place_on_the_picture() {
+        let (mut t, a, ..) = three();
+        let music = t.connect(a, s(2.0), 9, "music", s(0.0), s(5.0), -1).unwrap();
+        t.trim_start(a, s(1.0)).unwrap();
+        let m = t.connected.iter().find(|c| c.id == music).unwrap();
+        assert_eq!((m.offset, m.duration), (s(1.0), s(5.0)));
+    }
+
+    #[test]
+    fn groups_follow_edits_and_move_as_one() {
+        let (mut t, a, b, c) = three();
+        let g = t.make_group("Intro", &[a, b]).unwrap();
+        assert_eq!(t.group_span(g).unwrap(), GroupSpan { start: s(0.0), end: s(6.0), first: 0, last: 1 });
+        // Splitting inside the group keeps both halves in it.
+        let (_l, r) = t.split_at(s(1.0)).unwrap();
+        assert_eq!(t.group_of(r).map(|x| x.id), Some(g));
+        // Move the whole section after c: c comes first now.
+        let title = t.connect(b, s(0.5), 7, "title", s(0.0), s(1.0), 1).unwrap();
+        t.move_group(g, usize::MAX).unwrap();
+        assert_eq!(t.clips[0].id, c);
+        assert_eq!(t.group_span(g).unwrap().start, s(6.0));
+        // The title rode along with its clip.
+        let con = t.connected.iter().find(|x| x.id == title).unwrap();
+        assert_eq!(t.connected_start(con), Some(s(6.0 + 4.0 + 0.5)));
+        // Regrouping a clip takes it out of its old group.
+        let g2 = t.make_group("Outro", &[c]).unwrap();
+        assert_eq!(t.groups_in_order().iter().map(|(x, _)| x.id).collect::<Vec<_>>(), [g2, g]);
+        t.check().unwrap();
+        // Deleting a section closes the space.
+        t.delete_group(g).unwrap();
+        assert_eq!(t.duration(), s(6.0));
+        assert_eq!(t.groups.len(), 1);
+        t.check().unwrap();
+    }
+
     /// Thousands of random edits: the timeline must never have a gap, and
     /// undoing everything must give back the exact starting state.
     #[test]
@@ -411,7 +665,18 @@ mod tests {
             let pick = |t: &Timeline, r: u64| t.clips.get(r as usize % t.clips.len().max(1)).map(|c| c.id);
             let r = rnd(1000);
             let delta = Time::from_secs(rnd(4000) as f64 / 1000.0 - 2.0);
-            let ok = match rnd(7) {
+            let ok = match rnd(10) {
+                7 => {
+                    let ids: Vec<ClipId> = t.clips.iter().skip(r as usize % 3).take(1 + rnd(3) as usize).map(|c| c.id).collect();
+                    t.make_group("g", &ids).is_ok()
+                }
+                8 => t.groups.first().map(|g| g.id).map(|g| t.move_group(g, rnd(10) as usize).is_ok()).unwrap_or(false),
+                9 => pick(&t, r).map(|id| {
+                    let off = Time::from_secs(rnd(2000) as f64 / 1000.0);
+                    t.connect(id, off, 9, "vo", s(0.0), s(0.5 + rnd(30) as f64 / 10.0), -1)
+                        .and_then(|c| t.set_linked(c, rnd(2) == 0))
+                        .is_ok()
+                }).unwrap_or(false),
                 0 => t.append(rnd(5), "x", s(1.0), s(0.5 + rnd(30) as f64 / 10.0), s(10.0)).is_ok(),
                 1 => t.insert(r as usize, rnd(5), "y", s(0.0), s(1.0), s(10.0)).is_ok(),
                 2 => pick(&t, r).map(|id| t.remove(id).is_ok()).unwrap_or(false),
