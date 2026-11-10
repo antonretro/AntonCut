@@ -130,41 +130,12 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
     // Picture: one input per segment, each brought to the output size.
     let mut labels = String::new();
     for seg in &job.plan.video {
-        let len = secs(seg.end - seg.start);
-        if let (Some(src), Some(blend)) = (&seg.source, &seg.blend) {
-            let (inputs, graph) = crate::decode::blend_graph(src, blend, (w, h), (fps_n, fps_d), seg.end - seg.start, n_in, &format!("v{n_in}"));
-            args.extend(inputs);
-            filter += &graph;
-            filter += ";";
-            labels += &format!("[v{n_in}]");
-            n_in += 2;
-            continue;
-        }
-        match &seg.source {
-            Some(src) => {
-                if src.still {
-                    add(&mut args, &["-loop", "1", "-t", &len]);
-                } else {
-                    add(&mut args, &["-ss", &secs(src.source_in), "-t", &len]);
-                }
-                add(&mut args, &["-i"]);
-                args.push(src.path.clone().into());
-                // Small (retro) sources are scaled up with sharp pixels.
-                let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-                let grade = src.grade_filter((w, h), &format!("v{n_in}"));
-                filter += &format!(
-                    "[{n_in}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
-                     setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
-                     trim=duration={len},setpts=PTS-STARTPTS[v{n_in}];"
-                );
-            }
-            None => {
-                add(&mut args, &["-f", "lavfi", "-t", &len, "-i", &format!("color=c=black@0:s={w}x{h}:r={fps_n}/{fps_d},format=rgba")]);
-                filter += &format!("[{n_in}:v]setsar=1,setpts=PTS-STARTPTS[v{n_in}];");
-            }
-        }
+        let (inputs, graph, used) = crate::decode::segment_graph(seg, (w, h), (fps_n, fps_d), n_in, &format!("v{n_in}"));
+        args.extend(inputs);
+        filter += &graph;
+        filter += ";";
         labels += &format!("[v{n_in}]");
-        n_in += 1;
+        n_in += used;
     }
     let n_video = n_in;
     filter += &format!("{labels}concat=n={n_video}:v=1:a=0[cat];");
@@ -564,8 +535,8 @@ mod tests {
         let job = ExportJob {
             plan: Plan {
                 video: vec![
-                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None },
-                    VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None },
+                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None, overlays: Vec::new() },
+                    VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None, overlays: Vec::new() },
                 ],
                 audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5), fade_in: None, fade_out: Some((s(1.0), s(2.0))), gain: 1.0, fades: Vec::new(), duck: false, effects: None, lane: 0 }],
                 duration: s(3.0),

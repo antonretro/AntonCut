@@ -149,8 +149,10 @@ timing were checked exactly.
   PC finds "LEMON MILK Medium" but not "LEMON MILK Medium Italic", so lower
   thirds export in a fallback sans font. The viewer uses the right file. This
   is a RetroCut export issue (libass needs a `fontsdir`), not an import one.
-- **Clips on video tracks 2 and up fill the whole frame.** RetroCut doesn't
-  composite yet: no picture-in-picture, scale, crop, opacity or blend modes.
+- **Clips on video tracks 2 and up fill the whole frame.** RetroCut now
+  composites (Motion page: position, size, turn, opacity, crop, keyframes),
+  but the importer doesn't read Resolve's Inspector values into it yet, and
+  blend modes aren't supported.
   In `Top 10 2026` that affects 21 clips: logos, a green-screen subscribe
   button and B-roll. In the 3DS eShop project it affects about 300, because
   that edit is built from stacked, scaled layers.
@@ -162,7 +164,7 @@ timing were checked exactly.
   graphs aren't decoded yet, so imported clips start with no look; RetroCut's
   Look page (`Grade` on each clip) can grade them after import.
 - **Inspector zoom, position, rotation and crop** on video clips (effect 4).
-  RetroCut has no per-clip transform yet.
+  Not decoded yet; the Motion page can set them by hand after import.
 - **Fusion effects on footage** and Fusion clips with no Text+. They need
   rendering from Resolve with alpha (possible through `davinci-resolve-mcp`'s
   render tools while Resolve runs) and bringing in as clips.

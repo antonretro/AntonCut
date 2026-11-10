@@ -11,6 +11,7 @@ mod home;
 mod library;
 mod look_ui;
 mod mcp;
+mod motion_ui;
 mod pages;
 mod relink;
 mod resolve_ui;
@@ -64,7 +65,7 @@ impl Page {
         (Page::Library, "Library", ""),
         (Page::Edit, "Edit", ""),
         (Page::Look, "Look", ""),
-        (Page::Motion, "Motion", "Titles and keyframes arrive in milestone 11."),
+        (Page::Motion, "Motion", ""),
         (Page::Sound, "Sound", ""),
         (Page::Captions, "Captions", ""),
         (Page::Ship, "Ship", ""),
@@ -144,6 +145,8 @@ struct App {
     lk: look_ui::State,
     /// The Sound page: mixer and clip sound (see `sound_ui.rs`).
     sd: sound_ui::State,
+    /// The Motion page (see `motion_ui.rs`).
+    mo: motion_ui::State,
     /// Open DaVinci Resolve project (see `resolve_ui.rs`).
     ri: resolve_ui::State,
 }
@@ -241,6 +244,7 @@ fn main() -> eframe::Result {
                 ti: Default::default(),
                 lk: Default::default(),
                 sd: Default::default(),
+                mo: Default::default(),
                 ri: Default::default(),
             };
             app.apply_default_fps();
@@ -264,7 +268,7 @@ fn main() -> eframe::Result {
             app.t.browsing = flag("--transitions");
             app.ti.browsing = flag("--titles");
             let inspect = flag("--inspect");
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound)] {
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion)] {
                 if flag(name) {
                     app.page = page;
                 }
@@ -667,6 +671,7 @@ impl App {
         self.settle_title_edits(ctx);
         self.settle_look_edits(ctx);
         self.settle_sound_edits(ctx);
+        self.settle_motion_edits(ctx);
         self.background(ctx);
         if let Some(frame) = self.player.poll() {
             if frame.is_blank() {
@@ -1061,10 +1066,11 @@ impl App {
                 p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
             }
         }
-        if self.page == Page::Look {
-            self.mask_on_canvas(ui);
-        } else {
-            self.titles_on_canvas(ui, canvas);
+        self.mo.canvas = Some(canvas);
+        match self.page {
+            Page::Look => self.mask_on_canvas(ui),
+            Page::Motion => self.motion_on_canvas(ui),
+            _ => self.titles_on_canvas(ui, canvas),
         }
         self.draw_captions(&p, canvas);
 
@@ -1307,6 +1313,17 @@ impl App {
                         p.with_clip_rect(r).text(r.right_top() + Vec2::new(-6.0, 1.5), Align2::RIGHT_TOP, l, FontId::proportional(10.0), Color32::WHITE);
                     }
                 };
+                // Keyframes as small diamonds along the bottom of the clip.
+                let keys = |r: Rect, m: &retrocut_core::Motion| {
+                    for k in &m.keys {
+                        let x = r.left() + k.at.secs() as f32 * pps;
+                        if x >= r.left() - 1.0 && x <= r.right() + 1.0 {
+                            let c = Pos2::new(x.clamp(r.left() + 4.0, r.right() - 4.0), r.bottom() - 7.0);
+                            let d = 4.0;
+                            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)], Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK)));
+                        }
+                    }
+                };
                 // A small colour dot on clips that have a look.
                 let graded = |r: Rect| {
                     if r.width() > 24.0 {
@@ -1328,6 +1345,9 @@ impl App {
                             draw(rect, &c.name, fill, on);
                             if lane == 1 && !c.grade.is_neutral() {
                                 graded(rect);
+                            }
+                            if lane == 1 {
+                                keys(rect, &c.motion);
                             }
                             if lane == 2 && !c.sound.is_neutral() {
                                 sound_marks(rect, &c.sound);
@@ -1363,6 +1383,9 @@ impl App {
                     draw(rect, &c.name, fill.linear_multiply(0.85), on);
                     if above && !c.grade.is_neutral() {
                         graded(rect);
+                    }
+                    if above {
+                        keys(rect, &c.motion);
                     }
                     if !above && !c.sound.is_neutral() {
                         sound_marks(rect, &c.sound);
@@ -1556,6 +1579,20 @@ impl eframe::App for App {
                     .show(ctx, |ui| self.timeline(ui));
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
+            Page::Motion => {
+                egui::SidePanel::right("motion")
+                    .frame(flat(BG1))
+                    .default_width(340.0)
+                    .width_range(300.0..=500.0)
+                    .show(ctx, |ui| self.motion_inspector(ui));
+                egui::TopBottomPanel::bottom("timeline")
+                    .frame(flat(BG0))
+                    .resizable(true)
+                    .default_height(240.0)
+                    .min_height(180.0)
+                    .show(ctx, |ui| self.timeline(ui));
+                egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
+            }
             Page::Sound => {
                 egui::SidePanel::left("mixer")
                     .frame(flat(BG1))
@@ -1580,12 +1617,6 @@ impl eframe::App for App {
             Page::Captions => self.captions_page(ctx),
             Page::Ship => {
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
-            }
-            page => {
-                let (_, name, note) = Page::ALL.into_iter().find(|(p, ..)| *p == page).unwrap();
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.centered_and_justified(|ui| ui.weak(format!("{name}\n\n{note}")));
-                });
             }
         }
 

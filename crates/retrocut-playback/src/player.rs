@@ -2,7 +2,7 @@
 
 use crate::audio::{mix, AudioOut};
 use crate::decode::{decode_video, fit, VideoJob};
-use crate::plan::{Blend, Plan, VideoSource};
+use crate::plan::{Blend, Plan, VideoSeg, VideoSource};
 use crate::PREVIEW_MAX;
 use retrocut_core::Time;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -42,6 +42,8 @@ struct Session {
 }
 
 struct Still {
+    /// A segment with moved clips, already started at the wanted time.
+    layered: Option<VideoSeg>,
     source: Option<VideoSource>,
     blend: Option<Blend>,
     /// Frame shape for transitions.
@@ -74,7 +76,27 @@ impl Scrubber {
                 }
             };
             let mut frame = Frame::blank(job.time);
-            if let Some(src) = &job.source {
+            if let Some(seg) = &job.layered {
+                let out = job.canvas;
+                let _ = decode_video(
+                    &VideoJob {
+                        path: std::path::Path::new(""),
+                        still: false,
+                        source_time: Time::ZERO,
+                        length: Time::from_secs(0.5),
+                        source_size: (0, 0),
+                        out,
+                        fps: job.fps,
+                        blend: None,
+                        grade: None,
+                        layered: Some(seg),
+                    },
+                    |_, rgba| {
+                        frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
+                        false
+                    },
+                );
+            } else if let Some(src) = &job.source {
                 // In a transition the outgoing clip's time stays at the
                 // transition's start; the offset moves through the blend.
                 let blend = job.blend.clone().map(|mut b| {
@@ -93,6 +115,7 @@ impl Scrubber {
                         fps: job.fps,
                         blend: blend.as_ref().map(|b| (src, b)),
                         grade: src.grade.as_ref(),
+                        layered: None,
                     },
                     |_, rgba| {
                         frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
@@ -159,6 +182,38 @@ impl Player {
                     continue;
                 }
                 let a = seg.start.max(from);
+                if !seg.overlays.is_empty() {
+                    // Moved clips on top: the whole frame drawn by ffmpeg.
+                    let one = seg.from_offset(a - seg.start);
+                    let mut gone = false;
+                    let _ = decode_video(
+                        &VideoJob {
+                            path: std::path::Path::new(""),
+                            still: false,
+                            source_time: Time::ZERO,
+                            length: seg.end - a,
+                            source_size: (0, 0),
+                            out: canvas,
+                            fps,
+                            blend: None,
+                            grade: None,
+                            layered: Some(&one),
+                        },
+                        |i, rgba| {
+                            let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
+                            if time >= seg.end || stop_v.load(Relaxed) {
+                                return false;
+                            }
+                            gone = tx.send(Frame { time, width: canvas.0, height: canvas.1, rgba }).is_err();
+                            wake();
+                            !gone
+                        },
+                    );
+                    if gone || stop_v.load(Relaxed) {
+                        return;
+                    }
+                    continue;
+                }
                 let Some(src) = &seg.source else {
                     if tx.send(Frame::blank(a)).is_err() {
                         return;
@@ -183,6 +238,7 @@ impl Player {
                         fps,
                         blend: blend.as_ref().map(|b| (src, b)),
                         grade: src.grade.as_ref(),
+                        layered: None,
                     },
                     |i, rgba| {
                         let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
@@ -249,8 +305,16 @@ impl Player {
         let t = time.min(plan.duration - plan.frame()).max(Time::ZERO);
         let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
         let job = match plan.video_at(t) {
-            Some(seg) => Still { source: seg.source.clone(), blend: seg.blend.clone(), canvas, offset: t - seg.start, time, fps: plan.fps },
-            None => Still { source: None, blend: None, canvas, offset: Time::ZERO, time, fps: plan.fps },
+            Some(seg) => Still {
+                layered: (!seg.overlays.is_empty()).then(|| seg.from_offset(t - seg.start)),
+                source: seg.source.clone(),
+                blend: seg.blend.clone(),
+                canvas,
+                offset: t - seg.start,
+                time,
+                fps: plan.fps,
+            },
+            None => Still { layered: None, source: None, blend: None, canvas, offset: Time::ZERO, time, fps: plan.fps },
         };
         self.scrubber.ask(job);
     }

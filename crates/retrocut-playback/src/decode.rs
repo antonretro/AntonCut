@@ -4,7 +4,7 @@
 //! recordings, into evenly spaced frames using the real timestamps, so the
 //! preview stays in sync.
 
-use crate::plan::{Blend, VideoSource};
+use crate::plan::{Blend, Overlay, VideoSeg, VideoSource};
 use retrocut_core::Time;
 use std::ffi::OsString;
 use std::io::Read;
@@ -93,6 +93,135 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
     (args, graph)
 }
 
+fn secs(t: Time) -> String {
+    format!("{:.6}", t.secs().max(0.0))
+}
+
+/// Input arguments for one source, `len` long from its `source_in`.
+fn source_input(src: &VideoSource, len: Time) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::new();
+    if src.still {
+        args.extend(["-loop", "1", "-t"].map(OsString::from));
+        args.push(secs(len).into());
+    } else {
+        args.extend(["-ss".into(), secs(src.source_in).into(), "-t".into(), secs(len).into()]);
+    }
+    args.push("-i".into());
+    args.push(src.path.clone().into());
+    args
+}
+
+fn even(v: f32) -> u32 {
+    ((v.round() as u32).max(2)) & !1
+}
+
+/// The filters for one moved clip, ending in `[{label}]`, and the overlay
+/// that puts it on `[{under}]` as `[{out}]`.
+fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, input: usize, under: &str, out: &str) -> String {
+    let (w, h) = size;
+    let m = &o.motion;
+    let now = m.at(o.offset);
+    let (fw, fh) = fit_inside(o.src.width, o.src.height, size);
+    let flags = if o.src.width > 0 && o.src.width < 640 { "neighbor" } else { "lanczos" };
+    let grade = o.src.grade_filter(size, &format!("o{input}"));
+    let mut f = format!(
+        "[{input}:v]fps={}/{},trim=duration={},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba",
+        fps.0,
+        fps.1,
+        secs(len)
+    );
+    // Crop (as it is at the segment's start).
+    let [cl, ct, cr, cb] = now.crop.map(|c| c.clamp(0.0, 0.45));
+    let (cw, ch) = ((fw as f32 * (1.0 - cl - cr)).max(2.0), (fh as f32 * (1.0 - ct - cb)).max(2.0));
+    if cl + ct + cr + cb > 0.0 {
+        f += &format!(",crop={}:{}:{}:{}", even(cw), even(ch), (fw as f32 * cl).round() as u32, (fh as f32 * ct).round() as u32);
+    }
+    let animated = m.is_animated();
+    // See-through.
+    let opacity = m.expr(o.offset, "T", |t| t.opacity);
+    if animated && m.keys.iter().any(|k| k.value.opacity != m.keys[0].value.opacity) {
+        f += &format!(",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip({opacity},0,1)'");
+    } else if now.opacity < 0.999 {
+        f += &format!(",colorchannelmixer=aa={:.4}", now.opacity.clamp(0.0, 1.0));
+    }
+    // Size.
+    let scale = m.expr(o.offset, "t", |t| t.scale.max(0.01));
+    if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale) {
+        f += &format!(
+            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale})/2)*2)':eval=frame:flags=bilinear"
+        );
+    } else if (now.scale - 1.0).abs() > 1e-4 {
+        f += &format!(",scale={}:{}:flags={flags}", even(cw * now.scale.max(0.01)), even(ch * now.scale.max(0.01)));
+    }
+    // Turn, on a canvas big enough for any angle.
+    let rotation = m.expr(o.offset, "t", |t| t.rotation);
+    if animated && m.keys.iter().any(|k| k.value.rotation != m.keys[0].value.rotation) || now.rotation.abs() > 1e-3 {
+        let d = even((cw * cw + ch * ch).sqrt() * m.max_scale().max(now.scale) + 4.0);
+        f += &format!(",rotate=a='({rotation})*PI/180':ow={d}:oh={d}:c=black@0");
+    }
+    f += &format!("[o{input}];");
+    let x = m.expr(o.offset, "t", |t| t.pos[0]);
+    let y = m.expr(o.offset, "t", |t| t.pos[1]);
+    let eval = if animated { "frame" } else { "init" };
+    f += &format!(
+        "[{under}][o{input}]overlay=x='{w}/2+({x})*{w}-overlay_w/2':y='{h}/2+({y})*{h}-overlay_h/2':eval={eval}:format=auto,format=rgba[{out}]"
+    );
+    f
+}
+
+/// ffmpeg inputs and filter graph that draw one segment at `size`: the
+/// picture underneath (a clip, a transition, or nothing), then each moved
+/// clip on top. Inputs are numbered from `first`; the result is `[{out}]`
+/// in RGBA, clear where nothing is drawn. Returns the inputs, the graph and
+/// how many inputs it used.
+///
+/// Used by both the preview and the export, so they always match.
+pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: usize, out: &str) -> (Vec<OsString>, String, usize) {
+    let (w, h) = size;
+    let (fps_n, fps_d) = fps;
+    let len = seg.end - seg.start;
+    let l = secs(len);
+    let mut args: Vec<OsString> = Vec::new();
+    let mut graph = String::new();
+    let mut n = first;
+    let base = if seg.overlays.is_empty() { out.to_string() } else { format!("b{first}") };
+    match (&seg.source, &seg.blend) {
+        (Some(src), Some(blend)) => {
+            let (inputs, g) = blend_graph(src, blend, size, fps, len, n, &base);
+            args.extend(inputs);
+            graph += &g;
+            n += 2;
+        }
+        (Some(src), None) => {
+            args.extend(source_input(src, len));
+            // Small (retro) sources are scaled up with sharp pixels.
+            let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
+            let grade = src.grade_filter(size, &format!("v{n}"));
+            graph += &format!(
+                "[{n}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
+                 setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
+                 trim=duration={l},setpts=PTS-STARTPTS[{base}]"
+            );
+            n += 1;
+        }
+        _ => {
+            args.extend(["-f", "lavfi", "-t", &l, "-i", &format!("color=c=black@0:s={w}x{h}:r={fps_n}/{fps_d},format=rgba")].map(OsString::from));
+            graph += &format!("[{n}:v]setsar=1,setpts=PTS-STARTPTS[{base}]");
+            n += 1;
+        }
+    }
+    let mut under = base;
+    for (k, o) in seg.overlays.iter().enumerate() {
+        args.extend(source_input(&o.src, len));
+        let next = if k + 1 == seg.overlays.len() { out.to_string() } else { format!("u{n}") };
+        graph += ";";
+        graph += &overlay_chain(o, size, fps, len, n, &under, &next);
+        under = next;
+        n += 1;
+    }
+    (args, graph, n - first)
+}
+
 pub struct VideoJob<'a> {
     pub path: &'a Path,
     pub still: bool,
@@ -109,6 +238,9 @@ pub struct VideoJob<'a> {
     pub blend: Option<(&'a VideoSource, &'a Blend)>,
     /// The clip's grade filters (ignored for transitions, which carry their own).
     pub grade: Option<&'a retrocut_core::Grade>,
+    /// A segment with moved clips on top, already started where wanted:
+    /// drawn whole at `out` (the frame shape) by [`segment_graph`].
+    pub layered: Option<&'a VideoSeg>,
 }
 
 /// Decodes RGBA frames and hands each to `on_frame(index, pixels)`. Stops at
@@ -117,6 +249,12 @@ pub struct VideoJob<'a> {
 pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) -> std::io::Result<u64> {
     let mut cmd = retrocut_media::command("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]);
+    if let Some(seg) = job.layered {
+        let (inputs, graph, _) = segment_graph(seg, job.out, job.fps, 0, "out");
+        cmd.args(inputs).args(["-filter_complex", &graph, "-map", "[out]"]);
+        cmd.args(["-t", &secs(job.length), "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
+        return run_frames(cmd, job.out, on_frame);
+    }
     if let Some((from, blend)) = job.blend {
         let (inputs, graph) = blend_graph(from, blend, job.out, job.fps, job.length, 0, "out");
         cmd.args(inputs).args(["-filter_complex", &graph, "-map", "[out]"]);

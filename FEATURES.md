@@ -43,7 +43,7 @@ in a private binary format. Your caption settings came from your
 | **Library** | Media | ✅ linked folders, search, recent projects |
 | **Edit** | Cut + Edit | ✅ magnetic timeline, 🔜 trim tools, groups |
 | **Look** | Color | ✅ wheels, sliders, curves, colour ranges, masks, LUTs, quick looks, retro filters |
-| **Motion** | Fusion | 📋 titles, keyframes, templates |
+| **Motion** | Fusion | ✅ position, size, turn, opacity, crop, picture in picture, keyframes with Bézier eases, quick moves |
 | **Sound** | Fairlight | ✅ mixer (faders, mute, solo, master), clip volume and fades, ducking, loudness target, noise removal, voice clean-up, EQ |
 | **Captions** | (AutoSubs plugin) | ✅ built in |
 | **Ship** | Deliver | ✅ MP4 export, 📋 queue + all formats at once |

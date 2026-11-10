@@ -42,6 +42,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("set_sound", "A clip's sound (storyline or connected): volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
     ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo. master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
+    ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
@@ -179,6 +180,12 @@ impl Server {
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
                 }
+                if !c.motion.is_identity() {
+                    v["motion"] = serde_json::to_value(&c.motion).unwrap_or_default();
+                }
+                if !c.sound.is_neutral() {
+                    v["sound"] = serde_json::to_value(&c.sound).unwrap_or_default();
+                }
                 v
             })
             .collect();
@@ -192,6 +199,12 @@ impl Server {
                              "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked });
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
+                }
+                if !c.motion.is_identity() {
+                    v["motion"] = serde_json::to_value(&c.motion).unwrap_or_default();
+                }
+                if !c.sound.is_neutral() {
+                    v["sound"] = serde_json::to_value(&c.sound).unwrap_or_default();
                 }
                 Some(v)
             })
@@ -781,6 +794,82 @@ impl Server {
                 })?;
                 let m = &self.project.timeline.mix;
                 self.changed(&format!("Mix: master {:+.1} dB, ducking -{:.0} dB, loudness {}.{note}", m.master_db, m.duck_db, m.loudness.name()))
+            }
+            "set_motion" => {
+                use retrocut_core::{Ease, Motion};
+                let clip = id(a, "clip_id")?;
+                let tl = &self.project.timeline;
+                let len = tl.clips.iter().find(|c| c.id == clip).map(|c| c.duration).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.duration)).ok_or(format!("no clip with id {clip}"))?;
+                let mut m = tl.motion(clip).cloned().unwrap_or_default();
+                if let Some(p) = a["preset"].as_str() {
+                    let name = Motion::presets().into_iter().find(|x| x.eq_ignore_ascii_case(p)).ok_or(format!("unknown preset {p}"))?;
+                    m = Motion::preset(name, len).unwrap();
+                }
+                if a["clear_keys"].as_bool() == Some(true) {
+                    m.base = m.at(0.0);
+                    m.keys.clear();
+                }
+                if let Some(t) = a["remove_key_at"].as_f64() {
+                    m.remove_key(Time::from_secs(t));
+                }
+                let f = |k: &str| a[k].as_f64().map(|v| v as f32);
+                let any = ["x", "y", "scale", "rotation", "opacity", "crop"].iter().any(|k| !a[*k].is_null());
+                let key_at = a["key_at"].as_f64().map(|t| Time::from_secs(t.clamp(0.0, len.secs())));
+                if any || key_at.is_some() {
+                    let at = key_at.unwrap_or(Time::ZERO);
+                    let mut v = m.at(at.secs());
+                    if let Some(x) = f("x") { v.pos[0] = x.clamp(-2.0, 2.0); }
+                    if let Some(y) = f("y") { v.pos[1] = y.clamp(-2.0, 2.0); }
+                    if let Some(s) = f("scale") { v.scale = s.clamp(0.01, 10.0); }
+                    if let Some(r) = f("rotation") { v.rotation = r.clamp(-36000.0, 36000.0); }
+                    if let Some(o) = f("opacity") { v.opacity = o.clamp(0.0, 1.0); }
+                    if let Some(c) = a["crop"].as_array() {
+                        let c: Vec<f32> = c.iter().filter_map(|x| x.as_f64()).map(|x| (x as f32).clamp(0.0, 0.45)).collect();
+                        if c.len() != 4 {
+                            return Err("crop is [left, top, right, bottom]".into());
+                        }
+                        v.crop = [c[0], c[1], c[2], c[3]];
+                    }
+                    match key_at {
+                        Some(t) => m.add_key(t, v),
+                        None => m.set_at(Time::ZERO, v),
+                    }
+                    let ease = match (a["ease"].as_str(), a["bezier"].as_array()) {
+                        (_, Some(b)) => {
+                            let b: Vec<f32> = b.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
+                            if b.len() != 4 {
+                                return Err("bezier is [x1, y1, x2, y2]".into());
+                            }
+                            Some(Ease::Bezier([b[0], b[1], b[2], b[3]]))
+                        }
+                        (Some(e), None) => Some(match e.to_lowercase().replace(['&', '-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
+                            "linear" => Ease::Linear,
+                            "ease in" | "in" => Ease::EaseIn,
+                            "ease out" | "out" => Ease::EaseOut,
+                            "ease in ease out" | "ease in out" | "ease in   out" | "in out" | "ease" => Ease::EaseInOut,
+                            "hold" => Ease::Hold,
+                            _ => return Err(format!("unknown ease {e}")),
+                        }),
+                        (None, None) => None,
+                    };
+                    if let (Some(e), Some(t)) = (ease, key_at) {
+                        if let Some(k) = m.keys.iter_mut().find(|k| (k.at - t).secs().abs() < 1e-3) {
+                            k.ease = e;
+                        }
+                    }
+                }
+                let keys = m.keys.len();
+                self.edit(|t| {
+                    *t.motion_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))? = m;
+                    Ok(())
+                })?;
+                let m = self.project.timeline.motion(clip).cloned().unwrap_or_default();
+                let b = m.at(0.0);
+                self.changed(&format!(
+                    "Motion on clip {clip}: {} at the start: x {:.2}, y {:.2}, scale {:.2}, rotation {:.0}°, opacity {:.2}",
+                    if keys > 0 { format!("{keys} keyframe(s);") } else { "no keyframes;".into() },
+                    b.pos[0], b.pos[1], b.scale, b.rotation, b.opacity
+                ))
             }
             "link_clip" => {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));

@@ -68,6 +68,7 @@ fn a_cut_off_a_keyframe_lands_on_the_right_frame() {
             fps: plan.fps,
             blend: None,
             grade: None,
+            layered: None,
         },
         |_, rgba| {
             let mid = (out.1 as usize / 2 * out.0 as usize + out.0 as usize / 2) * 4;
@@ -149,6 +150,7 @@ fn a_cross_dissolve_mixes_the_two_clips_on_the_right_frames() {
             fps: plan.fps,
             blend: Some((src, blend)),
             grade: None,
+            layered: None,
         },
         |_, rgba| {
             let mid = (out.1 as usize / 2 * out.0 as usize + out.0 as usize / 2) * 4;

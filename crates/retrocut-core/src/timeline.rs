@@ -9,6 +9,7 @@
 //! at an offset and travel with it.
 
 use crate::grade::Grade;
+use crate::motion::Motion;
 use crate::sound::{Mix, Sound};
 use crate::time::Time;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,9 @@ pub struct Clip {
     /// Volume, fades and effects (the Sound page).
     #[serde(default, skip_serializing_if = "Sound::is_neutral")]
     pub sound: Sound,
+    /// Position, size, rotation, opacity, crop and keyframes (the Motion page).
+    #[serde(default, skip_serializing_if = "Motion::is_identity")]
+    pub motion: Motion,
 }
 
 impl Clip {
@@ -61,6 +65,8 @@ pub struct Connected {
     pub grade: Grade,
     #[serde(default, skip_serializing_if = "Sound::is_neutral")]
     pub sound: Sound,
+    #[serde(default, skip_serializing_if = "Motion::is_identity")]
+    pub motion: Motion,
 }
 
 pub type GroupId = u64;
@@ -153,6 +159,18 @@ impl Timeline {
         self.clips.iter().find(|c| c.id == id).map(|c| &c.grade).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.grade))
     }
 
+    /// The motion of a storyline or connected clip.
+    pub fn motion(&self, id: ClipId) -> Option<&Motion> {
+        self.clips.iter().find(|c| c.id == id).map(|c| &c.motion).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.motion))
+    }
+
+    pub fn motion_mut(&mut self, id: ClipId) -> Option<&mut Motion> {
+        if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
+            return Some(&mut c.motion);
+        }
+        self.connected.iter_mut().find(|c| c.id == id).map(|c| &mut c.motion)
+    }
+
     /// The sound settings of a storyline or connected clip.
     pub fn sound(&self, id: ClipId) -> Option<&Sound> {
         self.clips.iter().find(|c| c.id == id).map(|c| &c.sound).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.sound))
@@ -224,7 +242,7 @@ impl Timeline {
         let index = index.min(self.clips.len());
         self.clips.insert(
             index,
-            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default() },
+            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default(), motion: Motion::default() },
         );
         Ok(id)
     }
@@ -426,6 +444,7 @@ impl Timeline {
             linked: false,
             grade: Grade::default(),
             sound: Sound::default(),
+            motion: Motion::default(),
         });
         Ok(id)
     }

@@ -29,6 +29,7 @@ fn viewer_frame(p: &Project) -> (u32, u32, Vec<u8>) {
             fps: plan.fps,
             blend: None,
             grade: src.grade.as_ref(),
+            layered: None,
         },
         |_, rgba| {
             got = rgba;

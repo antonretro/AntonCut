@@ -95,8 +95,14 @@ Also working:
   brought to, with a limiter. The preview and the export share one mixer,
   so you hear exactly what ships. Fades and volume show on the timeline.
 
-Not yet: text-based editing (delete words to cut the video), and the
-Motion page.
+- **Motion page**: move, size, turn, fade and crop any video clip, by
+  dragging its box in the viewer or with numbers. A clip on V2 with motion
+  sits on top of the main picture: picture in picture. Keyframes animate
+  it, each with an ease (linear, in, out, in & out, hold, or your own
+  Bézier curve). Quick moves: corners, Ken Burns zoom, slide in, pop in,
+  fade in, spin in. Keyframes show as diamonds on the timeline.
+
+Not yet: text-based editing (delete words to cut the video).
 
 ## Use it from an AI assistant (MCP)
 

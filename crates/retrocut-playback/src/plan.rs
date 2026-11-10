@@ -4,7 +4,7 @@
 //! the storyline clip (real compositing comes with the Look page).
 //! Sound: every clip with audio plays, mixed together.
 
-use retrocut_core::{Grade, MediaItem, Mix, Project, Sound, Time};
+use retrocut_core::{Grade, MediaItem, Mix, Motion, Project, Sound, Time};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,13 +55,43 @@ pub struct Blend {
     pub skip: Time,
 }
 
-/// One stretch of the timeline with a single picture source (or none).
+/// A clip with motion (moved, scaled, turned, see-through or cropped),
+/// drawn over what is below it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overlay {
+    pub src: VideoSource,
+    pub motion: Motion,
+    /// Seconds into the clip at the segment's start (for keyframes).
+    pub offset: f64,
+}
+
+/// One stretch of the timeline with a single picture underneath (or none)
+/// and any moved clips on top of it, bottom first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoSeg {
     pub start: Time,
     pub end: Time,
     pub source: Option<VideoSource>,
     pub blend: Option<Blend>,
+    pub overlays: Vec<Overlay>,
+}
+
+impl VideoSeg {
+    /// The same segment starting `off` later (for starting mid-way).
+    pub fn from_offset(&self, off: Time) -> VideoSeg {
+        let mut one = self.clone();
+        if let Some(b) = &mut one.blend {
+            b.skip += off;
+        } else if let Some(src) = &mut one.source {
+            src.source_in += off;
+        }
+        for o in &mut one.overlays {
+            o.src.source_in += off;
+            o.offset += off.secs();
+        }
+        one.start += off;
+        one
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,13 +156,7 @@ impl Plan {
     /// A one-frame plan showing time `t`, for rendering a still.
     pub fn frame_at(&self, t: Time) -> Option<Plan> {
         let seg = self.video_at(t)?;
-        let off = t - seg.start;
-        let mut one = seg.clone();
-        if let Some(b) = &mut one.blend {
-            b.skip += off;
-        } else if let Some(src) = &mut one.source {
-            src.source_in += off;
-        }
+        let mut one = seg.from_offset(t - seg.start);
         (one.start, one.end) = (Time::ZERO, self.frame());
         Some(Plan { video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size, mix: self.mix.clone() })
     }
@@ -146,6 +170,7 @@ struct Layer<'a> {
     source_in: Time,
     grade: &'a Grade,
     sound: &'a Sound,
+    motion: &'a Motion,
     /// The clip's own start and end, for its fades.
     clip: (Time, Time),
 }
@@ -161,14 +186,14 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, clip: (s.start, s.end) });
+            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end) });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, clip: (start, start + c.duration) };
+        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration) };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -246,15 +271,30 @@ pub fn plan(project: &Project) -> Plan {
     bounds.dedup();
 
     let mut video: Vec<VideoSeg> = Vec::new();
-    let mut last: Option<(Option<usize>, Option<u64>)> = None;
+    let mut last: Option<(Option<usize>, Option<u64>, Vec<usize>)> = None;
     for pair in bounds.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let top = layers
+        let mut active: Vec<usize> = layers.iter().enumerate().filter(|(_, l)| is_video(l) && l.start <= a && a < l.end).map(|(i, _)| i).collect();
+        active.sort_by_key(|i| (layers[*i].lane, *i));
+        // From the top down: clips with motion are drawn over what's below;
+        // the first plain clip fills the frame and hides the rest.
+        let mut over: Vec<usize> = Vec::new();
+        let mut top = None;
+        for i in active.iter().rev() {
+            if layers[*i].motion.is_identity() {
+                top = Some(*i);
+                break;
+            }
+            over.push(*i);
+        }
+        over.reverse();
+        let overlays: Vec<Overlay> = over
             .iter()
-            .enumerate()
-            .filter(|(_, l)| is_video(l) && l.start <= a && a < l.end)
-            .max_by_key(|(i, l)| (l.lane, *i))
-            .map(|(i, _)| i);
+            .map(|i| {
+                let l = &layers[*i];
+                Overlay { src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs() }
+            })
+            .collect();
         // Inside a transition, when the storyline is what shows, blend the
         // outgoing and incoming clips.
         let blend = top.filter(|i| layers[*i].lane == 0).and_then(|_| {
@@ -271,18 +311,18 @@ pub fn plan(project: &Project) -> Plan {
         // A transition is one segment from start to end, whichever clip is
         // on top on each side of the cut.
         let key = match &blend {
-            Some(b) => (None, Some(b.0)),
-            None => (top, None),
+            Some(b) => (None, Some(b.0), over.clone()),
+            None => (top, None, over.clone()),
         };
         // Same source carrying on: one segment, so the decoder isn't restarted.
-        if last == Some(key) {
+        if last.as_ref() == Some(&key) {
             video.last_mut().unwrap().end = b;
             continue;
         }
         last = Some(key);
         let seg = match blend {
-            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend) },
-            None => VideoSeg { start: a, end: b, source: top.map(|i| source_of(&layers[i], a)), blend: None },
+            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend), overlays },
+            None => VideoSeg { start: a, end: b, source: top.map(|i| source_of(&layers[i], a)), blend: None, overlays },
         };
         video.push(seg);
     }
@@ -363,7 +403,7 @@ mod tests {
         // Music runs past the end of the timeline and must be cut off there.
         p.timeline.connect(clip, s(1.0), music, "music", s(0.0), s(9.0), -1).unwrap();
         let plan = plan(&p);
-        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(4.0), source: None, blend: None }]);
+        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(4.0), source: None, blend: None, overlays: Vec::new() }]);
         assert_eq!(plan.audio.len(), 2);
         assert_eq!((plan.audio[1].start, plan.audio[1].end), (s(1.0), s(4.0)));
     }
@@ -379,6 +419,25 @@ mod tests {
         let plan = plan(&p);
         assert_eq!(plan.video.len(), 2);
         assert_eq!(plan.video[1].source.as_ref().unwrap().source_in, s(2.0));
+    }
+
+    #[test]
+    fn a_moved_clip_is_drawn_over_the_storyline_not_instead_of_it() {
+        let mut p = Project::default();
+        let (a, b) = (media(&mut p, "a.mp4", true, true), media(&mut p, "pip.mp4", true, false));
+        let clip = p.timeline.append(a, "a", s(0.0), s(6.0), s(10.0)).unwrap();
+        let pip = p.timeline.connect(clip, s(2.0), b, "pip", s(0.0), s(2.0), 1).unwrap();
+        *p.timeline.motion_mut(pip).unwrap() = Motion::preset("Bottom right", s(2.0)).unwrap();
+        let plan = plan(&p);
+        assert_eq!(plan.video.len(), 3);
+        let mid = &plan.video[1];
+        // a.mp4 stays underneath, 2 s in, with the picture-in-picture on top.
+        assert_eq!(mid.source.as_ref().unwrap().source_in, s(2.0));
+        assert_eq!(mid.overlays.len(), 1);
+        assert_eq!(mid.overlays[0].src.path.to_string_lossy(), "pip.mp4");
+        // Halfway through, the overlay's keyframe clock has moved on too.
+        let one = plan.frame_at(s(3.0)).unwrap();
+        assert_eq!(one.video[0].overlays[0].offset, 1.0);
     }
 
     #[test]
