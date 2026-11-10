@@ -1,7 +1,9 @@
 //! The project file (`.rcproj`): plain JSON, so it is easy to back up, diff
 //! and repair by hand. Media is linked by path, never copied in.
 
+use crate::captions::{CaptionOptions, Word};
 use crate::{format::Format, time::Time, timeline::MediaId, timeline::Timeline};
+use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +38,11 @@ pub struct Project {
     /// (4:3 or handheld footage in 16:9, wide footage in a Short).
     #[serde(default)]
     pub backdrop: Option<PathBuf>,
+    /// What is said in each media file, word by word, in source time.
+    #[serde(default)]
+    pub transcripts: BTreeMap<MediaId, Vec<Word>>,
+    #[serde(default)]
+    pub captions: CaptionOptions,
     next_media_id: MediaId,
 }
 
@@ -61,6 +68,8 @@ impl Default for Project {
             formats: Format::presets(),
             active_format: 0,
             backdrop: None,
+            transcripts: BTreeMap::new(),
+            captions: CaptionOptions::default(),
             next_media_id: 0,
         }
     }
@@ -69,6 +78,13 @@ impl Default for Project {
 impl Project {
     pub fn format(&self) -> &Format {
         &self.formats[self.active_format.min(self.formats.len() - 1)]
+    }
+
+    /// The timeline frame rate. Every format shares it.
+    pub fn set_fps(&mut self, num: u32, den: u32) {
+        for f in &mut self.formats {
+            (f.fps_num, f.fps_den) = (num.max(1), den.max(1));
+        }
     }
 
     pub fn media(&self, id: MediaId) -> Option<&MediaItem> {

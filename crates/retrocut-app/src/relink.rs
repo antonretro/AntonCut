@@ -1,0 +1,134 @@
+//! Finds footage that was moved or renamed out from under a project.
+//!
+//! A missing file is looked for by name: next to the project first, then in
+//! the linked library folders, the folders the files used to be in, the
+//! user's own folders, and last every drive. A file only counts as found
+//! when its length and picture size match what the project remembers, so a
+//! different file with the same name is never linked by mistake.
+
+use retrocut_core::{MediaId, MediaItem, Project};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+const MAX_DEPTH: usize = 14;
+/// Folders that never hold footage and take a long time to walk.
+const SKIP: [&str; 12] = [
+    "windows", "program files", "program files (x86)", "programdata", "appdata", "node_modules", ".git", "target",
+    "system volume information", "$recycle.bin", "windowsapps", "winsxs",
+];
+
+pub fn missing(project: &Project) -> Vec<MediaId> {
+    project.media.iter().filter(|m| !m.path.is_file()).map(|m| m.id).collect()
+}
+
+/// Where to look, nearest first.
+pub fn search_roots(project: &Project, project_file: Option<&Path>, libraries: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut add = |p: Option<PathBuf>| {
+        if let Some(p) = p.filter(|p| p.is_dir() && !roots.contains(p)) {
+            roots.push(p);
+        }
+    };
+    add(project_file.and_then(Path::parent).map(Path::to_path_buf));
+    for lib in libraries {
+        add(Some(lib.clone()));
+    }
+    // The nearest folder that still exists above each missing file.
+    for m in project.media.iter().filter(|m| !m.path.is_file()) {
+        add(m.path.ancestors().skip(1).find(|a| a.is_dir() && a.parent().is_some()).map(Path::to_path_buf));
+    }
+    add(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from));
+    #[cfg(windows)]
+    for letter in b'A'..=b'Z' {
+        add(Some(PathBuf::from(format!("{}:\\", letter as char))));
+    }
+    roots
+}
+
+fn walk(dir: &Path, depth: usize, wanted: &HashMap<String, Vec<usize>>, done: &[PathBuf], stop: &AtomicBool, hits: &mut Vec<(usize, PathBuf)>) {
+    if stop.load(Relaxed) || done.iter().any(|d| d == dir) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if depth < MAX_DEPTH && !name.starts_with('$') && !SKIP.contains(&name.as_str()) {
+                walk(&entry.path(), depth + 1, wanted, done, stop, hits);
+            }
+        } else if let Some(which) = wanted.get(&name) {
+            hits.extend(which.iter().map(|i| (*i, entry.path())));
+        }
+    }
+}
+
+/// True when the file at `path` is the one the project remembers.
+fn same_file(item: &MediaItem, path: &Path) -> bool {
+    let Ok(info) = retrocut_media::probe(path) else { return false };
+    let size = !item.has_video || (info.width, info.height) == (item.width, item.height);
+    let length = item.still || info.duration.is_some_and(|d| (d - item.duration.secs()).abs() < 0.1);
+    size && length && info.has_video == item.has_video && info.has_audio == item.has_audio
+}
+
+/// Look for each missing item. Returns the new path for every one found.
+/// Stops early once everything is found, so the whole PC is only searched
+/// when the nearer places didn't have it.
+pub fn search(lost: &[MediaItem], roots: &[PathBuf], stop: &AtomicBool) -> Vec<(MediaId, PathBuf)> {
+    let mut wanted: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, m) in lost.iter().enumerate() {
+        if let Some(name) = m.path.file_name() {
+            wanted.entry(name.to_string_lossy().to_lowercase()).or_default().push(i);
+        }
+    }
+    let mut found: Vec<Option<PathBuf>> = vec![None; lost.len()];
+    let mut done: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let mut hits = Vec::new();
+        walk(root, 0, &wanted, &done, stop, &mut hits);
+        done.push(root.clone());
+        for (i, path) in hits {
+            if found[i].is_none() && same_file(&lost[i], &path) {
+                found[i] = Some(path);
+            }
+        }
+        if stop.load(Relaxed) || found.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    lost.iter().zip(found).filter_map(|(m, path)| Some((m.id, path?))).collect()
+}
+
+/// Point the project at the new places.
+pub fn apply(project: &mut Project, found: &[(MediaId, PathBuf)]) {
+    for (id, path) in found {
+        if let Some(m) = project.media.iter_mut().find(|m| m.id == *id) {
+            m.path = path.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walking_finds_a_moved_file_by_name_and_skips_system_folders() {
+        let dir = std::env::temp_dir().join(format!("retrocut-relink-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("moved/deeper")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("moved/deeper/Clip One.MP4"), b"x").unwrap();
+        std::fs::write(dir.join("node_modules/clip one.mp4"), b"x").unwrap();
+        let wanted = HashMap::from([("clip one.mp4".to_string(), vec![0])]);
+        let mut hits = Vec::new();
+        walk(&dir, 0, &wanted, &[], &AtomicBool::new(false), &mut hits);
+        // A folder that was searched already is not searched twice.
+        let mut again = Vec::new();
+        walk(&dir, 0, &wanted, &[dir.join("moved")], &AtomicBool::new(false), &mut again);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].1.ends_with("moved/deeper/Clip One.MP4"));
+        assert!(again.is_empty());
+    }
+}

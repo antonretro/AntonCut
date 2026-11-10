@@ -5,13 +5,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod captions_ui;
 mod library;
 mod mcp;
 mod pages;
+mod relink;
 mod settings;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use retrocut_core::{ClipId, EditError, History, MediaId, MediaItem, Project, Time, Timeline};
+use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};
 use retrocut_media::thumbs;
 use retrocut_playback::Player;
 use std::collections::HashMap;
@@ -54,7 +56,7 @@ impl Page {
         (Page::Look, "Look", "Colour, LUTs and the retro filters arrive in milestone 11."),
         (Page::Motion, "Motion", "Titles and keyframes arrive in milestone 11."),
         (Page::Sound, "Sound", "The mixer, ducking and loudness arrive in milestone 11."),
-        (Page::Captions, "Captions", "Anton Captions arrive in milestone 5."),
+        (Page::Captions, "Captions", ""),
         (Page::Ship, "Ship", ""),
     ];
 
@@ -117,6 +119,8 @@ struct App {
     asset_rx: Receiver<Asset>,
     /// Library, backdrop, export and settings state (see `pages.rs`).
     x: pages::State,
+    /// Captions state (see `captions_ui.rs`).
+    c: captions_ui::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -167,6 +171,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
+            captions_ui::install_fonts(&cc.egui_ctx);
             let (tx, rx) = channel();
             let epoch_live = Arc::new(AtomicU64::new(0));
             let (asset_tx, asset_rx) = asset_worker(cc.egui_ctx.clone(), epoch_live.clone());
@@ -204,7 +209,9 @@ fn main() -> eframe::Result {
                 asset_tx,
                 asset_rx,
                 x: pages::State::new(),
+                c: Default::default(),
             };
+            app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
             // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
             let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -216,7 +223,7 @@ fn main() -> eframe::Result {
             app.auto_timeline = flag("--timeline");
             app.auto_play = flag("--play");
             // Dev flags: start on another page.
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship)] {
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions)] {
                 if flag(name) {
                     app.page = page;
                 }
@@ -373,11 +380,24 @@ impl App {
 
     fn append_media(&mut self, id: MediaId) {
         let Some(m) = self.project.media(id).cloned() else { return };
+        // The first clip sets the frame rate, unless the user has picked one
+        // before. After that it never changes on its own.
+        let mut matched = None;
+        if self.project.timeline.clips.is_empty() && self.x.settings.fps.is_none() && m.has_video && !m.still && m.fps > 1.0 {
+            let (label, n, d) = Format::nearest_rate(m.fps);
+            if self.project.format().rate_label() != label {
+                self.project.set_fps(n, d);
+                matched = Some(label);
+            }
+        }
         let new = self.edit("Added to timeline", |t| {
             t.append(m.id, &m.name, Time::ZERO, m.duration, Self::media_len(&m))
         });
         if new.is_some() {
             self.selected = new;
+            if let Some(label) = matched {
+                self.status = format!("Added to timeline. Frame rate set to {label} fps to match the footage");
+            }
         }
     }
 
@@ -495,6 +515,7 @@ impl App {
     fn new_project(&mut self) {
         self.player.pause();
         self.project = Project::default();
+        self.apply_default_fps();
         self.reset_assets();
         self.history.clear();
         self.path = None;
@@ -678,6 +699,10 @@ impl App {
                 ui.close_menu();
                 self.pick_files(ctx);
             }
+            if ui.button("Find missing files").on_hover_text("Search this PC for footage that was moved, and link it back").clicked() {
+                ui.close_menu();
+                self.start_relink(ctx);
+            }
         });
         ui.menu_button("Edit", |ui| {
             if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo   Ctrl+Z")).clicked() {
@@ -710,6 +735,8 @@ impl App {
                         }
                     });
                     ui.label(egui::RichText::new("Format").color(DIM));
+                    ui.separator();
+                    self.fps_menu(ui);
                     ui.separator();
                     self.backdrop_menu(ui);
                 });
@@ -779,6 +806,7 @@ impl App {
         if icon_at(ui, import, "import", Icon::Import, "Import media", true, false) {
             self.pick_files(ctx);
         }
+        self.missing_bar(ui, ctx);
         let (mut append, mut select) = (None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("Search").desired_width(f32::INFINITY));
@@ -822,6 +850,10 @@ impl App {
                             Color32::from_black_alpha(165),
                         );
                         p.text(thumb.right_bottom() - Vec2::new(5.0, 4.0), Align2::RIGHT_BOTTOM, m.duration.timecode(), FontId::monospace(10.0), Color32::WHITE);
+                        if self.x.is_missing(m.id) {
+                            p.rect_filled(thumb, 3.0, Color32::from_rgba_unmultiplied(110, 18, 18, 215));
+                            p.text(thumb.center(), Align2::CENTER_CENTER, "MISSING", FontId::proportional(12.0), Color32::WHITE);
+                        }
                         if m.vfr {
                             p.text(thumb.left_top() + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, "VFR", FontId::proportional(9.5), Color32::from_rgb(255, 200, 80));
                         }
@@ -904,6 +936,7 @@ impl App {
                 p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
             }
         }
+        self.draw_captions(&p, canvas);
 
         let bar = strip(ui, 36.0, BG1);
         p.text(bar.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, self.playhead.timecode(), FontId::monospace(14.0), Color32::WHITE);
@@ -1220,6 +1253,7 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Library => self.library_page(ctx),
+            Page::Captions => self.captions_page(ctx),
             Page::Ship => {
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
             }

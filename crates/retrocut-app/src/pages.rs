@@ -2,6 +2,7 @@
 //! reloading a project that was changed on disk (by the MCP server).
 
 use crate::library::{self, Kind, LibFile};
+use crate::relink;
 use crate::settings::Settings;
 use crate::{strip, App, ACCENT, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
@@ -43,6 +44,10 @@ pub struct State {
     cancel: Arc<AtomicBool>,
     progress: f32,
     result: Option<Result<PathBuf, String>>,
+    // Footage that has gone missing, and the search for it.
+    missing: Vec<u64>,
+    relink_rx: Option<Receiver<Vec<(u64, PathBuf)>>>,
+    relink_stop: Arc<AtomicBool>,
     // Project file watching.
     stamp: Option<SystemTime>,
     checked: Instant,
@@ -79,6 +84,9 @@ impl State {
             cancel: Arc::new(AtomicBool::new(false)),
             progress: 0.0,
             result: None,
+            missing: Vec::new(),
+            relink_rx: None,
+            relink_stop: Arc::new(AtomicBool::new(false)),
             stamp: None,
             checked: Instant::now(),
         }
@@ -86,6 +94,10 @@ impl State {
 
     pub fn backdrop_texture(&self) -> Option<&egui::TextureHandle> {
         self.backdrop.as_ref()
+    }
+
+    pub fn is_missing(&self, id: u64) -> bool {
+        self.missing.contains(&id)
     }
 
     pub fn forget_file(&mut self) {
@@ -114,6 +126,8 @@ impl App {
 
     /// Once per UI frame: take in finished background work.
     pub(crate) fn background(&mut self, ctx: &egui::Context) {
+        self.collect_captions();
+        self.collect_relink();
         while let Ok(files) = self.x.scan_rx.try_recv() {
             self.x.files = files;
             self.x.scanning = false;
@@ -165,6 +179,7 @@ impl App {
         // it, unless there are unsaved changes here that it would throw away.
         if self.x.checked.elapsed() > Duration::from_millis(700) {
             self.x.checked = Instant::now();
+            self.x.missing = relink::missing(&self.project);
             if let Some(path) = self.path.clone() {
                 let now = modified(&path);
                 if now.is_some() && now != self.x.stamp {
@@ -200,6 +215,105 @@ impl App {
         self.playhead = self.playhead.min(self.project.timeline.duration());
         self.rev += 1;
         self.status = "Reloaded: the project was changed outside RetroCut".into();
+    }
+
+    // ---- frame rate ------------------------------------------------------
+
+    /// New projects start at the frame rate picked last.
+    pub(crate) fn apply_default_fps(&mut self) {
+        if let Some((n, d)) = self.x.settings.fps {
+            self.project.set_fps(n, d);
+        }
+    }
+
+    pub(crate) fn fps_menu(&mut self, ui: &mut egui::Ui) {
+        let current = self.project.format().rate_label();
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("fps").selected_text(format!("{current} fps")).width(84.0).show_ui(ui, |ui| {
+            for (label, n, d) in retrocut_core::Format::RATES {
+                if ui.selectable_label(label == current, format!("{label} fps")).clicked() {
+                    pick = Some((label, n, d));
+                }
+            }
+        });
+        if let Some((label, n, d)) = pick.filter(|p| p.0 != current) {
+            self.stop_playback();
+            self.project.set_fps(n, d);
+            self.x.settings.fps = Some((n, d));
+            self.x.settings.save();
+            self.rev += 1;
+            self.dirty = true;
+            self.status = format!("Frame rate is {label} fps. It stays that way, and new projects start at {label} too.");
+        }
+    }
+
+    // ---- missing footage -------------------------------------------------
+
+    pub(crate) fn start_relink(&mut self, ctx: &egui::Context) {
+        self.x.missing = relink::missing(&self.project);
+        let lost: Vec<_> = self.project.media.iter().filter(|m| self.x.is_missing(m.id)).cloned().collect();
+        if lost.is_empty() {
+            self.status = "No files are missing.".into();
+            return;
+        }
+        if self.x.relink_rx.is_some() {
+            return;
+        }
+        let roots = relink::search_roots(&self.project, self.path.as_deref(), &self.x.settings.libraries);
+        let (tx, rx) = channel();
+        self.x.relink_stop = Arc::new(AtomicBool::new(false));
+        self.x.relink_rx = Some(rx);
+        self.status = format!("Looking for {} missing file(s)…", lost.len());
+        let (stop, ctx) = (self.x.relink_stop.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            tx.send(relink::search(&lost, &roots, &stop)).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    fn collect_relink(&mut self) {
+        let Some(found) = self.x.relink_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.x.relink_rx = None;
+        relink::apply(&mut self.project, &found);
+        for (id, _) in &found {
+            self.strips.remove(id);
+            self.waves.remove(id);
+            self.queue_assets(*id);
+        }
+        self.x.missing = relink::missing(&self.project);
+        if !found.is_empty() {
+            self.rev += 1;
+            self.dirty = true;
+        }
+        self.status = match (found.len(), self.x.missing.len()) {
+            (0, _) => "None of the missing files were found on this PC.".into(),
+            (n, 0) => format!("Found and linked {n} file(s). Nothing is missing now."),
+            (n, left) => format!("Found and linked {n} file(s). {left} still missing."),
+        };
+    }
+
+    /// A red bar at the top of the media pool while footage is missing.
+    pub(crate) fn missing_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.x.missing.is_empty() {
+            return;
+        }
+        egui::Frame::new().fill(Color32::from_rgb(96, 24, 22)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if self.x.relink_rx.is_some() {
+                    ui.spinner();
+                    ui.label("Searching this PC…");
+                    if ui.small_button("Stop").clicked() {
+                        self.x.relink_stop.store(true, Relaxed);
+                    }
+                } else {
+                    ui.label(egui::RichText::new(format!("{} file(s) missing", self.x.missing.len())).color(Color32::WHITE));
+                    if ui.button("Find them").on_hover_text("Search this PC for the moved files and link them back").clicked() {
+                        self.start_relink(ctx);
+                    }
+                }
+            });
+        });
     }
 
     // ---- backdrop --------------------------------------------------------
@@ -432,6 +546,7 @@ impl App {
             plan: retrocut_playback::plan(&self.project),
             size: (f.width, f.height),
             backdrop: self.project.backdrop.clone(),
+            captions: retrocut_core::captions::script(&self.project, (f.width, f.height), retrocut_core::Time::ZERO),
             out: PathBuf::from(&self.x.out),
             encoder: self.x.encoder,
         };
@@ -469,13 +584,20 @@ impl App {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("ship").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label(egui::RichText::new("Format").color(DIM));
-                    ui.label(format!("{}   {}×{}   {} fps", f.name, f.width, f.height, f.fps_num / f.fps_den.max(1)));
+                    ui.label(format!("{}   {}×{}   {} fps", f.name, f.width, f.height, f.rate_label()));
                     ui.end_row();
                     ui.label(egui::RichText::new("Length").color(DIM));
                     ui.label(length.timecode());
                     ui.end_row();
                     ui.label(egui::RichText::new("Backdrop").color(DIM));
                     ui.label(self.project.backdrop.as_deref().map(file_name).unwrap_or_else(|| "None (black)".into()));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Captions").color(DIM));
+                    ui.label(match (self.project.transcripts.is_empty(), self.project.captions.show) {
+                        (true, _) => "None yet (make them on the Captions page)".to_string(),
+                        (false, true) => format!("Burned in, {} style", self.project.captions.style.name()),
+                        (false, false) => "Hidden".to_string(),
+                    });
                     ui.end_row();
                     ui.label(egui::RichText::new("Encoder").color(DIM));
                     ui.horizontal(|ui| {

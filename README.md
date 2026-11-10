@@ -40,7 +40,22 @@ Also working:
   NVIDIA). First version: one ffmpeg run, so very long edits (roughly 100+
   cuts) can hit the command length limit.
 
-Not yet: captions (milestone 5), and the Look, Motion and Sound pages.
+- **Captions page**: "Make captions" listens to the sound on the timeline
+  (on this PC, nothing is uploaded) and writes word-timed captions in the
+  Anton Captions style: the same line rules as the DaVinci plugin, the
+  spoken word highlighted, three looks (outline, box, rounded). Captions
+  follow the edit, show in the viewer, burn into exports, and save as SRT
+  or VTT. Double-click a line to fix its words.
+  Speech to text currently needs Python with `pip install faster-whisper`.
+- **Find missing files**: when footage has been moved, a red bar in the
+  media pool offers to search the PC and link it back. A file only counts
+  when its length and size match, so a different file with the same name
+  is never linked.
+- **Frame rate that stays put**: the first clip sets the project's frame
+  rate. Pick one yourself and it is kept, and used for new projects too.
+
+Not yet: text-based editing (delete words to cut the video), and the Look,
+Motion and Sound pages.
 
 ## Use it from an AI assistant (MCP)
 

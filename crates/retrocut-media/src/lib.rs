@@ -2,6 +2,7 @@
 //! `ffprobe`. ffprobe is found next to the app first, then on PATH.
 
 pub mod thumbs;
+pub mod transcribe;
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};

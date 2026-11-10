@@ -3,12 +3,14 @@
 //! Nothing in here touches the GPU, ffmpeg or the UI, so it can be tested fast
 //! and reused by the app, the exporter and the MCP server.
 
+pub mod captions;
 pub mod format;
 pub mod history;
 pub mod project;
 pub mod time;
 pub mod timeline;
 
+pub use captions::{CaptionOptions, CaptionRules, CaptionStyle, Word};
 pub use format::Format;
 pub use history::History;
 pub use project::{MediaItem, Project, ProjectError};

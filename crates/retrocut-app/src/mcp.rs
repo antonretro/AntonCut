@@ -37,6 +37,13 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("move_clip", "Move a storyline clip to a new position (0 = first).", &["clip_id:number", "index:number"]),
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
     ("set_backdrop", "Picture shown behind footage that doesn't fill the frame. Leave path out to clear it.", &["path?:string"]),
+    ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
+    ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked.", &[]),
+    ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
+    ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
+    ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
+    ("edit_caption", "Fix the words of one caption line (index from list_captions).", &["index:number", "text:string"]),
+    ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: \"x264\" (default) or \"nvenc\".", &["path:string", "encoder?:string"]),
 ];
@@ -161,6 +168,15 @@ impl Server {
             })
             .collect();
         json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected })
+    }
+
+    fn captions(&self) -> Value {
+        let lines: Vec<Value> = retrocut_core::captions::lines(&self.project)
+            .iter()
+            .enumerate()
+            .map(|(i, l)| json!({ "index": i, "start": secs(l.start), "end": secs(l.end), "text": l.text() }))
+            .collect();
+        json!({ "shown": self.project.captions.show, "style": self.project.captions.style.name(), "lines": lines })
     }
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
@@ -322,6 +338,7 @@ impl Server {
                     plan: Plan { video: vec![VideoSeg { start: Time::ZERO, end: plan.frame(), source }], audio: Vec::new(), duration: plan.frame(), fps: plan.fps },
                     size: (f.width / 4 * 2, f.height / 4 * 2),
                     backdrop: self.project.backdrop.clone(),
+                    captions: retrocut_core::captions::script(&self.project, (f.width / 4 * 2, f.height / 4 * 2), t),
                     out: out.clone(),
                     encoder: Encoder::X264,
                 };
@@ -342,11 +359,74 @@ impl Server {
                     plan: retrocut_playback::plan(&self.project),
                     size: (f.width, f.height),
                     backdrop: self.project.backdrop.clone(),
+                    captions: retrocut_core::captions::script(&self.project, (f.width, f.height), Time::ZERO),
                     out: out.clone(),
                     encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
                 };
                 export(&job, |_| true)?;
                 text(json!(format!("Exported {} ({} s, {})", out.display(), secs(job.plan.duration), f.name)))
+            }
+            "set_frame_rate" => {
+                let (label, n, d) = retrocut_core::Format::nearest_rate(num(a, "fps")?);
+                self.project.set_fps(n, d);
+                self.changed(format!("Frame rate is now {label} fps"))
+            }
+            "relink_missing" => {
+                let lost: Vec<_> = self.project.media.iter().filter(|m| !m.path.is_file()).cloned().collect();
+                if lost.is_empty() {
+                    return text(json!("No files are missing."));
+                }
+                let roots = crate::relink::search_roots(&self.project, self.path.as_deref(), &Settings::load().libraries);
+                let found = crate::relink::search(&lost, &roots, &std::sync::atomic::AtomicBool::new(false));
+                crate::relink::apply(&mut self.project, &found);
+                self.changed("Relinked")?;
+                let still: Vec<_> = lost.iter().filter(|m| !found.iter().any(|f| f.0 == m.id)).map(|m| m.path.clone()).collect();
+                text(json!({ "linked": found.iter().map(|f| f.1.clone()).collect::<Vec<_>>(), "still_missing": still }))
+            }
+            "transcribe" => {
+                let again = a["again"].as_bool().unwrap_or(false);
+                let tl = &self.project.timeline;
+                let mut ids: Vec<u64> = tl.clips.iter().map(|c| c.media).chain(tl.connected.iter().map(|c| c.media)).collect();
+                ids.sort();
+                ids.dedup();
+                for id in ids {
+                    let Some(m) = self.project.media(id).filter(|m| m.has_audio).cloned() else { continue };
+                    if again || !self.project.transcripts.contains_key(&id) {
+                        let heard = retrocut_media::transcribe::transcribe(&m.path, |_| true)?;
+                        let words = heard.into_iter().map(|(text, s, e)| retrocut_core::Word { text, start: Time::from_secs(s), end: Time::from_secs(e) }).collect();
+                        self.project.transcripts.insert(id, words);
+                    }
+                }
+                self.changed("Transcribed")?;
+                text(self.captions())
+            }
+            "list_captions" => text(self.captions()),
+            "set_captions" => {
+                if let Some(show) = a["show"].as_bool() {
+                    self.project.captions.show = show;
+                }
+                if let Some(want) = a["style"].as_str() {
+                    self.project.captions.style = retrocut_core::CaptionStyle::ALL
+                        .into_iter()
+                        .find(|s| s.name().eq_ignore_ascii_case(want))
+                        .ok_or("style is outline, box or rounded")?;
+                }
+                self.changed(format!("Captions {}, {} style", if self.project.captions.show { "shown" } else { "hidden" }, self.project.captions.style.name()))
+            }
+            "edit_caption" => {
+                let lines = retrocut_core::captions::lines(&self.project);
+                let line = lines.get(id(a, "index")? as usize).ok_or("no caption line with that index")?;
+                retrocut_core::captions::retext(&mut self.project, line, &string(a, "text")?)?;
+                self.changed("Caption changed")
+            }
+            "export_subtitles" => {
+                let out = PathBuf::from(string(a, "path")?);
+                let f = self.project.format();
+                let blocks = retrocut_core::captions::blocks(&retrocut_core::captions::spoken(&self.project).0, (f.fps_num.max(1), f.fps_den.max(1)));
+                let vtt = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("vtt"));
+                let body = if vtt { retrocut_core::captions::vtt(&blocks) } else { retrocut_core::captions::srt(&blocks) };
+                std::fs::write(&out, body).map_err(|e| e.to_string())?;
+                text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
             }
             other => Err(format!("unknown tool {other}")),
         }

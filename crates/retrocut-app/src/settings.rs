@@ -15,6 +15,9 @@ pub struct Settings {
     pub libraries: Vec<PathBuf>,
     /// Pictures offered in the Backdrop menu.
     pub backdrops: Vec<PathBuf>,
+    /// The frame rate picked last, used for new projects. It only changes
+    /// when the user picks another one.
+    pub fps: Option<(u32, u32)>,
 }
 
 fn home(var: &str) -> Option<PathBuf> {
