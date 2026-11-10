@@ -12,6 +12,8 @@
 //! Anything that can't be drawn the same is written to the [`Report`].
 
 use crate::blob;
+use crate::inspector;
+use retrocut_core::motion::Transform;
 use crate::db::{Item, Kind, Sequence};
 use retrocut_core::titles::{Anim, TitleLook};
 use retrocut_core::{ClipId, Format, MediaItem, Project, Time};
@@ -46,6 +48,8 @@ pub struct Report {
     pub transitions: usize,
     pub titles: usize,
     pub sections: usize,
+    /// Clips with a Resolve Inspector move (size, position, crop).
+    pub moved: usize,
     pub offline: Vec<String>,
 }
 
@@ -57,8 +61,8 @@ impl Report {
     /// Plain-text summary, with repeated notes counted once.
     pub fn text(&self) -> String {
         let mut s = format!(
-            "{} storyline clips ({} black gaps), {} connected clips, {} linked sounds, {} transitions, {} titles, {} sections.\n",
-            self.storyline_clips, self.gaps, self.connected, self.linked_audio, self.transitions, self.titles, self.sections
+            "{} storyline clips ({} black gaps), {} connected clips, {} linked sounds, {} transitions, {} titles, {} sections, {} clips moved, sized or cropped.\n",
+            self.storyline_clips, self.gaps, self.connected, self.linked_audio, self.transitions, self.titles, self.sections, self.moved
         );
         if !self.offline.is_empty() {
             s += &format!("{} media files are not on this PC (relink them): e.g. {}\n", self.offline.len(), self.offline[0]);
@@ -100,6 +104,8 @@ struct Placed {
     source_in: f64,
     /// Index of the compound clip it came from, when it was on track 1.
     section: Option<usize>,
+    /// Inspector move (with any compound clip's around it), and notes.
+    insp: inspector::Inspector,
 }
 
 impl Placed {
@@ -131,7 +137,8 @@ impl Ctx<'_> {
 
 /// Opens compound clips: their insides are put on the outer timeline,
 /// trimmed to the part the compound clip shows.
-fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, report: &mut Report, offset: f64, window: Option<(f64, f64)>, base_video: i32, base_audio: i32, section: Option<usize>, fps_secs: impl Fn(f64) -> f64 + Copy) {
+#[allow(clippy::too_many_arguments)]
+fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, report: &mut Report, offset: f64, window: Option<(f64, f64)>, base_video: i32, base_audio: i32, section: Option<usize>, fps_secs: impl Fn(f64) -> f64 + Copy, frame: (u32, u32), outer: Transform) {
     let tracks = seq.video.iter().enumerate().map(|(k, t)| (base_video + k as i32, t)).chain(seq.audio.iter().enumerate().map(|(k, t)| (base_audio - k as i32, t)));
     for (track, t) in tracks {
         for item in &t.items {
@@ -147,6 +154,8 @@ fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, re
             let trim = s - rel;
             let start = offset + s - window.map_or(0.0, |w| w.0);
             let in_section = if track == 1 && base_video == 1 { section } else { None };
+            let mut insp = if item.kind == Kind::Audio { inspector::Inspector::default() } else { inspector::read(&blob::effects(&item.effects), (item.media.width, item.media.height), frame) };
+            insp.t = inspector::compose(&outer, &insp.t);
             if let (Some(inner), false) = (&item.compound, item.kind == Kind::Transition) {
                 if inner.fps.round() != seq.fps.round() {
                     report.note(Level::Close, Some(fps_secs(start)), format!("compound clip \"{}\" has another frame rate; its inside may be off by a frame", item.name));
@@ -161,14 +170,21 @@ fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, re
                 // Video compound clips bring their pictures, audio ones their sound.
                 if item.kind == Kind::Audio {
                     let inner_audio = Sequence { video: Vec::new(), ..(**inner).clone() };
-                    flatten(&inner_audio, out, sections, report, start, Some(w), track, track, sec, fps_secs);
+                    flatten(&inner_audio, out, sections, report, start, Some(w), track, track, sec, fps_secs, frame, outer);
                 } else {
                     let inner_video = Sequence { audio: Vec::new(), ..(**inner).clone() };
-                    flatten(&inner_video, out, sections, report, start, Some(w), track, -1, sec, fps_secs);
+                    if insp.t.crop.iter().any(|c| *c > 0.0) {
+                        report.note(Level::Close, Some(fps_secs(start)), format!("crop on compound clip \"{}\" is not drawn (only its move and size)", item.name));
+                    }
+                    for n in insp.skipped.iter().chain(&insp.close) {
+                        report.note(Level::Skipped, Some(fps_secs(start)), format!("on compound clip \"{}\": {n}", item.name));
+                    }
+                    let around = Transform { crop: [0.0; 4], ..insp.t };
+                    flatten(&inner_video, out, sections, report, start, Some(w), track, -1, sec, fps_secs, frame, around);
                 }
                 continue;
             }
-            out.push(Placed { item: item.clone(), track, start, duration: e - s, source_in: item.source_in + trim, section: in_section });
+            out.push(Placed { item: item.clone(), track, start, duration: e - s, source_in: item.source_in + trim, section: in_section, insp });
         }
     }
 }
@@ -334,8 +350,6 @@ fn text_generator(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
     let mut runs = Vec::new();
     let mut fonts = Vec::new();
     let mut colour = None;
-    let mut zoom = 1.0f32;
-    let mut pos = [0.5f32, 0.5];
     for e in &effects {
         for raw in e.raw.values() {
             let strings = blob::utf16le_strings(raw);
@@ -358,16 +372,6 @@ fn text_generator(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
                 });
             }
         }
-        // Edit-page transform (Inspector): 41/42 zoom, 39/40 position.
-        if let (Some(zx), Some(zy)) = (e.numbers.get(&42), e.numbers.get(&43)) {
-            zoom = ((zx + zy) / 2.0) as f32;
-        }
-        if let Some(y) = e.numbers.get(&41) {
-            pos[1] = (0.5 - *y as f32 * 0.5).clamp(0.0, 1.0);
-        }
-        if let Some(x) = e.numbers.get(&40) {
-            pos[0] = (0.5 + *x as f32 * 0.5).clamp(0.0, 1.0);
-        }
     }
     let text: String = runs.iter().map(|r| r.replace('\u{2028}', "\n")).collect::<Vec<_>>().join("\n").replace("\n\n", "\n").trim().to_string();
     if text.is_empty() {
@@ -384,8 +388,9 @@ fn text_generator(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
     }
     look.fill = colour.unwrap_or([255, 255, 255]);
     let (w, h) = (frame.0 as f32, frame.1 as f32);
-    look.size = 0.08 * zoom * h.max(w) / w.max(h);
-    look.pos = pos;
+    // The Inspector's zoom and position are put on afterwards (see `build`).
+    look.size = 0.08 * h.max(w) / w.max(h);
+    look.pos = [0.5, 0.5];
     look.anchor = 5;
     look.shadow = false;
     look.outline_size = 0.0;
@@ -436,7 +441,7 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     let mut placed = Vec::new();
     {
         let secs = |f: f64| f / seq.fps;
-        flatten(seq, &mut placed, &mut ctx.sections, &mut ctx.report, 0.0, None, 1, -1, None, secs);
+        flatten(seq, &mut placed, &mut ctx.sections, &mut ctx.report, 0.0, None, 1, -1, None, secs, (seq.width, seq.height), Transform::default());
     }
     placed.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.track.cmp(&b.track)));
     let end = placed.iter().filter(|p| p.item.kind != Kind::Transition).map(|p| p.end()).fold(0.0, f64::max);
@@ -529,6 +534,12 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         let src_in = ctx.t(p.source_in + (s - p.start)) - ctx.t(0.0);
         let len = lens.get(&id_media).copied().unwrap_or(Time::ZERO);
         let id = tl.append(id_media, &p.item.name, src_in.max(Time::ZERO), d, len.max(src_in + d)).expect("clip");
+        if !p.insp.t.is_identity() {
+            if let Some(m) = tl.motion_mut(id) {
+                m.base = p.insp.t;
+            }
+            ctx.report.moved += 1;
+        }
         story.push((id, s, stop, p.section));
         cursor = stop;
     }
@@ -582,10 +593,13 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         if d <= Time::ZERO {
             continue;
         }
-        if project.timeline.connect(anchor, offset, id_media, &p.item.name, src_in.max(Time::ZERO), d, lane).is_ok() {
+        if let Ok(id) = project.timeline.connect(anchor, offset, id_media, &p.item.name, src_in.max(Time::ZERO), d, lane) {
             ctx.report.connected += 1;
-            if p.item.kind == Kind::Video && p.track > 1 {
-                ctx.report.note(Level::Close, Some(ctx.secs(p.start)), format!("clip on video track {} fills the whole frame (Resolve's size, position, crop and blend are not drawn)", p.track));
+            if p.item.kind == Kind::Video && !p.insp.t.is_identity() {
+                if let Some(m) = project.timeline.motion_mut(id) {
+                    m.base = p.insp.t;
+                }
+                ctx.report.moved += 1;
             }
         }
     }
@@ -642,11 +656,15 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             _ => continue,
         };
         let at = Some(ctx.secs(p.start));
-        let Some(out) = out else {
+        let Some(mut out) = out else {
             let what = if p.item.kind == Kind::Generator { format!("generator \"{}\" ({}) has no text RetroCut can draw", p.item.name, p.item.pretty) } else { format!("Fusion clip \"{}\" with no Text+ in it (render it from Resolve to keep it)", p.item.name) };
             ctx.report.note(Level::Skipped, at, what);
             continue;
         };
+        // The Inspector zooms the rendered title around the frame's middle.
+        let t = &p.insp.t;
+        out.look.size *= t.scale;
+        out.look.pos = [0.5 + (out.look.pos[0] - 0.5) * t.scale + t.pos[0], 0.5 + (out.look.pos[1] - 0.5) * t.scale + t.pos[1]];
         let d = ctx.t(p.end()) - ctx.t(p.start);
         if project.timeline.add_title(ctx.t(p.start), d, &out.text, out.look).is_ok() {
             ctx.report.titles += 1;
@@ -663,9 +681,11 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             if p.item.comp.is_some() {
                 ctx.report.note(Level::Skipped, at, "Fusion effect on a clip (render it from Resolve to keep it)");
             }
-            let fx = blob::effects(&p.item.effects);
-            if fx.iter().any(|e| e.kind == 4 && e.numbers.iter().any(|(k, v)| (39..=52).contains(k) && (*v - default_param(*k)).abs() > 1e-4)) {
-                ctx.report.note(Level::Skipped, at, "zoom, position, rotation or crop from the Inspector");
+            for n in &p.insp.close {
+                ctx.report.note(Level::Close, at, n.clone());
+            }
+            for n in &p.insp.skipped {
+                ctx.report.note(Level::Skipped, at, n.clone());
             }
             if p.item.graded {
                 ctx.report.note(Level::Skipped, at, "may have a Color page grade (grades are not read yet)");
@@ -686,13 +706,6 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     Imported { project, report: ctx.report }
 }
 
-/// Inspector numbers that mean "unchanged" (zoom 1, everything else 0).
-fn default_param(k: u64) -> f64 {
-    match k {
-        42 | 43 => 1.0,
-        _ => 0.0,
-    }
-}
 
 
 /// Probes files in parallel (ffprobe is slow per file).

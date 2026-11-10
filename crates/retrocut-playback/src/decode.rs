@@ -131,7 +131,10 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         secs(len)
     );
     // Crop (as it is at the segment's start).
-    let [cl, ct, cr, cb] = now.crop.map(|c| c.clamp(0.0, 0.45));
+    // Each side up to 98%, and never all of the picture across or down.
+    let [cl, ct, cr, cb] = now.crop.map(|c| c.clamp(0.0, 0.98));
+    let fit2 = |a: f32, b: f32| if a + b > 0.98 { (a * 0.98 / (a + b), b * 0.98 / (a + b)) } else { (a, b) };
+    let ((cl, cr), (ct, cb)) = (fit2(cl, cr), fit2(ct, cb));
     let (cw, ch) = ((fw as f32 * (1.0 - cl - cr)).max(2.0), (fh as f32 * (1.0 - ct - cb)).max(2.0));
     if cl + ct + cr + cb > 0.0 {
         f += &format!(",crop={}:{}:{}:{}", even(cw), even(ch), (fw as f32 * cl).round() as u32, (fh as f32 * ct).round() as u32);

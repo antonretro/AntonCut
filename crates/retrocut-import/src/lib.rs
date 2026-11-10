@@ -10,6 +10,7 @@
 
 pub mod blob;
 pub mod db;
+pub mod inspector;
 pub mod map;
 
 pub use map::{transition_kind, Imported, Level, Note, Probe, Report};

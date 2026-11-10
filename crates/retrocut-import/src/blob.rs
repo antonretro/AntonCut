@@ -168,6 +168,11 @@ pub struct Effect {
     pub numbers: BTreeMap<u64, f64>,
     /// Parameter id -> raw bytes, for text and other packed values.
     pub raw: BTreeMap<u64, Vec<u8>>,
+    /// Parameters with keyframes (field 10), whose values aren't decoded.
+    pub animated: Vec<u64>,
+    /// For a ResolveFX plug-in (effect 50): its id after
+    /// `com.blackmagicdesign.resolvefx.`, e.g. "dropshadow", "ofx3dkeyer".
+    pub plugin: Option<String>,
 }
 
 /// The effects in an `EffectFiltersBA` blob. Each top-level field 1 is one
@@ -184,9 +189,19 @@ pub fn effects(blob: &[u8]) -> Vec<Effect> {
         for (f, v) in eff {
             match (f, v) {
                 (1, Pv::Varint(k)) => e.kind = k,
-                (9, Pv::Bytes(p)) => {
-                    let Some(p) = proto(p) else { continue };
+                (9, Pv::Bytes(raw)) => {
+                    if e.plugin.is_none() {
+                        let tag = b"com.blackmagicdesign.resolvefx.";
+                        if let Some(i) = raw.windows(tag.len()).position(|w| w == tag) {
+                            let name: String = raw[i + tag.len()..].iter().take_while(|c| c.is_ascii_alphanumeric()).map(|&c| c as char).collect();
+                            e.plugin = Some(name.strip_suffix("OfxImageEffectContext").unwrap_or(&name).to_string());
+                        }
+                    }
+                    let Some(p) = proto(raw) else { continue };
                     let id = p.iter().find_map(|(f, v)| match (f, v) { (1, Pv::Varint(x)) => Some(*x), _ => None });
+                    if let (Some(id), true) = (id, p.iter().any(|(f, _)| *f == 10)) {
+                        e.animated.push(id);
+                    }
                     let val = p.iter().find_map(|(f, v)| match (f, v) { (3, Pv::Bytes(x)) => Some(*x), _ => None });
                     // Field 4 holds a second value (the Text title's style).
                     if let (Some(id), Some(style)) = (id, p.iter().find_map(|(f, v)| match (f, v) { (4, Pv::Bytes(x)) => Some(*x), _ => None })) {

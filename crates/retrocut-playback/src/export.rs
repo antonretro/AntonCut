@@ -137,7 +137,9 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
         labels += &format!("[v{n_in}]");
         n_in += used;
     }
-    let n_video = n_in;
+    // One concat part per segment (a segment with moved clips on top uses
+    // several inputs but is still one part).
+    let n_video = job.plan.video.len();
     filter += &format!("{labels}concat=n={n_video}:v=1:a=0[cat];");
     match &job.backdrop {
         Some(path) => {
@@ -557,6 +559,11 @@ mod tests {
         assert_eq!(args.iter().filter(|a| *a == "-i").count(), 4);
         assert!(args.iter().any(|a| a == "pipe:0"));
         assert!(filter.contains("concat=n=2:v=1:a=0[cat]"));
+        // A segment with a moved clip on top: two inputs, still one part.
+        let mut pip = job.clone();
+        pip.plan.video[0].overlays.push(crate::plan::Overlay { src: src("b.mp4", 400), motion: retrocut_core::motion::Motion { base: retrocut_core::motion::Transform { scale: 0.5, ..Default::default() }, keys: Vec::new() }, offset: 0.0 });
+        let (_, pip_filter) = build(&pip, None);
+        assert!(pip_filter.contains("concat=n=2:v=1:a=0[cat]"), "{pip_filter}");
         // The small retro source keeps sharp pixels and the backdrop fills the frame.
         assert!(filter.contains("flags=neighbor"));
         assert!(filter.contains("force_original_aspect_ratio=increase,crop=1920:1080"));
