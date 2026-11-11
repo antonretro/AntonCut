@@ -82,14 +82,11 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
             i = first + k,
         );
     }
-    graph += &format!(
-        "[x{a}][x{b}]xfade=transition={}:duration={win}:offset=0,trim=start={}:duration={},setpts=PTS-STARTPTS,format=rgba[{out}]",
-        blend.kind,
-        s(blend.skip),
-        s(length),
-        a = first,
-        b = first + 1,
-    );
+    // A look rebuilt from a Resolve Fusion template is its own small graph;
+    // the rest are ffmpeg's xfade looks.
+    let (a, b) = (format!("x{first}"), format!("x{}", first + 1));
+    let mix = retrocut_core::fusion_fx::graph(&blend.kind, &a, &b, size, fps, blend.window.secs()).unwrap_or_else(|| format!("[{a}][{b}]xfade=transition={}:duration={win}:offset=0", blend.kind));
+    graph += &format!("{mix},trim=start={}:duration={},setpts=PTS-STARTPTS,format=rgba[{out}]", s(blend.skip), s(length));
     (args, graph)
 }
 

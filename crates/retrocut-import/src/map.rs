@@ -611,7 +611,10 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     let spans = project.timeline.spans();
     for p in placed.iter().filter(|p| p.item.kind == Kind::Transition) {
         let name = transition_name(&p.item);
-        let (kind, exact) = transition_kind(&name);
+        // A Fusion transition RetroCut has rebuilt from its template's nodes
+        // (`fusion_fx`), or else the nearest look.
+        let rebuilt = template(&p.item).filter(|t| t.contains("/Transitions/")).and_then(|t| retrocut_core::fusion_fx::kind_for_template(&t));
+        let (kind, exact) = rebuilt.map_or_else(|| transition_kind(&name), |k| (k, false));
         let at = Some(ctx.secs(p.start));
         if p.track != 1 {
             // On a title's start or end it is the title's in/out animation.
@@ -636,7 +639,9 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             ctx.report.transitions += 1;
             let gapside = gaps.contains(&a.id) || gaps.contains(&b.id);
             let centred = ((e - p.start) - (p.end() - e)).abs() <= 1.0;
-            if !exact {
+            if rebuilt.is_some() {
+                ctx.report.note(Level::Close, at, format!("\"{name}\" rebuilt from its Fusion template's own curves (not yet compared with a Resolve render)"));
+            } else if !exact {
                 ctx.report.note(Level::Close, at, format!("\"{name}\" drawn as RetroCut's \"{}\"", retrocut_core::transitions::name_of(kind)));
             } else {
                 ctx.report.note(Level::Same, at, format!("\"{name}\""));

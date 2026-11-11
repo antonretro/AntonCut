@@ -5,6 +5,7 @@
 
 pub mod captions;
 pub mod format;
+pub mod fusion_fx;
 pub mod grade;
 pub mod history;
 pub mod motion;

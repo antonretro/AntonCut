@@ -92,6 +92,23 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("zoomin", "Zoom In", "Zoom"),
     ("squeezeh", "Squeeze Sideways", "Zoom"),
     ("squeezev", "Squeeze Up", "Zoom"),
+    // Rebuilt from Resolve's Fusion transition templates. `fusion_fx::xfade_arg`
+    // turns these ids into expressions.
+    ("fu-slide-left", "Slide Left", "Resolve"),
+    ("fu-slide-right", "Slide Right", "Resolve"),
+    ("fu-slide-up", "Slide Up", "Resolve"),
+    ("fu-slide-down", "Slide Down", "Resolve"),
+    ("fu-hold-up", "Slide and Hold", "Resolve"),
+    ("fu-hold-down", "Slide and Hold (Down)", "Resolve"),
+    ("fu-hold-left", "Slide and Hold (Left)", "Resolve"),
+    ("fu-hold-right", "Slide and Hold (Right)", "Resolve"),
+    ("fu-zoom-in", "Zoom In", "Resolve"),
+    ("fu-zoom-in-out", "Zoom In and Out", "Resolve"),
+    ("fu-pop-wobble", "Pop Wobble", "Resolve"),
+    ("fu-fall-bounce", "Fall and Bounce", "Resolve"),
+    ("fu-brightness-flash", "Brightness Flash", "Resolve"),
+    ("fu-rotate", "Rotate", "Resolve"),
+    ("fu-inverse-flash", "Inverse Flash", "Resolve"),
 ];
 
 /// The transitions shown first, from what Anthony used most in Resolve.

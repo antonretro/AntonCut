@@ -170,7 +170,13 @@ timing were checked exactly.
 - Lengths of dissolves and dips (Cross Dissolve, Dip To Color, Blur Dissolve).
 
 ### Close, not exact
-- **Slide / Push / Wipe / Zoom / Rotate transitions** map to the nearest
+- **Fusion transitions rebuilt from their templates**: Slide Left / Right /
+  Up / Down, Slide and Hold, Zoom In, Zoom In and Out, Pop Wobble, Fall and
+  Bounce, Brightness Flash, Rotate and Inverse Flash are drawn from the
+  template's own curves and node settings, with the template's default
+  settings. They haven't been compared with a Resolve render yet. See
+  `docs/resolve-fusion-templates.md`.
+- **Other Slide / Push / Wipe / Zoom / Rotate transitions** map to the nearest
   ffmpeg `xfade` look ("Slide Right" → "Slide In Right", "Rotate" → "Iris
   Open"). The timing is the same but the motion isn't. Transitions Resolve had
   off-centre are centred, keeping their length.
