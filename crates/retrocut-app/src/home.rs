@@ -184,7 +184,7 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button("Open project…").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("RetroCut project", &["rcproj"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("AntonCut project", &["rcproj"]).pick_file() {
                         open = Some(p);
                     }
                 }
@@ -201,7 +201,7 @@ impl App {
             if ui.link("Keyboard shortcuts").clicked() {
                 self.h.keys = true;
             }
-            if ui.link("About RetroCut").clicked() {
+            if ui.link("About AntonCut").clicked() {
                 self.h.about = true;
             }
         });
@@ -325,7 +325,7 @@ impl App {
                 ui.add_space(14.0);
                 match step {
                     0 => {
-                        ui.label(egui::RichText::new("Welcome to RetroCut").size(22.0).strong().color(Color32::WHITE));
+                        ui.label(egui::RichText::new("Welcome to AntonCut").size(22.0).strong().color(Color32::WHITE));
                         ui.label(egui::RichText::new("A fast, free video editor. Three quick questions and you're editing.").color(DIM));
                         ui.add_space(18.0);
                         ui.label(egui::RichText::new("What do you mostly make?").strong());
@@ -346,7 +346,7 @@ impl App {
                     }
                     1 => {
                         ui.label(egui::RichText::new("Where is your footage?").size(22.0).strong().color(Color32::WHITE));
-                        ui.label(egui::RichText::new("RetroCut lists these folders in the Library, newest first. Files are never moved or copied.").color(DIM));
+                        ui.label(egui::RichText::new("AntonCut lists these folders in the Library, newest first. Files are never moved or copied.").color(DIM));
                         ui.add_space(14.0);
                         let mut drop = None;
                         egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
@@ -514,7 +514,7 @@ impl App {
                 self.h.setup = Some(0);
             }
             ui.separator();
-            if ui.button("About RetroCut").clicked() {
+            if ui.button("About AntonCut").clicked() {
                 ui.close_menu();
                 self.h.about = true;
             }
@@ -541,7 +541,7 @@ impl App {
         self.h.keys = keys;
 
         let mut about = self.h.about;
-        egui::Window::new("About RetroCut").open(&mut about).collapsible(false).resizable(false).default_width(400.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("About AntonCut").open(&mut about).collapsible(false).resizable(false).default_width(400.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Retro").size(26.0).strong().color(Color32::WHITE));
                 ui.add_space(-6.0);
@@ -569,7 +569,7 @@ impl App {
                 }
             });
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("RetroCut copies ideas from other editors, never their code or artwork.").color(DIM).small());
+            ui.label(egui::RichText::new("AntonCut copies ideas from other editors, never their code or artwork.").color(DIM).small());
         });
         self.h.about = about;
     }

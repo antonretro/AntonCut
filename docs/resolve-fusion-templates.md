@@ -1,6 +1,6 @@
-# Resolve's Fusion transitions and titles in RetroCut
+# Resolve's Fusion transitions and titles in AntonCut
 
-What was looked at in DaVinci Resolve, what was found, what RetroCut now
+What was looked at in DaVinci Resolve, what was found, what AntonCut now
 draws from it, and what is still different. Written 10 November 2026.
 
 ## 1. What was and wasn't looked at
@@ -14,7 +14,7 @@ done:
   `.exe` or `.bin`) was opened, disassembled, decompiled or traced.
 - No Resolve file was changed, and Resolve was not run.
 
-This is also RetroCut's own clean-room rule (`PLAN.md` §15b, `README.md`).
+This is also AntonCut's own clean-room rule (`PLAN.md` §15b, `README.md`).
 
 What was read:
 
@@ -25,17 +25,17 @@ What was read:
 | Anthony's own projects | Resolve's `Project.db`, read-only, as before (`docs/resolve-import.md`) | |
 
 The bundle was unpacked to a temporary folder outside the repository. **None
-of its text or pictures is in RetroCut.** RetroCut holds only the numbers
+of its text or pictures is in AntonCut.** AntonCut holds only the numbers
 needed to draw the same thing (easing names, scales, offsets, a few curve
 points), which are listed below with the file each came from.
 
-`PLAN.md` §15b lists the sources RetroCut may study, and the template bundle
+`PLAN.md` §15b lists the sources AntonCut may study, and the template bundle
 is not on that list yet. Anthony should decide whether to add it.
 
 Not looked at, because their code is inside Resolve's programs:
 
 - The Edit page's own (non-Fusion) transitions: Cross Dissolve, Dip to
-  Color, Push, Wipe, Iris and so on. They have no template file. RetroCut
+  Color, Push, Wipe, Iris and so on. They have no template file. AntonCut
   still maps these to the nearest ffmpeg look, as before.
 - ResolveFX plugins that some templates use (Prism Blur, Mosaic Blur,
   Directional Blur).
@@ -70,13 +70,13 @@ Up" uses a distance of 0.562, which is one frame height on 16:9.
 `Edges = 3` on a Transform is **Mirror**: outside the picture you see its
 mirror image. `Edges = 1` on a Merge is **Wrap**.
 
-## 3. The 15 transitions RetroCut now draws
+## 3. The 15 transitions AntonCut now draws
 
 Code: `crates/retrocut-core/src/fusion_fx.rs` (new). In the app they are in
 the transition picker under **Resolve**. On import, a Fusion transition
 whose template is one of these is brought in as it.
 
-| RetroCut id | Template file (`Edit/Transitions/`) | What the nodes do |
+| AntonCut id | Template file (`Edit/Transitions/`) | What the nodes do |
 |---|---|---|
 | `fu-slide-right` | `Slide Right.setting` | Both pictures go through one Transform moving one frame to the right, Edges = Mirror. The incoming one is flipped first, so after a whole frame the mirror shows it the right way round. A Dissolve mixes them. Move and mix both follow a cubic ease in and out. |
 | `fu-slide-left` | `Slide Left.setting` | The same to the left (angle −180), but the easing is **Expo**, not Cubic. |
@@ -90,9 +90,9 @@ whose template is one of these is brought in as it.
 | `fu-rotate` | `Rotate.setting` | A Dissolve between the outgoing picture and the incoming one flipped both ways, then one Transform turning the result 180° with Edges = Mirror. Both quint. ("Spin Left"; the template's other button sets −180.) |
 | `fu-inverse-flash` | `Inverse Flash.setting` | A Dissolve that is really a quick cut (45% → 55% of the time), then Channel Booleans set to Negative, blended in around the middle. |
 
-### How RetroCut draws them
+### How AntonCut draws them
 
-RetroCut draws transitions with ffmpeg, so the viewer and the export
+AntonCut draws transitions with ffmpeg, so the viewer and the export
 match. Each of these is a small filter graph built by `fusion_fx::graph`,
 used in place of `xfade` in `decode::blend_graph`:
 
@@ -139,7 +139,7 @@ read from the files; how each node turns them into a picture is taken from
 what the node is documented to do. In particular:
 
 1. **Easing equations.** The files only name them ("Cubic", "Elastic").
-   RetroCut uses the standard equations of those names. Fusion's own are in
+   AntonCut uses the standard equations of those names. Fusion's own are in
    its program. Elastic and Bounce are the likeliest to differ (how big the
    wobble is, how many bounces).
 2. **Ease In + Ease Out together** is taken as: first half eases in, second
@@ -178,7 +178,7 @@ Left out on purpose:
 ## 5. The other transition templates
 
 The 15 ids above come from 12 template files. "Cross Dissolve" is a plain
-linear Dissolve, which RetroCut already had (`fade`). The other 54 are not
+linear Dissolve, which AntonCut already had (`fade`). The other 54 are not
 drawn: on import they still map to the nearest ffmpeg look and are listed in
 the report. Grouped by what stands in the way (from the node types in each
 file; only the ones in sections 3 and 4 were read line by line):
@@ -218,7 +218,7 @@ that Anthony's projects use were read in full:
 - Out: the same backwards over frames 103–119; opacity out over 111–119
   (text) and 108–119 (box).
 
-So it **flies in from the left** and out to the left. RetroCut still draws
+So it **flies in from the left** and out to the left. AntonCut still draws
 it with "Slide up", a solid square box.
 
 **`Edit/Titles/Slide In and Scroll.setting`**
@@ -234,7 +234,7 @@ Why they aren't built yet:
 1. The **units** of a Text+ shading offset (−7.5, −0.92) aren't stated in
    the file. Without one Resolve render to measure, where the text starts
    would be a guess.
-2. RetroCut's titles are drawn with ASS subtitles in the export, which can
+2. AntonCut's titles are drawn with ASS subtitles in the export, which can
    move text in a straight line at a steady speed, once. These need curved
    speed, a separate in and out, a blur that changes and a see-through
    rounded box. That needs a new title renderer, which is more than a
@@ -250,7 +250,7 @@ Summer…). About 15 need 3D text.
 
 One render from Resolve would settle section 4. On a test project (not a
 real one): two clips, each of the 15 transitions at 1 second, exported as
-PNGs. Then render the same in RetroCut and compare frame by frame. The
+PNGs. Then render the same in AntonCut and compare frame by frame. The
 easing equations (1), the Elastic and Bounce shapes and the mirror seam (6)
 are the first things to look at. For titles, one frame of "Simple Box 1 Line
 Lower Third" at frame 5 gives the offset units.

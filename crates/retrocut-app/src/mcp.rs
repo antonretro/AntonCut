@@ -2,7 +2,7 @@
 //! AI assistant can build and change edits.
 //!
 //! It works on project files. After every change the project is saved (once
-//! it has a file), and a RetroCut window with that project open reloads it,
+//! it has a file), and a AntonCut window with that project open reloads it,
 //! so the edit shows up live. All times are in seconds.
 
 use crate::library;
@@ -22,7 +22,7 @@ struct Server {
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("new_project", "Start an empty project. Give a path to save it straight away (.rcproj).", &["name?:string", "path?:string"]),
     ("open_project", "Open a .rcproj project file.", &["path:string"]),
-    ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new RetroCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .rcproj.", &["project:string", "timeline?:string", "path?:string"]),
+    ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new AntonCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .rcproj.", &["project:string", "timeline?:string", "path?:string"]),
     ("list_resolve_projects", "The DaVinci Resolve projects on this PC, with their timelines when a name filter is given.", &["filter?:string"]),
     ("save_project", "Save the project. A path is needed the first time.", &["path?:string"]),
     ("project_info", "Name, file, formats, backdrop, imported media (with ids) and timeline length.", &[]),
@@ -79,7 +79,7 @@ pub fn run() {
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "retrocut", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "RetroCut video editor. Times are seconds. import_media gives media ids; clips on the timeline have their own clip ids (see list_timeline). The timeline is magnetic: there are never gaps.",
+                "instructions": "AntonCut video editor. Times are seconds. import_media gives media ids; clips on the timeline have their own clip ids (see list_timeline). The timeline is magnetic: there are never gaps.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": TOOLS.iter().map(schema).collect::<Vec<_>>() })),
@@ -150,7 +150,7 @@ fn secs(t: Time) -> f64 {
 }
 
 impl Server {
-    /// Save after a change, so an open RetroCut window picks it up.
+    /// Save after a change, so an open AntonCut window picks it up.
     fn changed(&mut self, what: impl Into<String>) -> Result<Value, String> {
         let mut what = what.into();
         match &self.path {

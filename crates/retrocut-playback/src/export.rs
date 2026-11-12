@@ -6,7 +6,7 @@
 //! size, sound the full length, and a full decode with no damaged frames),
 //! and only then moves it into place, replacing any older file. A cancelled,
 //! failed or short render is deleted. Partial files left by a crash are
-//! listed in a small journal and removed the next time RetroCut starts.
+//! listed in a small journal and removed the next time AntonCut starts.
 //!
 //! Every picture segment is scaled to fit the output frame and centred. The
 //! space around it is black, or the project's backdrop picture when one is
@@ -157,7 +157,7 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
     }
     n_in += 1;
 
-    // Sound: mixed by RetroCut's own mixer (the same one the preview
+    // Sound: mixed by AntonCut's own mixer (the same one the preview
     // uses) and sent to ffmpeg through its standard input.
     if !frame_only {
         let total = secs(job.plan.duration);
@@ -255,7 +255,7 @@ fn journal_edit(f: impl FnOnce(&mut Vec<String>)) {
 
 /// Delete partial files left by an export that never finished (the app or
 /// PC stopped mid-render). Returns the files removed. Files still in use
-/// (an export running in another RetroCut) are left for next time.
+/// (an export running in another AntonCut) are left for next time.
 pub fn clean_leftovers() -> Vec<PathBuf> {
     let mut removed = Vec::new();
     journal_edit(|lines| {
@@ -344,7 +344,7 @@ fn friendly(errors: &str) -> String {
         return "the drive ran out of space".into();
     }
     if lower.contains("permission denied") {
-        return "Windows would not let RetroCut write there (is the folder protected, or the file open?)".into();
+        return "Windows would not let AntonCut write there (is the folder protected, or the file open?)".into();
     }
     if lower.contains("no nvenc capable devices") || lower.contains("cannot load nvcuda") || lower.contains("nvenc") && lower.contains("error") {
         return "the NVIDIA encoder isn't available on this PC; choose Best quality (x264)".into();
@@ -445,7 +445,7 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
     };
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return finish(Err("ffmpeg was not found. Install ffmpeg or put ffmpeg.exe next to RetroCut".into())),
+        Err(_) => return finish(Err("ffmpeg was not found. Install ffmpeg or put ffmpeg.exe next to AntonCut".into())),
     };
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let errors = std::thread::spawn(move || {

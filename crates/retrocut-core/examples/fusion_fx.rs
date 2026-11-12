@@ -1,4 +1,4 @@
-//! Prints the ffmpeg filter graph RetroCut builds for one of the transitions
+//! Prints the ffmpeg filter graph AntonCut builds for one of the transitions
 //! rebuilt from Resolve's Fusion templates, from `[a]` to `[b]`:
 //! `cargo run -p retrocut-core --example fusion_fx -- fu-slide-right 1920 1080 60 1.0`.
 //! With no id, lists the ids.

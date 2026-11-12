@@ -21,7 +21,7 @@ try:
 except Exception as e:
     out({"error": "missing"}); sys.exit(0)
 path, model = sys.argv[1], sys.argv[2]
-# ffmpeg reads the sound, so any file RetroCut can play can be transcribed.
+# ffmpeg reads the sound, so any file AntonCut can play can be transcribed.
 import subprocess, numpy
 raw = subprocess.run([sys.argv[4], "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout

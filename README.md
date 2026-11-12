@@ -1,4 +1,4 @@
-# RetroCut
+# AntonCut
 
 An open-source video editor written in Rust, built for antonretro videos:
 retro game footage, decomp devlogs, narrated videos and Shorts.
@@ -37,7 +37,7 @@ Also working:
 - **Backdrop**: a picture shown behind footage that doesn't fill the frame,
   in the preview and in the export.
 - **Ship page**: export the timeline to an MP4 in the active format (x264 or
-  NVIDIA). Exports are safe: RetroCut renders to a partial file, checks it
+  NVIDIA). Exports are safe: AntonCut renders to a partial file, checks it
   (every frame there, right size, full-length sound, a full decode with no
   damaged frames) and only then replaces your file. A cancelled, failed or
   short render is deleted with the reason shown; free space is checked
@@ -51,7 +51,7 @@ Also working:
   follow the edit, show in the viewer, burn into exports, and save as SRT
   or VTT. Double-click a line to fix its words.
   Speech to text currently needs Python with `pip install faster-whisper`.
-- **Home and first run**: RetroCut opens on Home: recent projects with a
+- **Home and first run**: AntonCut opens on Home: recent projects with a
   picture of each, and one-click new projects in YouTube, Shorts, Instagram
   or square shape. The first launch asks what you make and where your
   footage is, then offers a one-minute tour. Help has the tour, every
@@ -109,7 +109,7 @@ Not yet: text-based editing (delete words to cut the video).
 `retrocut --mcp` is an MCP server on stdin/stdout. Its tools open and save
 projects, search the linked libraries, import media, cut, trim, move and
 delete clips, set the format and backdrop, render a frame to look at, and
-export. Changes are saved to the project file, and a RetroCut window with
+export. Changes are saved to the project file, and a AntonCut window with
 that project open reloads it, so edits show up live.
 
 ```bash
@@ -128,7 +128,7 @@ cargo test --workspace
 
 ## Clean-room rule
 
-RetroCut copies ideas and workflows from other editors, never their code,
+AntonCut copies ideas and workflows from other editors, never their code,
 artwork or file contents. No decompiled or leaked code is accepted.
 
 ## Licence

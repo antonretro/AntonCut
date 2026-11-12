@@ -1,6 +1,6 @@
 [package]
 name = "retrocut-media"
-description = "RetroCut media probing (ffprobe)"
+description = "AntonCut media probing (ffprobe)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

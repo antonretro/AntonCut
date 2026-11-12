@@ -1,8 +1,8 @@
-//! Opens DaVinci Resolve projects as RetroCut projects.
+//! Opens DaVinci Resolve projects as AntonCut projects.
 //!
 //! Resolve keeps each project in a SQLite file
 //! (`...\Resolve Projects\Users\<user>\Projects\<name>\Project.db`). This
-//! crate reads it read-only and maps the timeline onto RetroCut's model.
+//! crate reads it read-only and maps the timeline onto AntonCut's model.
 //! Everything it can't draw the same way is listed in the [`Report`].
 //!
 //! How the file is laid out, and what is and isn't brought across, is
@@ -95,7 +95,7 @@ pub fn timelines(db_path: &Path) -> Result<Vec<(String, i64)>, ImportError> {
     Ok(t)
 }
 
-/// Reads a Resolve project and builds the RetroCut project.
+/// Reads a Resolve project and builds the AntonCut project.
 ///
 /// `timeline`: which timeline to open; `None` picks the one with the most
 /// items (usually the real edit, not an old "Timeline 1").

@@ -1,6 +1,6 @@
-# RetroCut — open-source video editor for antonretro
+# AntonCut — open-source video editor for antonretro
 
-Working name: **RetroCut** (rename any time).
+Working name: **AntonCut** (rename any time).
 
 An original, **fully native Rust** video editor that:
 - covers DaVinci Resolve 21's features where they matter for antonretro
@@ -244,7 +244,7 @@ Resolve 21 (final June 2026, latest 21.1.2) added:
 - Fairlight track folders and Chain FX
 - wider RAW support
 
-| Resolve 21 feature | RetroCut plan |
+| Resolve 21 feature | AntonCut plan |
 |---|---|
 | Media / Cut / Edit pages | ✅ Library + magnetic Edit (core) |
 | Colour page | ✅ Look: wheels, curves, HSL qualifier, power windows (masks), LUTs, simple node chain. ❌ Full Resolve node graph is out of scope |
@@ -284,7 +284,7 @@ Honest limits:
   built phase by phase and each phase ships on its own.
 - A few formats can never be fully open source because their decoders are
   closed: Blackmagic RAW, RED R3D, ARRIRAW (official SDKs), Dolby Vision and
-  Dolby Atmos tools. RetroCut can load those SDKs as **optional plugins the
+  Dolby Atmos tools. AntonCut can load those SDKs as **optional plugins the
   user installs**, but they can't live in the MIT repo.
 - Every dependency in the main repo must be MIT, Apache-2.0, BSD, Zlib or LGPL
   (dynamically linked). `cargo deny` checks this in CI.
@@ -311,7 +311,7 @@ rendered clip or a marker saying what was skipped, never silently dropped.
 
 ---
 
-## 12. MCP: let Claude edit with RetroCut
+## 12. MCP: let Claude edit with AntonCut
 
 A built-in MCP server, started from the menu or with `retrocut --mcp`.
 
@@ -446,7 +446,7 @@ Allowed sources, all public or shipped for developers:
   through its official scripting API
 
 Not allowed: decompiling, disassembling or patching Resolve's programs, or
-using leaked code. Any of these would make RetroCut unsafe to release as open
+using leaked code. Any of these would make AntonCut unsafe to release as open
 source.
 
 ## 16. Risks
@@ -463,7 +463,7 @@ source.
 
 ## 17. Decisions to confirm with Anthony
 
-1. Name: RetroCut, or something else?
+1. Name: AntonCut, or something else?
 2. Folder: `C:\Users\Anthony\Documents\Projects\AntonRetro-Editor`?
 3. Public GitHub repo from day one, or private until v0.1?
 4. After M8, which comes first: the Retro pack or the CapCut pack?

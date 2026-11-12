@@ -1,6 +1,6 @@
 //! File > Open DaVinci Resolve project…: pick one of the projects in
 //! Resolve's local database, pick a timeline, and open it as a new
-//! (unsaved) RetroCut project. The import report says what was matched,
+//! (unsaved) AntonCut project. The import report says what was matched,
 //! what is drawn differently and what was left out.
 
 use crate::App;
@@ -135,7 +135,7 @@ impl App {
                 self.path = None;
                 self.x.forget_file();
                 self.dirty = true;
-                self.status = format!("Opened Resolve project \"{name}\". Save it to keep it as a RetroCut project.");
+                self.status = format!("Opened Resolve project \"{name}\". Save it to keep it as a AntonCut project.");
                 self.ri.open = false;
                 self.ri.report = Some((name, report));
             }

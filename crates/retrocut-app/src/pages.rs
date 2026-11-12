@@ -232,7 +232,7 @@ impl App {
         self.selected = None;
         self.playhead = self.playhead.min(self.project.timeline.duration());
         self.rev += 1;
-        self.status = "Reloaded: the project was changed outside RetroCut".into();
+        self.status = "Reloaded: the project was changed outside AntonCut".into();
     }
 
     // ---- frame rate ------------------------------------------------------
@@ -413,7 +413,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Link a folder…").on_hover_text("Footage stays where it is; RetroCut only lists it").clicked() {
+                    if ui.button("Link a folder…").on_hover_text("Footage stays where it is; AntonCut only lists it").clicked() {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             if self.x.settings.add_library(dir) {
                                 self.x.settings.save();

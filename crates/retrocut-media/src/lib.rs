@@ -26,13 +26,13 @@ pub struct MediaInfo {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProbeError {
-    #[error("ffprobe was not found. Install ffmpeg or put ffprobe.exe next to RetroCut")]
+    #[error("ffprobe was not found. Install ffmpeg or put ffprobe.exe next to AntonCut")]
     NoFfprobe,
     #[error("ffprobe could not read this file: {0}")]
     Unreadable(String),
     #[error("not a video, audio or image file")]
     NoStreams,
-    #[error("ffprobe gave output RetroCut could not understand: {0}")]
+    #[error("ffprobe gave output AntonCut could not understand: {0}")]
     BadOutput(#[from] serde_json::Error),
 }
 

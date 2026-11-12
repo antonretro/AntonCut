@@ -181,7 +181,7 @@ fn pct(x: f32) -> String {
 }
 
 /// Checks a `.cube` file and returns a path that's safe to hand to ffmpeg
-/// (a copy in RetroCut's LUT folder when the name has a quote in it).
+/// (a copy in AntonCut's LUT folder when the name has a quote in it).
 fn usable_lut(path: &Path) -> Result<PathBuf, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read it: {e}"))?;
     if !text.lines().any(|l| l.trim_start().starts_with("LUT_3D_SIZE")) {

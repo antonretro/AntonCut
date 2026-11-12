@@ -1,4 +1,4 @@
-//! RetroCut core: time, the magnetic timeline, formats and the project file.
+//! AntonCut core: time, the magnetic timeline, formats and the project file.
 //!
 //! Nothing in here touches the GPU, ffmpeg or the UI, so it can be tested fast
 //! and reused by the app, the exporter and the MCP server.

@@ -1,7 +1,7 @@
-# Opening DaVinci Resolve projects in RetroCut
+# Opening DaVinci Resolve projects in AntonCut
 
 **File > Open DaVinci Resolve project…** (or the MCP tool `open_resolve_project`)
-opens a timeline from your Resolve projects as a new, unsaved RetroCut project.
+opens a timeline from your Resolve projects as a new, unsaved AntonCut project.
 Resolve's files are only read, never changed. The code is in
 `crates/retrocut-import`.
 
@@ -66,7 +66,7 @@ Blob wrappings:
   table (`StyledText`, `Font`, `Style`, `Size`, `Center`, `Red1…`). Text is
   UTF-8 with Lua `\ddd` byte escapes. Older projects use Windows-1252.
 
-## 3. How a Resolve timeline becomes a RetroCut one
+## 3. How a Resolve timeline becomes a AntonCut one
 
 - **Video track 1 → the magnetic storyline.** Empty stretches become black
   "Gap (black)" clips, so every later cut stays on its frame. One gap also
@@ -81,9 +81,9 @@ Blob wrappings:
   that was silent in Resolve stays silent.
 - **Compound clips** are opened up and trimmed to the part they show. On
   track 1 each one becomes a **section** with its name.
-- **Transitions on track 1** → RetroCut transitions on the matching cut, same
+- **Transitions on track 1** → AntonCut transitions on the matching cut, same
   length.
-- **Text titles and Fusion titles** → RetroCut titles: text, font
+- **Text titles and Fusion titles** → AntonCut titles: text, font
   (`Font` + `Style`, e.g. "LEMON MILK Medium Italic"), size, colour, box,
   position and anchor, then moved and zoomed by the clip's Inspector values.
 - **Inspector → Motion** on the storyline and connected clips, so stacked
@@ -94,12 +94,12 @@ Blob wrappings:
     `Transform` fields, drawn in `decode::overlay_chain`, which the viewer and
     the export share;
   - position → `pos` = (X, −Y);
-  - rotation → `rotation` = −angle. RetroCut turns clockwise; Resolve is
+  - rotation → `rotation` = −angle. AntonCut turns clockwise; Resolve is
     taken to turn anticlockwise for a positive angle. That direction is the
     one thing here not checked: no rotated clip's footage is on this PC;
   - opacity (Composite) → `opacity`;
   - crop: turned from a share of the frame into a share of the fitted
-    picture. RetroCut centres what's left after a crop and Resolve doesn't,
+    picture. AntonCut centres what's left after a crop and Resolve doesn't,
     so the position is shifted by half the cropped amount;
   - keyframes on any of these → Motion keyframes. Each one holds the whole
     transform at every frame where any setting has a key. Values between
@@ -132,17 +132,17 @@ on this PC (all 299 files are on drives or folders that no longer exist), so
 for this check each missing file was swapped for a generated test clip that
 prints its own frame number:
 
-| Time | Resolve's data says | RetroCut rendered |
+| Time | Resolve's data says | AntonCut rendered |
 |---|---|---|
 | 00:05.50 | Galaxy 2_1.mp4, source frame 28621 | source frame **28621**, plus "TOP 10 / MUST HAVE" in LEMON MILK Bold |
 | 00:27.55 | the cut, in the middle of a 58-frame Dip to Black | frame dimmed to about half, as expected mid-dip |
 | 00:28.60 | Segment_0001.mp4, source frame 2972; "#10 \| Super Mario 3D World + Bowser's Fury" lower third | source frame **2972**; black text on a white box, bottom-left |
-| 08:49.80 | middle of a "Slide Right" | both clips half-way through RetroCut's "Slide In Right" |
+| 08:49.80 | middle of a "Slide Right" | both clips half-way through AntonCut's "Slide In Right" |
 | 15:30.00 | Text title "Promo code: AntonRetro / surfshark.deals/antonretro" | same text, LEMON MILK Medium, lower middle |
 
 Inspector moves (test pictures have the real files' sizes, rendered at 960×540):
 
-| Time | Resolve's data says | RetroCut rendered |
+| Time | Resolve's data says | AntonCut rendered |
 |---|---|---|
 | 08:47 | subscribe-button clip on V6: zoom 0.65, X +430 px, Y −354 px | 624×351 picture centred at (695, 447), the bottom-right corner |
 | 15:31 | Sidepanel.png (square) on V2: zoom 1.86, Y −1337 px | only its top edge shows, a bar across the bottom 19% under the promo text |
@@ -182,7 +182,7 @@ timing were checked exactly.
   off-centre are centred, keeping their length.
 - **Fusion title templates** ("Simple Box 1 Line Lower Third", "Slide In and
   Scroll"): text, font, colour, box and position come across. The template's
-  own animation is replaced by RetroCut's "Slide up". The rounded,
+  own animation is replaced by AntonCut's "Slide up". The rounded,
   see-through box is drawn square and solid. Shapes, masks and extra layers
   aren't drawn.
 - **Text+ size**: Text+ `Size` is treated as letter height ÷ frame height.
@@ -192,30 +192,30 @@ timing were checked exactly.
   guess (8% of the frame). Text with several fonts is drawn in its first
   font.
 - **Curved keyframes**: the handles' lengths aren't read, so the ease is
-  RetroCut's standard ease in / out at that end.
+  AntonCut's standard ease in / out at that end.
 - **"Retain Image Position" on** (3 clips): drawn as with it off, and listed.
 - **Fonts in exports**: titles render through ffmpeg's libass, which on this
   PC finds "LEMON MILK Medium" but not "LEMON MILK Medium Italic", so lower
   thirds export in a fallback sans font. The viewer uses the right file. This
-  is a RetroCut export issue (libass needs a `fontsdir`), not an import one.
+  is a AntonCut export issue (libass needs a `fontsdir`), not an import one.
 - **Transitions on tracks 2 and up**: kept as the title's own animation when
   they sit on a title's start or end, otherwise listed as skipped.
 
 ### Not brought in yet (always listed in the report)
 - **Colour grades.** Most clips have a Color page version table. The node
-  graphs aren't decoded yet, so imported clips start with no look; RetroCut's
+  graphs aren't decoded yet, so imported clips start with no look; AntonCut's
   Look page (`Grade` on each clip) can grade them after import.
 - **Gaussian Blur and Drop Shadow** (ResolveFX). The 3DS eShop layout is a
   blurred, blown-up copy behind a sharp, shadowed picture; the copy comes in
-  sharp (221 blurs, 219 shadows). RetroCut has no blur or shadow yet.
+  sharp (221 blurs, 219 shadows). AntonCut has no blur or shadow yet.
 - **3D Keyer** (green screen): the subscribe-button clip's green isn't keyed
   out, so its whole picture shows (3 clips).
 - **Dynamic Zoom** where switched on (62 clips across all projects).
 - **Anchor point, pitch and yaw** (ids 45, 46, 48, 49; 5 clips in 2
-  projects): listed per clip with their ids. RetroCut has no anchor or 3D tilt.
+  projects): listed per clip with their ids. AntonCut has no anchor or 3D tilt.
 - **Composite modes** (Screen, Add and so on): none set in any project.
-  Listed if one turns up; RetroCut has no blend modes.
-- **Flip**: never used in any project, so its ids are unknown. RetroCut can
+  Listed if one turns up; AntonCut has no blend modes.
+- **Flip**: never used in any project, so its ids are unknown. AntonCut can
   now draw flips (`Transform.flip`) once a project shows where they're
   stored.
 - Crop softness: never used; listed if found.
@@ -224,7 +224,7 @@ timing were checked exactly.
   rendering from Resolve with alpha (possible through `davinci-resolve-mcp`'s
   render tools while Resolve runs) and bringing in as clips.
 - **A fade from black at the very start** (Dip to Color, "starts on cut", at
-  00:00). RetroCut transitions need a clip on both sides.
+  00:00). AntonCut transitions need a clip on both sides.
 - Speed changes, audio volume and keyframes, markers, AutoSubs captions as
   editable captions (captions made with AutoSubs are Text+ clips and come in
   as titles), and subtitle tracks. None of these were in the three test

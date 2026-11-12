@@ -1,6 +1,6 @@
 [package]
 name = "retrocut-playback"
-description = "RetroCut preview playback: timeline plan, ffmpeg decode, audio clock"
+description = "AntonCut preview playback: timeline plan, ffmpeg decode, audio clock"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-//! RetroCut desktop app (milestone 0): window, pages, library with drag and
+//! AntonCut desktop app (milestone 0): window, pages, library with drag and
 //! drop import, format switcher and the magnetic timeline.
 //!
 //! Milestone 1 adds preview playback with sound (Space to play and pause).
@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 
-// RetroCut's palette: neutral dark greys, an orange accent, a red playhead.
+// AntonCut's palette: neutral dark greys, an orange accent, a red playhead.
 const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
 const PLAYHEAD: Color32 = Color32::from_rgb(235, 64, 58);
 const BG0: Color32 = Color32::from_rgb(15, 15, 17); // viewer and timeline
@@ -187,7 +187,7 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RetroCut")
+            .with_title("AntonCut")
             .with_inner_size([1400.0, 860.0])
             .with_min_inner_size([900.0, 560.0])
             .with_drag_and_drop(true),
@@ -195,7 +195,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "RetroCut",
+        "AntonCut",
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
@@ -397,7 +397,7 @@ impl App {
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             _ => rfd::FileDialog::new()
-                .add_filter("RetroCut project", &["rcproj"])
+                .add_filter("AntonCut project", &["rcproj"])
                 .set_file_name(format!("{}.rcproj", self.project.name))
                 .save_file(),
         };
@@ -777,7 +777,7 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("RetroCut project", &["rcproj"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("AntonCut project", &["rcproj"]).pick_file() {
             self.open(p);
         }
     }
@@ -898,7 +898,7 @@ impl App {
                 p.text(
                     bar.right_center() - Vec2::new(12.0, 0.0),
                     Align2::RIGHT_CENTER,
-                    format!("RetroCut  ·  started in {ms} ms"),
+                    format!("AntonCut  ·  started in {ms} ms"),
                     FontId::proportional(11.0),
                     Color32::from_gray(90),
                 );
@@ -1513,7 +1513,7 @@ impl eframe::App for App {
         self.shortcuts(ctx);
         self.tick(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{}{} — RetroCut",
+            "{}{} — AntonCut",
             self.project.name,
             if self.dirty { " •" } else { "" }
         )));
@@ -1645,7 +1645,7 @@ fn strip(ui: &mut egui::Ui, height: f32, fill: Color32) -> Rect {
     rect
 }
 
-/// RetroCut's own icons, drawn from simple shapes so they stay sharp at any
+/// AntonCut's own icons, drawn from simple shapes so they stay sharp at any
 /// size and need no image files.
 #[derive(Clone, Copy)]
 enum Icon {

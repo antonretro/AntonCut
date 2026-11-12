@@ -1,4 +1,4 @@
-//! Turns a Resolve timeline into a RetroCut project.
+//! Turns a Resolve timeline into a AntonCut project.
 //!
 //! - Video track 1 becomes the magnetic storyline. Empty stretches become
 //!   black "gap" clips so every cut lands on the same frame as in Resolve.
@@ -7,7 +7,7 @@
 //! - Audio that sits exactly under its own video (same file, same place)
 //!   is the clip's linked sound, so it is not added twice.
 //! - Compound clips are opened up; on track 1 they become sections.
-//! - Text titles and Fusion titles become RetroCut titles.
+//! - Text titles and Fusion titles become AntonCut titles.
 //!
 //! Anything that can't be drawn the same is written to the [`Report`].
 
@@ -122,7 +122,7 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Frames from the timeline start -> RetroCut time, exact for whole frames.
+    /// Frames from the timeline start -> AntonCut time, exact for whole frames.
     fn t(&self, frames: f64) -> Time {
         let whole = frames.floor();
         let (num, den) = (self.fps.0 as i128, self.fps.1 as i128);
@@ -192,7 +192,7 @@ fn flatten(seq: &Sequence, out: &mut Vec<Placed>, sections: &mut Vec<String>, re
     }
 }
 
-/// RetroCut's look for a Resolve transition name (from `PrettyType` or the
+/// AntonCut's look for a Resolve transition name (from `PrettyType` or the
 /// Fusion template), and whether it is a close match.
 pub fn transition_kind(name: &str) -> (&'static str, bool) {
     let n = name.to_ascii_lowercase();
@@ -342,7 +342,7 @@ fn fusion_title(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
     let t = tname.to_ascii_lowercase();
     look.anim = if t.contains("slide") || t.contains("lower third") || t.contains("scroll") { Anim::SlideUp } else if t.contains("pop") || t.contains("zoom") { Anim::Pop } else if t.contains("type") { Anim::Typewriter } else { Anim::Fade };
     look.fade_out = true;
-    close.push(format!("{tname}: animation is RetroCut's \"{}\", not the template's own", look.anim.name()));
+    close.push(format!("{tname}: animation is AntonCut's \"{}\", not the template's own", look.anim.name()));
     let text = texts.iter().filter_map(|t| t.text("StyledText")).map(|s| s.trim().to_string()).collect::<Vec<_>>().join("\n");
     Some(TitleOut { text, look, close })
 }
@@ -611,7 +611,7 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     let spans = project.timeline.spans();
     for p in placed.iter().filter(|p| p.item.kind == Kind::Transition) {
         let name = transition_name(&p.item);
-        // A Fusion transition RetroCut has rebuilt from its template's nodes
+        // A Fusion transition AntonCut has rebuilt from its template's nodes
         // (`fusion_fx`), or else the nearest look.
         let rebuilt = template(&p.item).filter(|t| t.contains("/Transitions/")).and_then(|t| retrocut_core::fusion_fx::kind_for_template(&t));
         let (kind, exact) = rebuilt.map_or_else(|| transition_kind(&name), |k| (k, false));
@@ -642,12 +642,12 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             if rebuilt.is_some() {
                 ctx.report.note(Level::Close, at, format!("\"{name}\" rebuilt from its Fusion template's own curves (not yet compared with a Resolve render)"));
             } else if !exact {
-                ctx.report.note(Level::Close, at, format!("\"{name}\" drawn as RetroCut's \"{}\"", retrocut_core::transitions::name_of(kind)));
+                ctx.report.note(Level::Close, at, format!("\"{name}\" drawn as AntonCut's \"{}\"", retrocut_core::transitions::name_of(kind)));
             } else {
                 ctx.report.note(Level::Same, at, format!("\"{name}\""));
             }
             if !centred {
-                ctx.report.note(Level::Close, at, "transition was not centred on its cut in Resolve; RetroCut centres it (same length)");
+                ctx.report.note(Level::Close, at, "transition was not centred on its cut in Resolve; AntonCut centres it (same length)");
             }
             if gapside {
                 ctx.report.note(Level::Close, at, "transition into or out of an empty stretch: blends with black");
@@ -665,7 +665,7 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         };
         let at = Some(ctx.secs(p.start));
         let Some(mut out) = out else {
-            let what = if p.item.kind == Kind::Generator { format!("generator \"{}\" ({}) has no text RetroCut can draw", p.item.name, p.item.pretty) } else { format!("Fusion clip \"{}\" with no Text+ in it (render it from Resolve to keep it)", p.item.name) };
+            let what = if p.item.kind == Kind::Generator { format!("generator \"{}\" ({}) has no text AntonCut can draw", p.item.name, p.item.pretty) } else { format!("Fusion clip \"{}\" with no Text+ in it (render it from Resolve to keep it)", p.item.name) };
             ctx.report.note(Level::Skipped, at, what);
             continue;
         };

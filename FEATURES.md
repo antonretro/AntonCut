@@ -1,4 +1,4 @@
-# RetroCut: every feature Anthony wants, and how it stays easy
+# AntonCut: every feature Anthony wants, and how it stays easy
 
 This is the wish list in one place, grouped by page, with what is done,
 what is next, and how each piece stays simple. [PLAN.md](PLAN.md) has the
@@ -12,7 +12,7 @@ Status: **✅ done** · **🔜 next** · **📋 planned** · **🔬 research fir
 
 Read from all 130 projects in your Resolve library (read-only):
 
-| What | How often | So RetroCut should… |
+| What | How often | So AntonCut should… |
 |---|---|---|
 | Transitions | 3,070 | make transitions one drag, with a favourites shelf |
 | Text+ titles ("Rich") | 1,301 | have a fast title tool with saved looks |
@@ -28,7 +28,7 @@ Read from all 130 projects in your Resolve library (read-only):
 | Media: .mp4 / .wav / .mov / .png / .mp3 | 20.6k / 10k / 5.8k / 1.5k / 0.5k | these import fastest; keep them first-class |
 
 Your biggest project is **Shorts** (4,076 timeline items). Long Shorts
-projects are the stress test RetroCut must stay fast on.
+projects are the stress test AntonCut must stay fast on.
 
 Not read yet: Resolve's own timeline settings (frame rate, size) are kept
 in a private binary format. Your caption settings came from your
@@ -38,7 +38,7 @@ in a private binary format. Your caption settings came from your
 
 ## 2. Pages (Resolve's seven, plus extras)
 
-| RetroCut page | Resolve equivalent | Status |
+| AntonCut page | Resolve equivalent | Status |
 |---|---|---|
 | **Library** | Media | ✅ linked folders, search, recent projects |
 | **Edit** | Cut + Edit | ✅ magnetic timeline, 🔜 trim tools, groups |

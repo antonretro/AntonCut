@@ -1,6 +1,6 @@
 [package]
 name = "retrocut-import"
-description = "Opens projects from other editors (DaVinci Resolve) as RetroCut projects"
+description = "Opens projects from other editors (DaVinci Resolve) as AntonCut projects"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

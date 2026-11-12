@@ -52,7 +52,7 @@ pub enum ProjectError {
     Io(#[from] std::io::Error),
     #[error("the project file is damaged: {0}")]
     Parse(#[from] serde_json::Error),
-    #[error("this project was made by a newer RetroCut (file version {0})")]
+    #[error("this project was made by a newer AntonCut (file version {0})")]
     TooNew(u32),
     #[error("the project file is damaged: {0}")]
     Invalid(String),

@@ -31,6 +31,7 @@ fn home(var: &str) -> Option<PathBuf> {
 impl Settings {
     pub fn file() -> PathBuf {
         let base = home("APPDATA").or_else(|| home("HOME").map(|h| h.join(".config"))).unwrap_or_default();
+        // Still the old name, so settings from before the rename are kept.
         base.join("RetroCut").join("settings.json")
     }
 

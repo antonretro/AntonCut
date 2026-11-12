@@ -1,6 +1,6 @@
 [package]
 name = "retrocut-core"
-description = "RetroCut project and magnetic timeline model"
+description = "AntonCut project and magnetic timeline model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

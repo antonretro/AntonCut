@@ -1,5 +1,5 @@
 //! The Edit page's Inspector (Transform, Cropping, Composite, Dynamic Zoom,
-//! ResolveFX) on a clip, turned into a RetroCut [`Transform`].
+//! ResolveFX) on a clip, turned into a AntonCut [`Transform`].
 //!
 //! In `EffectFiltersBA` each Inspector section is one effect with a fixed
 //! list of slots (an empty slot = the default). Ids were found by scanning
@@ -32,7 +32,7 @@ pub struct Inspector {
 }
 
 /// Size of a `src` picture fitted inside `frame` (as Resolve's default
-/// "scale to fit" and RetroCut both do).
+/// "scale to fit" and AntonCut both do).
 fn fit(src: (u32, u32), frame: (u32, u32)) -> (f32, f32) {
     let (fw, fh) = (frame.0 as f32, frame.1 as f32);
     if src.0 == 0 || src.1 == 0 {
@@ -65,17 +65,17 @@ fn transform(get: &dyn Fn(u64, u64) -> Option<f32>, pw: f32, ph: f32, fw: f32, f
     t.scale = zx;
     t.stretch = zy / zx.max(1e-4);
     t.pos = [get(4, 40).unwrap_or(0.0), -get(4, 41).unwrap_or(0.0)];
-    // Resolve turns anticlockwise for a positive angle; RetroCut clockwise.
+    // Resolve turns anticlockwise for a positive angle; AntonCut clockwise.
     t.rotation = -get(4, 47).unwrap_or(0.0);
     if let Some(o) = get(2, 1) {
         t.opacity = (o / 100.0).clamp(0.0, 1.0);
     }
-    // Resolve measures crops on the frame; RetroCut on the picture.
+    // Resolve measures crops on the frame; AntonCut on the picture.
     let c = |id| get(6, id).unwrap_or(0.0);
     let crop = [c(54) * fw / pw, c(56) * fh / ph, c(55) * fw / pw, c(57) * fh / ph].map(|c| c.clamp(0.0, 0.99));
     if crop.iter().any(|c| *c > 0.0) {
         t.crop = crop;
-        // Resolve leaves the rest of the picture where it was; RetroCut
+        // Resolve leaves the rest of the picture where it was; AntonCut
         // centres what is left, so move it back. (Seen in the 3DS eShop edit:
         // a 400×480 capture cropped to its top screen, zoomed 1.78 and moved
         // down 482 px, which only fills the frame if the crop stays put.)
@@ -171,7 +171,7 @@ pub fn read(effects: &[Effect], src: (u32, u32), frame: (u32, u32)) -> Inspector
             out.keys.push((*f, t, ease));
         }
         if out.keys.iter().any(|k| k.2 != Ease::Linear) {
-            out.close.push("curved Inspector keyframes are drawn with RetroCut's standard ease (the handle lengths aren't read)".into());
+            out.close.push("curved Inspector keyframes are drawn with AntonCut's standard ease (the handle lengths aren't read)".into());
         }
     }
     out
