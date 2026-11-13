@@ -1,4 +1,4 @@
-//! AntonCut desktop app (milestone 0): window, pages, library with drag and
+﻿//! AntonCut desktop app (milestone 0): window, pages, library with drag and
 //! drop import, format switcher and the magnetic timeline.
 //!
 //! Milestone 1 adds preview playback with sound (Space to play and pause).
@@ -7,6 +7,9 @@
 
 mod autosave;
 mod captions_ui;
+mod capture_ui;
+mod check_ui;
+mod cutting_ui;
 mod edit_tools;
 mod fonts;
 mod home;
@@ -17,16 +20,20 @@ mod look_ui;
 mod mcp;
 mod motion_ui;
 mod pages;
+mod prefs_ui;
 mod relink;
 mod resolve_ui;
 mod script_ui;
 mod sections;
 mod titles_ui;
+mod timeline_ui;
 mod transitions_ui;
 mod updates;
 mod settings;
 mod sound_ui;
 mod takes_ui;
+mod theme;
+mod tracks;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};
@@ -39,19 +46,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Instant;
 
-// AntonCut's palette: neutral dark greys, an orange accent, a red playhead.
-const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
-const PLAYHEAD: Color32 = Color32::from_rgb(235, 64, 58);
-const BG0: Color32 = Color32::from_rgb(15, 15, 17); // viewer and timeline
-const BG1: Color32 = Color32::from_rgb(27, 27, 31); // panels
-const BG2: Color32 = Color32::from_rgb(37, 37, 42); // bars and headers
-const LINE: Color32 = Color32::from_rgb(52, 52, 58);
-const TEXT: Color32 = Color32::from_rgb(205, 205, 210);
-const DIM: Color32 = Color32::from_rgb(128, 128, 136);
-const CLIP_VIDEO: Color32 = Color32::from_rgb(58, 108, 172);
-const CLIP_AUDIO: Color32 = Color32::from_rgb(48, 136, 92);
-const CLIP_STILL: Color32 = Color32::from_rgb(138, 92, 176);
-const WAVE: Color32 = Color32::from_rgb(150, 232, 186); // waveform on audio clips
+// Colours live in `theme.rs`; re-exported here so every page can keep
+// writing `crate::ACCENT` and friends.
+pub(crate) use theme::{ACCENT, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, PLAYHEAD, TEXT, WAVE};
 const STILL_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,20 +56,23 @@ enum Page {
     Home,
     Ideas,
     Library,
+    Cutting,
     Script,
     Edit,
     Look,
     Motion,
     Sound,
     Captions,
+    Check,
     Ship,
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, &'static str); 10] = [
+    const ALL: [(Page, &'static str, &'static str); 12] = [
         (Page::Home, "Home", ""),
         (Page::Ideas, "Ideas", ""),
         (Page::Library, "Library", ""),
+        (Page::Cutting, "Cutting Board", ""),
         // In the order a video is made: write and record, clean up the
         // voice (captions and Take Picker), then cut the picture to it.
         (Page::Script, "Script", ""),
@@ -81,6 +81,8 @@ impl Page {
         (Page::Look, "Look", ""),
         (Page::Motion, "Motion", ""),
         (Page::Sound, "Sound", ""),
+        // Watch it all through before it goes out.
+        (Page::Check, "Check", ""),
         (Page::Ship, "Ship", ""),
     ];
 
@@ -89,12 +91,14 @@ impl Page {
             Page::Home => Icon::Home,
             Page::Ideas => Icon::Group,
             Page::Library => Icon::Pool,
+            Page::Cutting => Icon::Blade,
             Page::Script => Icon::Wave,
             Page::Edit => Icon::Edit,
             Page::Look => Icon::Look,
             Page::Motion => Icon::Motion,
             Page::Sound => Icon::Sound,
             Page::Captions => Icon::Captions,
+            Page::Check => Icon::Check,
             Page::Ship => Icon::Ship,
         }
     }
@@ -176,6 +180,10 @@ struct App {
     mark_out: Option<Time>,
     /// Script-to-Voice teleprompter & mic recorder (see `edit_tools.rs`).
     vo: edit_tools::VoiceState,
+    /// Timeline rows, dragging clips between them, right-click menus (see `tracks.rs`).
+    tracks: tracks::State,
+    /// Built-in Game & Audio Recorder (see `capture_ui.rs`).
+    cap: capture_ui::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -225,8 +233,8 @@ fn main() -> eframe::Result {
         "AntonCut",
         options,
         Box::new(move |cc| {
-            style(&cc.egui_ctx);
             captions_ui::install_fonts(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx);
             let (tx, rx) = channel();
             let epoch_live = Arc::new(AtomicU64::new(0));
             let (asset_tx, asset_rx) = asset_worker(cc.egui_ctx.clone(), epoch_live.clone());
@@ -280,6 +288,8 @@ fn main() -> eframe::Result {
                 mark_in: None,
                 mark_out: None,
                 vo: Default::default(),
+                tracks: Default::default(),
+                cap: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -302,7 +312,7 @@ fn main() -> eframe::Result {
             app.t.browsing = flag("--transitions");
             app.ti.browsing = flag("--titles");
             let inspect = flag("--inspect");
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion)] {
+            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion), ("--ideas", Page::Ideas), ("--cutting", Page::Cutting), ("--script", Page::Script), ("--check", Page::Check)] {
                 if flag(name) {
                     app.page = page;
                 }
@@ -335,37 +345,6 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
-}
-
-fn style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG1;
-    v.window_fill = BG2;
-    v.extreme_bg_color = BG0;
-    v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.45);
-    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(48, 48, 54);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(48, 48, 54);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 62, 70);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(72, 72, 80);
-    ctx.set_visuals(v);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(6.0, 4.0);
-        s.spacing.button_padding = Vec2::new(8.0, 3.0);
-        s.spacing.interact_size.y = 22.0;
-        use egui::{FontFamily::Monospace, FontFamily::Proportional, TextStyle};
-        s.text_styles = [
-            (TextStyle::Small, FontId::new(10.5, Proportional)),
-            (TextStyle::Body, FontId::new(12.0, Proportional)),
-            (TextStyle::Button, FontId::new(12.0, Proportional)),
-            (TextStyle::Heading, FontId::new(14.0, Proportional)),
-            (TextStyle::Monospace, FontId::new(12.0, Monospace)),
-        ]
-        .into();
-    });
 }
 
 impl App {
@@ -479,6 +458,10 @@ impl App {
     }
 
     fn append_media(&mut self, id: MediaId) {
+        self.insert_media_at(id, usize::MAX);
+    }
+
+    fn insert_media_at(&mut self, id: MediaId, index: usize) {
         let Some(m) = self.project.media(id).cloned() else { return };
         // The first clip sets the frame rate, unless the user has picked one
         // before. After that it never changes on its own.
@@ -491,7 +474,7 @@ impl App {
             }
         }
         let new = self.edit("Added to timeline", |t| {
-            t.append(m.id, &m.name, Time::ZERO, m.duration, Self::media_len(&m))
+            t.insert(index, m.id, &m.name, Time::ZERO, m.duration, Self::media_len(&m))
         });
         if new.is_some() {
             self.selected = new;
@@ -502,30 +485,107 @@ impl App {
     }
 
     fn connect_media(&mut self, id: MediaId) {
+        let lane = self.project.media(id).map_or(-1, |m| if m.has_video { 1 } else { -1 });
+        self.connect_media_at(id, self.playhead, lane);
+    }
+
+    fn connect_media_at(&mut self, id: MediaId, at: Time, lane: i32) {
         let Some(m) = self.project.media(id).cloned() else { return };
-        let Some(span) = self.project.timeline.span_at(self.playhead) else {
-            self.status = "Put the playhead over a timeline clip first.".into();
+        if self.project.timeline.clips.is_empty() {
+            self.insert_media_at(id, usize::MAX);
+            return;
+        }
+        let spans = self.project.timeline.spans();
+        let clamped = at.max(Time::ZERO);
+        let Some(span) = spans.iter().find(|s| clamped < s.end).or_else(|| spans.last()) else {
+            self.status = "Put a clip on the main timeline first.".into();
             return;
         };
-        let (offset, lane) = (self.playhead - span.start, if m.has_video { 1 } else { -1 });
-        self.edit("Connected at playhead", |t| {
-            t.connect(span.id, offset, m.id, &m.name, Time::ZERO, m.duration, lane)
+        let offset = if clamped >= span.start { clamped - span.start } else { Time::ZERO };
+        let safe_lane = if m.has_video { lane.max(1) } else { lane.min(-1) };
+        let new = self.edit("Connected clip on timeline", |t| {
+            t.connect(span.id, offset, m.id, &m.name, Time::ZERO, m.duration, safe_lane)
         });
+        if new.is_some() {
+            self.selected = new;
+        }
+    }
+
+    /// What dropping `m` on the main track at `at` would do (see
+    /// `tracks::main_drop`), with the free track above worked out.
+    pub(crate) fn main_drop_at(&self, at: Time, m: &MediaItem) -> tracks::MainDrop {
+        let tl = &self.project.timeline;
+        let under = tl.span_at(at).and_then(|s| tl.clips.get(s.index)).and_then(|c| self.project.media(c.media)).map(|u| u.has_video);
+        let taken: Vec<(i32, f64, f64)> = tl
+            .connected
+            .iter()
+            .filter(|c| c.lane > 0)
+            .filter_map(|c| tl.connected_start(c).map(|s| (c.lane, s.secs(), (s + c.duration).secs())))
+            .collect();
+        let lane = tracks::free_lane(&taken, at.secs(), (at + m.duration).secs());
+        tracks::main_drop(m.has_video, m.has_audio, under, lane)
+    }
+
+    /// Lay a file over the main-track clip at `at`, on `lane` above it, and
+    /// say so: the clip underneath keeps playing, sound and all.
+    pub(crate) fn cover_with(&mut self, id: MediaId, at: Time, lane: i32) {
+        let tl = &self.project.timeline;
+        let under = tl.span_at(at).and_then(|s| tl.clips.get(s.index)).map(|c| c.name.clone());
+        let name = self.project.media(id).map(|m| m.name.clone()).unwrap_or_default();
+        self.connect_media_at(id, at, lane);
+        if let Some(under) = under {
+            self.status = format!("Put \"{name}\" over \"{under}\". Its sound keeps playing underneath.");
+        }
     }
 
     fn delete_selected(&mut self) {
         let range = self.selection();
         if range.len() > 1 {
             self.selected = None;
-            self.edit(&format!("Deleted {} clips", range.len()), |t| range.iter().try_for_each(|id| t.remove(*id).map(|_| ())));
+            self.edit(&format!("Deleted {} clips", range.len()), |t| {
+                range.iter().try_for_each(|id| t.remove_keep_unlinked(*id).map(|_| ()))
+            });
             self.playhead = self.playhead.min(self.project.timeline.duration());
             return;
         }
         let Some(id) = self.selected.take() else { return };
         self.edit("Deleted clip", |t| {
-            t.remove(id).map(|_| ()).or_else(|_| t.remove_connected(id).map(|_| ()))
+            t.remove_keep_unlinked(id).map(|_| ()).or_else(|_| t.remove_connected(id).map(|_| ()))
         });
         self.playhead = self.playhead.min(self.project.timeline.duration());
+    }
+
+    pub(crate) fn detach_audio_to_lane(&mut self, id: ClipId, lane: i32) {
+        let Some((media, name, source_in, duration)) = self
+            .project
+            .timeline
+            .clip(id)
+            .map(|c| (c.media, c.name.clone(), c.source_in, c.duration))
+        else {
+            return;
+        };
+        if !self.project.media(media).is_some_and(|m| m.has_audio) {
+            return;
+        }
+        let target_lane = lane.min(-1);
+        let new = self.edit("Detached audio", |t| {
+            let i = t.index_of(id)?;
+            t.clips[i].audio_detached = true;
+            t.clips[i].sound.mute = true;
+            t.connect(id, Time::ZERO, media, &format!("{name} (Audio)"), source_in, duration, target_lane)
+        });
+        if new.is_some() {
+            self.selected = new;
+        }
+    }
+
+    pub(crate) fn delete_storyline_audio(&mut self, id: ClipId) {
+        self.edit("Deleted clip audio (A1)", |t| {
+            let i = t.index_of(id)?;
+            t.clips[i].audio_detached = true;
+            t.clips[i].sound.mute = true;
+            Ok(())
+        });
     }
 
     fn split(&mut self) {
@@ -750,6 +810,12 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.toggle_play();
         }
+        if ctx.input(|i| i.key_pressed(Key::F9)) {
+            self.toggle_game_recording();
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+            self.h.prefs = true;
+        }
         if self.page == Page::Look && ctx.input(|i| i.key_pressed(Key::Backslash)) {
             self.lk.compare = !self.lk.compare;
             self.rev += 1;
@@ -839,7 +905,7 @@ impl App {
         }
         if tool_t {
             self.tool = edit_tools::EditTool::Trim;
-            self.status = "Trim Edit mode (T) — drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide".into();
+            self.status = "Trim Edit mode (T) â€” drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide".into();
         }
         if key_k {
             self.shuttle = 0;
@@ -912,7 +978,7 @@ impl App {
                 self.new_project();
                 ui.close_menu();
             }
-            if ui.button("Open…   Ctrl+O").clicked() {
+            if ui.button("Openâ€¦   Ctrl+O").clicked() {
                 ui.close_menu();
                 self.open_dialog();
             }
@@ -928,7 +994,7 @@ impl App {
                     }
                 }
             });
-            if ui.button("Open DaVinci Resolve project…").on_hover_text("Open a timeline from your Resolve projects (read-only)").clicked() {
+            if ui.button("Open DaVinci Resolve projectâ€¦").on_hover_text("Open a timeline from your Resolve projects (read-only)").clicked() {
                 ui.close_menu();
                 self.open_resolve_dialog();
             }
@@ -936,20 +1002,20 @@ impl App {
                 ui.close_menu();
                 self.save(false);
             }
-            if ui.button("Save as…   Ctrl+Shift+S").clicked() {
+            if ui.button("Save asâ€¦   Ctrl+Shift+S").clicked() {
                 ui.close_menu();
                 self.save(true);
             }
             ui.separator();
-            if ui.button("Import media…").clicked() {
+            if ui.button("Import mediaâ€¦").clicked() {
                 ui.close_menu();
                 self.pick_files(ctx);
             }
-            if ui.button("Import timeline (FCPXML / OTIO / EDL)…").clicked() {
+            if ui.button("Import timeline (FCPXML / OTIO / EDL)â€¦").clicked() {
                 ui.close_menu();
                 self.import_timeline_dialog(ctx);
             }
-            if ui.button("Export timeline (FCPXML / OTIO / EDL)…").clicked() {
+            if ui.button("Export timeline (FCPXML / OTIO / EDL)â€¦").clicked() {
                 ui.close_menu();
                 self.export_timeline_dialog();
             }
@@ -978,6 +1044,20 @@ impl App {
             }
             if ui.button("Add a marker   M").on_hover_text("A marker is also a YouTube chapter").clicked() {
                 self.add_marker_at_playhead();
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Add a video track").on_hover_text("One more empty row above the main track, until the project is closed").clicked() {
+                self.add_track(true);
+                ui.close_menu();
+            }
+            if ui.button("Add an audio track").on_hover_text("One more empty row below the main audio, until the project is closed").clicked() {
+                self.add_track(false);
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Preferencesâ€¦   Ctrl+,").clicked() {
+                self.h.prefs = true;
                 ui.close_menu();
             }
         });
@@ -1009,11 +1089,35 @@ impl App {
             ui.horizontal(|ui| {
                 self.file_menu(ui, ctx);
                 self.help_menu(ui);
+                ui.separator();
+                let rec = self.cap.session.is_some();
+                let label = if rec {
+                    let secs = self.cap.started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+                    format!("■ Stop ({:02}:{:02})", secs / 60, secs % 60)
+                } else {
+                    "● Record (F9)".to_string()
+                };
+                let btn = egui::Button::new(
+                    egui::RichText::new(label)
+                        .size(12.0)
+                        .color(if rec { Color32::WHITE } else { Color32::from_rgb(245, 110, 105) }),
+                )
+                .fill(if rec { Color32::from_rgb(185, 42, 42) } else { BG2 });
+                if ui.add(btn).on_hover_text("Start / stop low-lag GPU game & mic recording (F9)").clicked() {
+                    self.toggle_game_recording();
+                }
+                if ui
+                    .selectable_label(self.cap.open, egui::RichText::new("⚙").size(12.0))
+                    .on_hover_text("Game & Audio Recorder settings")
+                    .clicked()
+                {
+                    self.cap.open = !self.cap.open;
+                }
                 let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let current = self.project.format().name.clone();
                     egui::ComboBox::from_id_salt("format").selected_text(current).width(130.0).show_ui(ui, |ui| {
                         for (i, f) in self.project.formats.iter().enumerate() {
-                            let label = format!("{}   {}×{}", f.name, f.width, f.height);
+                            let label = format!("{}   {}Ã—{}", f.name, f.width, f.height);
                             ui.selectable_value(&mut self.project.active_format, i, label);
                         }
                     });
@@ -1028,7 +1132,7 @@ impl App {
             ui.painter().text(
                 bar.center(),
                 Align2::CENTER_CENTER,
-                format!("{}{}", self.project.name, if self.dirty { "  •  edited" } else { "" }),
+                format!("{}{}", self.project.name, if self.dirty { "  â€¢  edited" } else { "" }),
                 FontId::proportional(12.5),
                 TEXT,
             );
@@ -1039,11 +1143,13 @@ impl App {
     fn bottom_bar(&mut self, ctx: &egui::Context) {
         let pages = egui::TopBottomPanel::bottom("pages").exact_height(46.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
             let bar = ui.max_rect();
-            const W: f32 = 70.0;
-            let x0 = bar.center().x - W * Page::ALL.len() as f32 / 2.0;
+            // Wide enough for "Cutting Board", narrower when the window is small
+            // so every tab stays on screen.
+            let tab = (bar.width() / Page::ALL.len() as f32).min(96.0);
+            let x0 = bar.center().x - tab * Page::ALL.len() as f32 / 2.0;
             let p = ui.painter().clone();
             p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, LINE));
-            let status = if self.pending > 0 { format!("Importing {}…", self.pending) } else { self.status.clone() };
+            let status = if self.pending > 0 { format!("Importing {}â€¦", self.pending) } else { self.status.clone() };
             p.with_clip_rect(Rect::from_min_max(bar.min, Pos2::new(x0 - 12.0, bar.max.y))).text(
                 bar.left_center() + Vec2::new(12.0, 0.0),
                 Align2::LEFT_CENTER,
@@ -1055,22 +1161,24 @@ impl App {
                 p.text(
                     bar.right_center() - Vec2::new(12.0, 0.0),
                     Align2::RIGHT_CENTER,
-                    format!("AntonCut  ·  started in {ms} ms"),
+                    format!("AntonCut  Â·  started in {ms} ms"),
                     FontId::proportional(11.0),
                     Color32::from_gray(90),
                 );
             }
             for (i, (page, name, _)) in Page::ALL.into_iter().enumerate() {
-                let rect = Rect::from_min_size(Pos2::new(x0 + i as f32 * W, bar.top()), Vec2::new(W, bar.height()));
+                let rect = Rect::from_min_size(Pos2::new(x0 + i as f32 * tab, bar.top()), Vec2::new(tab, bar.height()));
                 let resp = ui.interact(rect, ui.id().with(("page", i)), Sense::click());
                 let on = self.page == page;
                 let colour = if on { Color32::WHITE } else if resp.hovered() { TEXT } else { DIM };
                 if on {
-                    p.rect_filled(rect.shrink2(Vec2::new(4.0, 0.0)), 0.0, Color32::from_white_alpha(10));
-                    p.line_segment(
-                        [rect.left_top() + Vec2::new(4.0, 1.0), rect.right_top() + Vec2::new(-4.0, 1.0)],
-                        Stroke::new(2.0_f32, ACCENT),
-                    );
+                    // A faint accent wash under a solid accent bar, so the
+                    // current page reads at a glance.
+                    let tile = rect.shrink2(Vec2::new(3.0, 0.0));
+                    p.rect_filled(tile, 0.0, ACCENT.linear_multiply(0.10));
+                    p.rect_filled(Rect::from_min_size(tile.min, Vec2::new(tile.width(), 2.5)), 0.0, ACCENT);
+                } else if resp.hovered() {
+                    p.rect_filled(rect.shrink2(Vec2::new(3.0, 0.0)), 0.0, theme::HOVER);
                 }
                 let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
                 paint_icon(&p, page.icon(), icon, if on { ACCENT } else { colour });
@@ -1085,8 +1193,8 @@ impl App {
 
     /// Media pool: a searchable grid of everything imported.
     fn media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let head = strip(ui, 26.0, BG2);
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Media Pool", FontId::proportional(12.0), TEXT);
+        let head = strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Media Pool");
         let import = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(26.0, 22.0));
         if icon_at(ui, import, "import", Icon::Import, "Import media", true, false) {
             self.pick_files(ctx);
@@ -1104,7 +1212,13 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                     for m in self.project.media.iter().filter(|m| m.name.to_lowercase().contains(&filter)) {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(124.0, 92.0), Sense::click());
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(124.0, 92.0), Sense::click_and_drag());
+                        if resp.drag_started() {
+                            resp.dnd_set_drag_payload(tracks::MediaDrag(m.id));
+                        }
+                        if resp.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        }
                         let p = ui.painter();
                         let thumb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 70.0));
                         let (tint, icon) = if m.still {
@@ -1157,7 +1271,7 @@ impl App {
                         }
                         let mut tip = m.path.display().to_string();
                         if m.has_video {
-                            tip += &format!("\n{}×{}", m.width, m.height);
+                            tip += &format!("\n{}Ã—{}", m.width, m.height);
                             if !m.still {
                                 tip += &format!("  {:.2} fps{}", m.fps, if m.vfr { " (variable)" } else { "" });
                             }
@@ -1188,7 +1302,7 @@ impl App {
         p.text(
             head.right_center() - Vec2::new(10.0, 0.0),
             Align2::RIGHT_CENTER,
-            format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound device" }),
+            format!("{}  Â·  {}Ã—{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  Â·  no sound device" }),
             FontId::proportional(11.0),
             DIM,
         );
@@ -1253,493 +1367,6 @@ impl App {
         }
     }
 
-    /// Compact tool strip between the viewer and the timeline.
-    fn timeline_tools(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let lib = self.lib_selected;
-                if icon_btn(ui, Icon::Append, "Add the selected media to the end of the timeline", lib.is_some(), false) {
-                    self.append_media(lib.unwrap());
-                }
-                if icon_btn(ui, Icon::Connect, "Connect the selected media at the playhead (video above, audio below)", lib.is_some(), false) {
-                    self.connect_media(lib.unwrap());
-                }
-                if icon_btn(ui, Icon::Link, "Link the selected sound to the selected clip: it trims and splits with the picture. On a connected clip: link or unlink it (Ctrl+Alt+L)", self.selected.is_some(), false) {
-                    let on_connected = self.selected.is_some_and(|id| self.project.timeline.connected.iter().any(|c| c.id == id));
-                    if on_connected { self.toggle_link() } else { self.link_sound() }
-                }
-                if icon_btn(ui, Icon::Group, "Group the selected clips into a section (G). Shift+click to select several", self.selected.is_some(), false) {
-                    self.group_selection();
-                }
-                let cuts = self.project.timeline.clips.len() > 1;
-                if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T): at both ends of the selected clip, or on the cut nearest the playhead. More in the Transitions tab", cuts, false) {
-                    self.add_default_transition();
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if icon_btn(ui, Icon::Blade, "Split at the playhead (B)", true, false) {
-                    self.split();
-                }
-                let sel = self.selected.is_some();
-                if icon_btn(ui, Icon::Trash, "Delete the selected clip (Del). Later clips close the space", sel, false) {
-                    self.delete_selected();
-                }
-                if icon_btn(ui, Icon::Left, "Move the clip earlier (Alt+Left)", sel, false) {
-                    self.nudge(-1);
-                }
-                if icon_btn(ui, Icon::Right, "Move the clip later (Alt+Right)", sel, false) {
-                    self.nudge(1);
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if ui.selectable_label(self.tool == edit_tools::EditTool::Select, "Select (A)").clicked() {
-                    self.tool = edit_tools::EditTool::Select;
-                }
-                if ui.selectable_label(self.tool == edit_tools::EditTool::Trim, "Trim (T)").on_hover_text("Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
-                    self.tool = edit_tools::EditTool::Trim;
-                }
-                if ui.small_button("Marker (M)").on_hover_text("Add a marker / YouTube chapter at the playhead").clicked() {
-                    self.add_marker_at_playhead();
-                }
-                if ui.small_button("Script & Voice").on_hover_text("Go to the Script page: write or open your script and record the voiceover").clicked() {
-                    self.page = Page::Script;
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(), false) {
-                    self.undo();
-                }
-                if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", self.history.can_redo(), false) {
-                    self.redo();
-                }
-                self.transition_controls(ui);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_btn(ui, Icon::Plus, "Zoom in", true, false) {
-                        self.px_per_sec = (self.px_per_sec * 1.4).min(400.0);
-                    }
-                    ui.spacing_mut().slider_width = 110.0;
-                    ui.add(egui::Slider::new(&mut self.px_per_sec, 4.0..=400.0).logarithmic(true).show_value(false));
-                    if icon_btn(ui, Icon::Minus, "Zoom out", true, false) {
-                        self.px_per_sec = (self.px_per_sec / 1.4).max(4.0);
-                    }
-                });
-            });
-        });
-    }
-
-    /// Timeline: track headers on the left, ruler and lanes on the right.
-    ///
-    /// The magnetic storyline is drawn as V1 (picture) and A1 (its sound).
-    /// Connected clips sit on V2 (video) and A2 (music and voiceover).
-    fn timeline(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        self.timeline_tools(ui);
-        const HEAD: f32 = 124.0;
-        const RULER: f32 = 28.0;
-        const SECT: f32 = 20.0;
-        const TITLES: f32 = 24.0;
-        // (short name, long name, height)
-        const TRACKS: [(&str, &str, f32); 4] =
-            [("V2", "Overlay", 32.0), ("V1", "Main", 46.0), ("A1", "Main audio", 40.0), ("A2", "Music & VO", 32.0)];
-        let lane_bg = [Color32::from_rgb(21, 21, 24), Color32::from_rgb(25, 25, 29), Color32::from_rgb(21, 21, 24), Color32::from_rgb(19, 19, 22)];
-        let pps = self.px_per_sec;
-        let total = self.project.timeline.duration().secs() as f32;
-        let height = ui.available_height().max(190.0);
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-
-            // Track headers, fixed while the lanes scroll.
-            let (hr, hp) = ui.allocate_painter(Vec2::new(HEAD, height), Sense::hover());
-            let h = hr.rect;
-            hp.rect_filled(h, 0.0, BG1);
-            let corner = Rect::from_min_size(h.min, Vec2::new(HEAD, RULER));
-            hp.rect_filled(corner, 0.0, BG2);
-            hp.text(corner.center(), Align2::CENTER_CENTER, self.playhead.timecode(), FontId::monospace(15.0), Color32::WHITE);
-            let sect = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER), Vec2::new(HEAD, SECT));
-            hp.rect_filled(sect, 0.0, Color32::from_rgb(23, 23, 27));
-            hp.text(sect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(10.5), DIM);
-            let trow = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER + SECT), Vec2::new(HEAD, TITLES));
-            hp.rect_filled(trow, 0.0, Color32::from_rgb(22, 20, 26));
-            let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, trow.center().y), Vec2::new(26.0, 17.0));
-            hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
-            hp.text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(10.5), Color32::WHITE);
-            hp.text(Pos2::new(trow.left() + 40.0, trow.center().y), Align2::LEFT_CENTER, "Titles", FontId::proportional(11.0), TEXT);
-            let mut y = h.top() + RULER + SECT + TITLES;
-            for (short, long, th) in TRACKS {
-                let row = Rect::from_min_size(Pos2::new(h.left(), y), Vec2::new(HEAD, th));
-                hp.line_segment([row.left_top(), row.right_top()], Stroke::new(1.0_f32, LINE));
-                let badge = Rect::from_center_size(Pos2::new(row.left() + 20.0, row.center().y), Vec2::new(26.0, 17.0));
-                let video = short.starts_with('V');
-                hp.rect_filled(badge, 3.0, if video { CLIP_VIDEO } else { CLIP_AUDIO }.linear_multiply(0.55));
-                hp.text(badge.center(), Align2::CENTER_CENTER, short, FontId::proportional(10.5), Color32::WHITE);
-                hp.text(Pos2::new(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, long, FontId::proportional(11.0), TEXT);
-                y += th;
-            }
-            hp.line_segment([Pos2::new(h.left(), y), Pos2::new(h.right(), y)], Stroke::new(1.0_f32, LINE));
-            hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
-
-            let mut lanes_area = egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink(false);
-            if let Some(x) = self.s.scroll_to.take() {
-                lanes_area = lanes_area.horizontal_scroll_offset(x);
-            }
-            lanes_area.show(ui, |ui| {
-                self.s.view_width = ui.clip_rect().width();
-                let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), height);
-                let view = ui.clip_rect();
-                let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
-                let o = resp.rect.min;
-                let x_of = |t: Time| o.x + t.secs() as f32 * pps;
-                p.rect_filled(resp.rect, 0.0, BG0);
-
-                // Lanes.
-                let mut tops = [0.0f32; 4];
-                let mut y = o.y + RULER + SECT + TITLES;
-                for (i, (_, _, th)) in TRACKS.into_iter().enumerate() {
-                    tops[i] = y;
-                    let lane = Rect::from_min_max(Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y + th));
-                    p.rect_filled(lane, 0.0, lane_bg[i]);
-                    p.line_segment([lane.left_top(), lane.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43)));
-                    y += th;
-                }
-                p.line_segment([Pos2::new(o.x, y), Pos2::new(resp.rect.max.x, y)], Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43)));
-                let lane_rect = |i: usize, a: Time, b: Time| {
-                    Rect::from_min_max(Pos2::new(x_of(a), tops[i]), Pos2::new(x_of(b), tops[i] + TRACKS[i].2))
-                };
-
-                // Ruler: labelled ticks about 90 px apart, with 4 small ticks between.
-                let ruler = Rect::from_min_size(o, Vec2::new(size.x, RULER));
-                p.rect_filled(ruler, 0.0, BG1);
-                p.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0_f32, LINE));
-                let step = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0]
-                    .into_iter()
-                    .find(|s| s * pps >= 90.0)
-                    .unwrap_or(1800.0);
-                let mut n = 0;
-                while o.x + n as f32 * step / 5.0 * pps < resp.rect.max.x {
-                    let x = o.x + n as f32 * step / 5.0 * pps;
-                    let major = n % 5 == 0;
-                    let top = ruler.bottom() - if major { 12.0 } else { 5.0 };
-                    p.line_segment([Pos2::new(x, top), Pos2::new(x, ruler.bottom())], Stroke::new(1.0_f32, Color32::from_gray(if major { 110 } else { 62 })));
-                    if major {
-                        p.text(
-                            Pos2::new(x + 4.0, ruler.top() + 4.0),
-                            Align2::LEFT_TOP,
-                            Time::from_secs((n as f32 * step / 5.0) as f64).timecode(),
-                            FontId::monospace(10.0),
-                            Color32::from_gray(150),
-                        );
-                    }
-                    n += 1;
-                }
-
-                let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
-                let shift = ui.input(|i| i.modifiers.shift);
-                let alt = ui.input(|i| i.modifiers.alt);
-                let sel = self.selection();
-
-                // Edge-drag trimming (Ripple, Roll, Slip, Slide) on storyline clips.
-                let edge_px = 7.0f32;
-                let spans_now = self.project.timeline.spans();
-                if let Some(hover) = ui.ctx().pointer_hover_pos().filter(|pos| pos.y >= tops[1] && pos.y <= tops[2] + TRACKS[2].2) {
-                    for s in &spans_now {
-                        let lx = x_of(s.start);
-                        let rx = x_of(s.end);
-                        if (hover.x - lx).abs() <= edge_px && s.index > 0 && self.tool == edit_tools::EditTool::Trim {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                            break;
-                        } else if (hover.x - lx).abs() <= edge_px || (hover.x - rx).abs() <= edge_px {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                            break;
-                        }
-                    }
-                }
-                if resp.drag_started() {
-                    if let Some(pos) = resp.interact_pointer_pos().filter(|pos| pos.y >= tops[1] && pos.y <= tops[2] + TRACKS[2].2) {
-                        for s in &spans_now {
-                            let lx = x_of(s.start);
-                            let rx = x_of(s.end);
-                            let kind = if (pos.x - lx).abs() <= edge_px {
-                                if s.index > 0 && self.tool == edit_tools::EditTool::Trim {
-                                    Some((edit_tools::TrimKind::Roll, self.project.timeline.clips[s.index - 1].id))
-                                } else {
-                                    Some((edit_tools::TrimKind::RippleStart, s.id))
-                                }
-                            } else if (pos.x - rx).abs() <= edge_px {
-                                if s.index + 1 < spans_now.len() && self.tool == edit_tools::EditTool::Trim {
-                                    Some((edit_tools::TrimKind::Roll, s.id))
-                                } else {
-                                    Some((edit_tools::TrimKind::RippleEnd, s.id))
-                                }
-                            } else if pos.x > lx + edge_px && pos.x < rx - edge_px && alt {
-                                let k = if shift { edit_tools::TrimKind::Slide } else { edit_tools::TrimKind::Slip };
-                                Some((k, s.id))
-                            } else {
-                                None
-                            };
-                            if let Some((kind, clip_id)) = kind {
-                                self.trim_drag = Some(edit_tools::TrimDrag {
-                                    kind,
-                                    clip_id,
-                                    start_x: pos.x,
-                                    snapshot: self.project.timeline.clone(),
-                                });
-                                break;
-                            }
-                        }
-                    }
-                }
-                if resp.dragged() {
-                    if let (Some(drag), Some(pos)) = (&self.trim_drag, resp.interact_pointer_pos()) {
-                        let dt = Time::from_secs(((pos.x - drag.start_x) / pps) as f64);
-                        let mut next = drag.snapshot.clone();
-                        let res = match drag.kind {
-                            edit_tools::TrimKind::RippleStart => next.trim_start(drag.clip_id, dt),
-                            edit_tools::TrimKind::RippleEnd => next.trim_end(drag.clip_id, dt),
-                            edit_tools::TrimKind::Roll => next.roll_edit(drag.clip_id, dt),
-                            edit_tools::TrimKind::Slip => next.slip_clip(drag.clip_id, dt),
-                            edit_tools::TrimKind::Slide => next.slide_clip(drag.clip_id, dt),
-                        };
-                        if res.is_ok() {
-                            self.project.timeline = next;
-                            self.rev += 1;
-                            self.status = format!("{} {:+.2}s", drag.kind.label(), dt.secs());
-                        }
-                    }
-                }
-                if resp.drag_stopped() {
-                    if let Some(drag) = self.trim_drag.take() {
-                        if self.project.timeline != drag.snapshot {
-                            self.history.record(drag.snapshot);
-                            self.dirty = true;
-                            self.rev += 1;
-                        }
-                    }
-                }
-                let sect_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER), Vec2::new(size.x, SECT));
-                let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT + TITLES), resp.rect.max);
-                let title_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER + SECT), Vec2::new(size.x, TITLES));
-                let section_hit = self.paint_sections(&p, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
-                let mut hit: Option<ClipId> = None;
-                let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
-                    let r = lane.shrink2(Vec2::new(0.5, 2.0));
-                    p.rect_filled(r, 3.0, fill);
-                    // Darker title band along the top of the clip.
-                    let band = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(15.0)));
-                    p.rect_filled(band, 3.0, Color32::from_black_alpha(70));
-                    let edge = if selected { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
-                    p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
-                    p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
-                        r.left_top() + Vec2::new(6.0, 1.5),
-                        Align2::LEFT_TOP,
-                        name,
-                        FontId::proportional(10.5),
-                        Color32::WHITE,
-                    );
-                };
-
-                // Fades as slopes and the volume change as a number on sound clips.
-                let sound_marks = |r: Rect, s: &retrocut_core::Sound| {
-                    let body = clip_body(r);
-                    let line = Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
-                    if s.fade_in > 0.0 {
-                        let x = (body.left() + s.fade_in * pps).min(body.right());
-                        p.line_segment([body.left_bottom(), Pos2::new(x, body.top())], line);
-                    }
-                    if s.fade_out > 0.0 {
-                        let x = (body.right() - s.fade_out * pps).max(body.left());
-                        p.line_segment([Pos2::new(x, body.top()), body.right_bottom()], line);
-                    }
-                    let label = if s.mute { Some("muted".to_string()) } else if s.gain_db != 0.0 { Some(format!("{:+.0} dB", s.gain_db)) } else { None };
-                    let label = match (label, s.duck) {
-                        (Some(l), true) => Some(format!("{l} · ducks")),
-                        (None, true) => Some("ducks".into()),
-                        (l, false) => l,
-                    };
-                    if let Some(l) = label.filter(|_| r.width() > 50.0) {
-                        p.with_clip_rect(r).text(r.right_top() + Vec2::new(-6.0, 1.5), Align2::RIGHT_TOP, l, FontId::proportional(10.0), Color32::WHITE);
-                    }
-                };
-                // Keyframes as small diamonds along the bottom of the clip.
-                let keys = |r: Rect, m: &retrocut_core::Motion| {
-                    for k in &m.keys {
-                        let x = r.left() + k.at.secs() as f32 * pps;
-                        if x >= r.left() - 1.0 && x <= r.right() + 1.0 {
-                            let c = Pos2::new(x.clamp(r.left() + 4.0, r.right() - 4.0), r.bottom() - 7.0);
-                            let d = 4.0;
-                            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)], Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK)));
-                        }
-                    }
-                };
-                // A small colour dot on clips that have a look.
-                let graded = |r: Rect| {
-                    if r.width() > 24.0 {
-                        let c = Pos2::new(r.right() - 9.0, r.top() + 9.0);
-                        p.circle(c, 4.0, ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
-                    }
-                };
-                // Storyline: picture on V1, its sound on A1, always edge to edge.
-                for s in self.project.timeline.spans() {
-                    let c = &self.project.timeline.clips[s.index];
-                    let (video, audio, still, secs) = match self.project.media(c.media) {
-                        Some(m) => (m.has_video, m.has_audio, m.still, m.duration.secs()),
-                        None => (true, false, false, 0.0),
-                    };
-                    let on = sel.contains(&c.id);
-                    for (lane, show, fill) in [(1, video, if still { CLIP_STILL } else { CLIP_VIDEO }), (2, audio, CLIP_AUDIO)] {
-                        if show {
-                            let rect = lane_rect(lane, s.start, s.end);
-                            draw(rect, &c.name, fill, on);
-                            if lane == 1 && !c.grade.is_neutral() {
-                                graded(rect);
-                            }
-                            if lane == 1 {
-                                keys(rect, &c.motion);
-                            }
-                            if lane == 2 && !c.sound.is_neutral() {
-                                sound_marks(rect, &c.sound);
-                            }
-                            let body = clip_body(rect);
-                            if lane == 1 {
-                                if let Some(strip) = self.strips.get(&c.media) {
-                                    paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
-                                }
-                            } else if let Some(peaks) = self.waves.get(&c.media) {
-                                paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
-                            }
-                            if click.is_some_and(|pos| rect.contains(pos)) {
-                                hit = Some(c.id);
-                            }
-                        }
-                    }
-                }
-                // Connected clips: video on V2, sound on A2, with a short
-                // stem showing where they are attached.
-                for c in &self.project.timeline.connected {
-                    let Some(start) = self.project.timeline.connected_start(c) else { continue };
-                    let m = self.project.media(c.media);
-                    let above = c.lane > 0 && m.is_some_and(|m| m.has_video);
-                    let fill = match m {
-                        Some(m) if m.still => CLIP_STILL,
-                        Some(m) if !m.has_video => CLIP_AUDIO,
-                        _ => CLIP_VIDEO,
-                    };
-                    let rect = lane_rect(if above { 0 } else { 3 }, start, start + c.duration);
-                    // A linked clip lights up with its picture.
-                    let on = self.selected == Some(c.id) || (c.linked && sel.contains(&c.anchor));
-                    draw(rect, &c.name, fill.linear_multiply(0.85), on);
-                    if above && !c.grade.is_neutral() {
-                        graded(rect);
-                    }
-                    if above {
-                        keys(rect, &c.motion);
-                    }
-                    if !above && !c.sound.is_neutral() {
-                        sound_marks(rect, &c.sound);
-                    }
-                    if c.linked && rect.width() > 30.0 {
-                        let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));
-                        paint_icon(&p, Icon::Link, mark, Color32::WHITE);
-                    }
-                    let body = clip_body(rect);
-                    if above {
-                        if let Some(strip) = self.strips.get(&c.media) {
-                            let secs = m.map_or(0.0, |m| m.duration.secs());
-                            paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
-                        }
-                    } else if let Some(peaks) = self.waves.get(&c.media) {
-                        paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
-                    }
-                    let x = rect.left() + 1.0;
-                    let stem = if above { [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() + 3.0)] } else { [Pos2::new(x, rect.top() - 3.0), Pos2::new(x, rect.top() + 2.0)] };
-                    p.line_segment(stem, Stroke::new(2.0_f32, Color32::from_gray(200)));
-                    if click.is_some_and(|pos| rect.contains(pos)) {
-                        hit = Some(c.id);
-                    }
-                }
-
-                // Transitions sit over their cuts, on top of the clips.
-                let rows = [(tops[1], TRACKS[1].2), (tops[2], TRACKS[2].2)];
-                let transition_hit = self.paint_transitions(&p, rows, x_of, click.filter(|_| resp.clicked()));
-                let title_hit = self.paint_title_row(&p, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
-                // A transition dragged from the browser lands on the nearest cut.
-                let time_at = |x: f32| Time::from_secs(((x - o.x) / pps).max(0.0) as f64);
-                if resp.dnd_hover_payload::<transitions_ui::Dragged>().is_some() {
-                    if let Some(pos) = ui.ctx().pointer_hover_pos() {
-                        if let Some((_, cut)) = self.project.timeline.cut_near(time_at(pos.x)) {
-                            self.paint_drop_target(&p, x_of(cut), tops[0], tops[3] + TRACKS[3].2);
-                        }
-                    }
-                }
-                if let Some(dropped) = resp.dnd_release_payload::<titles_ui::TitleDrag>() {
-                    let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
-                    self.add_title_at(dropped.0, at);
-                } else if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
-                    let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
-                    if let Some((clip, _)) = self.project.timeline.cut_near(at) {
-                        self.apply_transition(clip, &dropped.0);
-                    }
-                } else if let Some(id) = section_hit {
-                    self.jump_to_group(id, resp.double_clicked());
-                } else if let Some(id) = title_hit {
-                    self.select_title(id, resp.double_clicked());
-                } else if let Some(id) = transition_hit {
-                    self.t.selected = Some(id);
-                    self.ti.selected = None;
-                    self.selected = None;
-                } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none()) {
-                    let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
-                    self.seek(Time::from_secs(secs as f64));
-                    if resp.clicked() {
-                        self.click_clip(hit, shift);
-                        self.t.selected = None;
-                        self.ti.selected = None;
-                    }
-                }
-
-                // Markers along the bottom of the ruler.
-                for mk in &self.project.timeline.markers {
-                    let mx = x_of(mk.at);
-                    let flag = [
-                        Pos2::new(mx, ruler.bottom() - 10.0),
-                        Pos2::new(mx + 6.0, ruler.bottom() - 6.0),
-                        Pos2::new(mx, ruler.bottom()),
-                    ];
-                    p.add(egui::Shape::convex_polygon(flag.to_vec(), Color32::from_rgb(80, 200, 255), Stroke::NONE));
-                }
-
-                // Playhead: red line with a marker on the ruler.
-                let x = x_of(self.playhead);
-                p.line_segment([Pos2::new(x, o.y + 10.0), Pos2::new(x, resp.rect.max.y)], Stroke::new(1.5_f32, PLAYHEAD));
-                p.add(egui::Shape::convex_polygon(
-                    vec![
-                        Pos2::new(x - 6.0, o.y + 2.0),
-                        Pos2::new(x + 6.0, o.y + 2.0),
-                        Pos2::new(x + 6.0, o.y + 10.0),
-                        Pos2::new(x, o.y + 17.0),
-                        Pos2::new(x - 6.0, o.y + 10.0),
-                    ],
-                    PLAYHEAD,
-                    Stroke::NONE,
-                ));
-
-                if self.project.timeline.clips.is_empty() {
-                    p.text(
-                        Pos2::new(o.x + 16.0, tops[1] + TRACKS[1].2 * 0.5),
-                        Align2::LEFT_CENTER,
-                        "Double-click a clip in the media pool to start the timeline.",
-                        FontId::proportional(12.5),
-                        Color32::from_gray(105),
-                    );
-                }
-            });
-        });
-    }
 }
 
 impl eframe::App for App {
@@ -1778,14 +1405,15 @@ impl eframe::App for App {
         self.shortcuts(ctx);
         self.tick(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{}{} — AntonCut",
+            "{}{} â€” AntonCut",
             self.project.name,
-            if self.dirty { " •" } else { "" }
+            if self.dirty { " â€¢" } else { "" }
         )));
 
         self.top_bar(ctx);
         self.bottom_bar(ctx);
         self.resolve_windows(ctx);
+        self.capture_windows(ctx);
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {
@@ -1886,8 +1514,10 @@ impl eframe::App for App {
             Page::Home => self.home_page(ctx),
             Page::Ideas => self.ideas_page(ctx),
             Page::Library => self.library_page(ctx),
+            Page::Cutting => self.cutting_page(ctx),
             Page::Script => self.script_page(ctx),
             Page::Captions => self.captions_page(ctx),
+            Page::Check => self.check_page(ctx),
             Page::Ship => {
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
             }
@@ -1952,6 +1582,7 @@ enum Icon {
     Group,
     Transition,
     Home,
+    Check,
 }
 
 fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
@@ -2096,6 +1727,11 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
             fill(0.36, 0.45, 0.64, 0.9);
             fill(0.7, 0.45, 0.98, 0.9);
         }
+        Icon::Check => {
+            // A tick.
+            line((0.06, 0.52), (0.38, 0.84));
+            line((0.38, 0.84), (0.94, 0.16));
+        }
         Icon::Picture => {
             frame(0.02, 0.12, 0.98, 0.88);
             poly(&[(0.14, 0.76), (0.42, 0.4), (0.7, 0.76)]);
@@ -2109,29 +1745,66 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
 fn icon_at(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: Icon, tip: &str, enabled: bool, on: bool) -> bool {
     let resp = ui.interact(rect, ui.id().with(id), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
-    if enabled && resp.hovered() {
-        p.rect_filled(rect, 3.0, Color32::from_white_alpha(20));
+    let radius = theme::RADIUS_SMALL;
+    if enabled && resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, radius, theme::PRESS);
+    } else if enabled && resp.hovered() {
+        p.rect_filled(rect, radius, theme::HOVER);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, theme::FOCUS), StrokeKind::Inside);
     }
     let colour = if !enabled {
-        Color32::from_gray(76)
+        theme::ICON_OFF
     } else if on {
         ACCENT
     } else if resp.hovered() {
         Color32::WHITE
     } else {
-        Color32::from_gray(188)
+        theme::ICON
     };
-    let side = (rect.width().min(rect.height()) - 9.0).max(8.0);
+    let side = (rect.width().min(rect.height()) - 8.0).max(8.0);
     paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(side)), colour);
     let clicked = resp.clicked();
     resp.on_hover_text(tip);
     enabled && clicked
 }
 
-/// An icon button placed by the normal layout.
+/// An icon button placed by the normal layout, toolbar height.
 fn icon_btn(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, on: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(theme::TOOL_H + 2.0, theme::TOOL_H), Sense::hover());
     icon_at(ui, rect, tip, icon, tip, enabled, on)
+}
+
+/// A flat text button the same height and style as `icon_btn`, so a toolbar
+/// mixing words and icons lines up. `on` fills it with the accent.
+fn tool_text(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let font = FontId::proportional(theme::FONT_BODY);
+    let width = ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width + 2.0 * theme::TOOL_PAD, theme::TOOL_H), Sense::click());
+    let p = ui.painter();
+    let radius = theme::RADIUS_SMALL;
+    if on {
+        p.rect_filled(rect, radius, ACCENT.linear_multiply(0.45));
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, ACCENT.linear_multiply(0.8)), StrokeKind::Inside);
+    } else if resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, radius, theme::PRESS);
+    } else if resp.hovered() {
+        p.rect_filled(rect, radius, theme::HOVER);
+    }
+    if resp.has_focus() {
+        p.rect_stroke(rect, radius, Stroke::new(1.0_f32, theme::FOCUS), StrokeKind::Inside);
+    }
+    let colour = if on || resp.hovered() { Color32::WHITE } else { theme::ICON };
+    p.text(rect.center(), Align2::CENTER_CENTER, label, font, colour);
+    resp
+}
+
+/// A short vertical rule between groups of toolbar buttons.
+fn tool_gap(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(13.0, theme::TOOL_H), Sense::hover());
+    let x = rect.center().x.round() + 0.5;
+    ui.painter().line_segment([Pos2::new(x, rect.top() + 5.0), Pos2::new(x, rect.bottom() - 5.0)], Stroke::new(1.0_f32, LINE));
 }
 
 // ---- thumbnails and waveforms --------------------------------------------

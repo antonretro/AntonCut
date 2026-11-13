@@ -23,6 +23,7 @@ except Exception as e:
 path, model = sys.argv[1], sys.argv[2]
 # ffmpeg reads the sound, so any file AntonCut can play can be transcribed.
 import subprocess, numpy
+out({"status": "Extracting audio with FFmpeg…"})
 raw = subprocess.run([sys.argv[4], "-v", "error", "-nostdin", "-i", path, "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
 audio = numpy.frombuffer(raw, dtype=numpy.float32)
@@ -30,14 +31,17 @@ if audio.size == 0:
     out({"error": "no sound could be read from this file"}); sys.exit(0)
 def load(device, kind):
     try:
+        out({"status": f"Loading Whisper model ({model}) on {device.upper()}…"})
         return WhisperModel(model, device=device, compute_type=kind, local_files_only=True)
     except Exception:
+        out({"status": f"Downloading Whisper model ({model}) — first run may take a few minutes…"})
         return WhisperModel(model, device=device, compute_type=kind)  # first use: download it
 last = None
 tries = (("cuda", "float16"), ("cpu", "int8"))
 for device, kind in (tries if sys.argv[3] == "auto" else tries[1:]):
     try:
         m = load(device, kind)
+        out({"status": f"Transcribing speech on {device.upper()}…"})
         segs, info = m.transcribe(audio, word_timestamps=True, vad_filter=True)
         out({"restart": True, "device": device})
         for s in segs:
@@ -57,18 +61,33 @@ const SETUP: &str = "Speech to text needs Python with the faster-whisper package
 
 /// Listen to a media file. `on_progress` gets 0.0 to 1.0 and returns false to
 /// stop. Returns the words in order.
-pub fn transcribe(path: &Path, mut on_progress: impl FnMut(f32) -> bool) -> Result<Vec<Heard>, String> {
-    match run(path, "auto", &mut on_progress) {
+pub fn transcribe(path: &Path, on_progress: impl FnMut(f32) -> bool) -> Result<Vec<Heard>, String> {
+    transcribe_with_status(path, on_progress, |_| {})
+}
+
+/// Listen to a media file, also reporting human-readable phase updates
+/// (extracting audio, loading/downloading model, transcribing).
+pub fn transcribe_with_status(
+    path: &Path,
+    mut on_progress: impl FnMut(f32) -> bool,
+    mut on_status: impl FnMut(&str),
+) -> Result<Vec<Heard>, String> {
+    match run(path, "auto", &mut on_progress, &mut on_status) {
         // A broken graphics-card setup can end the helper without a word of
         // explanation, so try once more on the processor alone.
-        Err(why) if why.starts_with(CRASH) => run(path, "cpu", &mut on_progress),
+        Err(why) if why.starts_with(CRASH) => run(path, "cpu", &mut on_progress, &mut on_status),
         other => other,
     }
 }
 
 const CRASH: &str = "speech to text stopped early";
 
-fn run(path: &Path, device: &str, on_progress: &mut dyn FnMut(f32) -> bool) -> Result<Vec<Heard>, String> {
+fn run(
+    path: &Path,
+    device: &str,
+    on_progress: &mut dyn FnMut(f32) -> bool,
+    on_status: &mut dyn FnMut(&str),
+) -> Result<Vec<Heard>, String> {
     let script = std::env::temp_dir().join(format!("retrocut-transcribe-{}.py", std::process::id()));
     std::fs::write(&script, SCRIPT).map_err(|e| e.to_string())?;
     let model = std::env::var("RETROCUT_WHISPER_MODEL").unwrap_or_else(|_| "large-v3-turbo".into());
@@ -88,6 +107,8 @@ fn run(path: &Path, device: &str, on_progress: &mut dyn FnMut(f32) -> bool) -> R
         let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         if msg["restart"].as_bool() == Some(true) {
             words.clear(); // a second try on the processor starts over
+        } else if let Some(status) = msg["status"].as_str() {
+            on_status(status);
         } else if let Some(text) = msg["t"].as_str() {
             let (s, e) = (msg["s"].as_f64().unwrap_or(0.0), msg["e"].as_f64().unwrap_or(0.0));
             words.push((text.to_string(), s, e.max(s)));

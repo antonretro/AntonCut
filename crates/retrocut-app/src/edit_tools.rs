@@ -22,12 +22,14 @@ pub enum TrimKind {
     Roll,
     Slip,
     Slide,
+    ConnStart,
+    ConnEnd,
 }
 
 impl TrimKind {
     pub fn label(self) -> &'static str {
         match self {
-            TrimKind::RippleStart | TrimKind::RippleEnd => "Ripple",
+            TrimKind::RippleStart | TrimKind::RippleEnd | TrimKind::ConnStart | TrimKind::ConnEnd => "Trim",
             TrimKind::Roll => "Roll",
             TrimKind::Slip => "Slip",
             TrimKind::Slide => "Slide",
@@ -39,6 +41,7 @@ pub struct TrimDrag {
     pub kind: TrimKind,
     pub clip_id: ClipId,
     pub start_x: f32,
+    pub media_duration: Time,
     pub snapshot: Timeline,
 }
 

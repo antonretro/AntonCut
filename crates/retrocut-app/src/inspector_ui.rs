@@ -2,7 +2,7 @@
 //! right, without leaving the page. It shows the same panels as the Motion,
 //! Look and Sound pages, picked with the tabs at the top.
 
-use crate::{App, ACCENT, BG2, DIM};
+use crate::{App, BG2, DIM, TEXT};
 use eframe::egui;
 
 /// Which of a clip's settings the Inspector is showing.
@@ -24,7 +24,7 @@ impl App {
         let mut tab = ui.data(|d| d.get_temp::<Tab>(id)).unwrap_or_default();
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Inspector").strong().color(ACCENT));
+                ui.label(egui::RichText::new("Inspector").font(crate::theme::title_font()).color(TEXT));
                 ui.add_space(8.0);
                 for (t, name, hint) in [
                     (Tab::Motion, "Size & position", "Move, size, turn, fade, crop and animate the clip"),

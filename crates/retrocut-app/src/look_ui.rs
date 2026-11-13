@@ -261,13 +261,13 @@ impl App {
     }
 
     pub(crate) fn look_inspector(&mut self, ui: &mut egui::Ui) {
-        let head = crate::strip(ui, 26.0, BG2);
+        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         let target = self.look_target();
         let title = match target {
             Some(id) => format!("Look  ·  {}", self.clip_name(id)),
             None => "Look".into(),
         };
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.0), TEXT);
+        crate::theme::panel_title(ui.painter(), head, title);
         let Some(id) = target else {
             egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new("Move the playhead over a video clip, or click one on the timeline, to give it a look.").color(DIM)).wrap());

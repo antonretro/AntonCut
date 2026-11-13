@@ -155,8 +155,8 @@ impl App {
     /// The Sections list: every section in order. Click to jump there,
     /// double-click the name to rename, arrows to move a whole section.
     pub(crate) fn sections_panel(&mut self, ui: &mut egui::Ui) {
-        let head = strip(ui, 26.0, BG2);
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(12.0), TEXT);
+        let head = strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Sections");
         let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
         let (mut jump, mut zoom, mut up, mut down, mut drop, mut rename) = (None, None, None, None, None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {

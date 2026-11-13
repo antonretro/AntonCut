@@ -32,18 +32,24 @@ pub struct State {
     pub tour: Option<usize>,
     pub about: bool,
     pub keys: bool,
+    /// The Preferences window is open (see `prefs_ui.rs`).
+    pub prefs: bool,
     /// Where things are on screen this frame, for the tour to point at.
     pub areas: HashMap<&'static str, Rect>,
     /// New-version note and the What's new window.
     pub updates: crate::updates::State,
     /// The Ideas board (see `ideas.rs`).
     pub ideas: crate::ideas::State,
+    /// The Cutting Board's scrubber and preview (see `cutting_ui.rs`).
+    pub cutting: crate::cutting_ui::State,
+    /// What the Check tab is following while it plays (see `check_ui.rs`).
+    pub check: crate::check_ui::State,
 }
 
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default() }
+        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default() }
     }
 }
 
@@ -160,7 +166,7 @@ impl App {
         egui::SidePanel::left("home-left").frame(egui::Frame::new().fill(BG1).inner_margin(24.0)).exact_width(330.0).resizable(false).show(ctx, |ui| {
             // The wordmark.
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Retro").size(30.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Anton").size(30.0).strong().color(Color32::WHITE));
                 ui.add_space(-6.0);
                 ui.label(egui::RichText::new("Cut").size(30.0).strong().color(ACCENT));
             });
@@ -531,6 +537,7 @@ impl App {
 
     pub(crate) fn help_windows(&mut self, ctx: &egui::Context) {
         self.updates_ui(ctx);
+        self.prefs_window(ctx);
         let mut keys = self.h.keys;
         egui::Window::new("Keyboard shortcuts").open(&mut keys).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             for (group, list) in KEYS {
@@ -550,35 +557,57 @@ impl App {
         self.h.keys = keys;
 
         let mut about = self.h.about;
-        egui::Window::new("About AntonCut").open(&mut about).collapsible(false).resizable(false).default_width(400.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Anton").size(26.0).strong().color(Color32::WHITE));
-                ui.add_space(-6.0);
-                ui.label(egui::RichText::new("Cut").size(26.0).strong().color(ACCENT));
-                ui.label(egui::RichText::new(format!("  version {}", env!("CARGO_PKG_VERSION"))).color(DIM));
+        egui::Window::new("About AntonCut").open(&mut about).collapsible(false).resizable(false).default_width(380.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                // One label, so the two colours sit together with no gap.
+                let mut word = egui::text::LayoutJob::default();
+                word.append("Anton", 0.0, egui::TextFormat { font_id: FontId::proportional(40.0), color: Color32::WHITE, ..Default::default() });
+                word.append("Cut", 0.0, egui::TextFormat { font_id: FontId::proportional(40.0), color: ACCENT, ..Default::default() });
+                ui.label(word);
+                ui.label(egui::RichText::new(format!("Version {}", crate::updates::VERSION)).color(DIM));
+                ui.add_space(8.0);
+                ui.label("A fast, free video editor for YouTube videos and Shorts.");
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Made by Anthony Micallef (antonretro)").color(TEXT));
+                ui.add_space(8.0);
             });
-            ui.label("A fast, free video editor with a magnetic timeline, built-in captions and AI control.");
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Made by Anthony Micallef (antonretro). Open source under the MIT licence.").color(TEXT));
-            ui.hyperlink_to("Source code", env!("CARGO_PKG_REPOSITORY"));
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("Built with").strong());
-            egui::Grid::new("credits").num_columns(2).spacing([14.0, 3.0]).show(ui, |ui| {
+            // The three links as one centred row: a box of about their width,
+            // itself centred in the window.
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui(Vec2::new(212.0, 20.0), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.hyperlink_to("Website", "https://www.antonretro.com");
+                        ui.hyperlink_to("Source code", env!("CARGO_PKG_REPOSITORY"));
+                        if ui.link("What's new").clicked() {
+                            self.show_whats_new();
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new("Credits and licences").default_open(false).show(ui, |ui| {
+                ui.label(egui::RichText::new("Built with").strong());
+                // One credit a line, its licence under it. (A two-column grid
+                // squeezed the names into a column one word wide.)
                 for (what, licence) in [
-                    ("egui, eframe, wgpu (interface and graphics)", "MIT / Apache-2.0"),
-                    ("FFmpeg (decoding, encoding, transitions; runs as a separate program)", "LGPL / GPL"),
-                    ("cpal (sound output)", "Apache-2.0"),
-                    ("faster-whisper and Whisper (speech to text)", "MIT"),
-                    ("Open Sans (caption font, from Windows)", "SIL OFL"),
-                    ("rfd (file dialogs), serde (project files)", "MIT"),
+                    ("egui, eframe and wgpu: the interface and graphics", "MIT / Apache-2.0"),
+                    ("FFmpeg: decoding, encoding and transitions. Runs as a separate program", "LGPL / GPL"),
+                    ("cpal: sound output and recording", "Apache-2.0"),
+                    ("faster-whisper and Whisper: speech to text", "MIT"),
+                    ("Open Sans: the caption font, from Windows", "SIL OFL"),
+                    ("rfd (file dialogs) and serde (project files)", "MIT"),
                 ] {
-                    ui.add(egui::Label::new(what).wrap());
-                    ui.label(egui::RichText::new(licence).color(DIM));
-                    ui.end_row();
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(egui::RichText::new(what).color(TEXT)).wrap());
+                    ui.label(egui::RichText::new(licence).small().color(DIM));
                 }
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("AntonCut is open source under the MIT licence.").color(DIM).small());
+                ui.label(egui::RichText::new("AntonCut copies ideas from other editors, never their code or artwork.").color(DIM).small());
             });
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("AntonCut copies ideas from other editors, never their code or artwork.").color(DIM).small());
         });
         self.h.about = about;
     }

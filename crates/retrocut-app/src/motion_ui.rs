@@ -5,7 +5,7 @@
 //! The viewer and the export both draw it with the same ffmpeg filters.
 
 use crate::{App, ACCENT, BG2, DIM, TEXT};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use retrocut_core::{ClipId, Ease, Motion, Time, Timeline, Transform};
 
 #[derive(Default)]
@@ -208,13 +208,13 @@ impl App {
     }
 
     pub(crate) fn motion_inspector(&mut self, ui: &mut egui::Ui) {
-        let head = crate::strip(ui, 26.0, BG2);
+        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         let target = self.motion_target();
         let name = target.map(|id| {
             let tl = &self.project.timeline;
             tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())).unwrap_or_default()
         });
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, name.as_ref().map_or("Motion".into(), |n| format!("Motion  ·  {n}")), FontId::proportional(12.0), TEXT);
+        crate::theme::panel_title(ui.painter(), head, name.as_ref().map_or("Motion".into(), |n| format!("Motion  ·  {n}")));
         let (Some(id), Some((start, len))) = (target, target.and_then(|id| self.clip_span(id))) else {
             egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new("Click a video clip on the timeline (or move the playhead over one) to move, size, turn or animate it. Clips on V2 with motion sit on top of the main picture: picture in picture.").color(DIM)).wrap());

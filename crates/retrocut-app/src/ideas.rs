@@ -216,6 +216,9 @@ impl App {
                         ui.label(egui::RichText::new(format!("{}  ·  {count}", stage.name())).strong().color(if stage == Stage::Published { Color32::from_rgb(110, 210, 120) } else { TEXT }));
                     });
                     egui::ScrollArea::vertical().id_salt(stage.name()).auto_shrink(false).show(col, |ui| {
+                        if board.ideas.is_empty() && stage == Stage::ALL[0] {
+                            crate::theme::empty_hint(ui, "No ideas yet. Type one above and press Add.");
+                        }
                         for idea in board.ideas.iter_mut().filter(|i| i.stage == stage) {
                             ui.add_space(6.0);
                             egui::Frame::new().fill(BG1).corner_radius(4).inner_margin(8.0).show(ui, |ui| {

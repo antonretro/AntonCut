@@ -16,5 +16,5 @@ jobs:
       - run: cargo build --release -p retrocut-app
       - uses: actions/upload-artifact@v4
         with:
-          name: retrocut-windows
-          path: target/release/retrocut.exe
+          name: antoncut-windows
+          path: target/release/AntonCut.exe

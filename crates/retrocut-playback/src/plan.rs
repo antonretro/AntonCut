@@ -400,12 +400,12 @@ mod tests {
         let mut p = Project::default();
         let (vo, music) = (media(&mut p, "vo.wav", false, true), media(&mut p, "music.mp3", false, true));
         let clip = p.timeline.append(vo, "vo", s(0.0), s(4.0), s(10.0)).unwrap();
-        // Music runs past the end of the timeline and must be cut off there.
+        // Music extends past the main clip and plays to its full end.
         p.timeline.connect(clip, s(1.0), music, "music", s(0.0), s(9.0), -1).unwrap();
         let plan = plan(&p);
-        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(4.0), source: None, blend: None, overlays: Vec::new() }]);
+        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(10.0), source: None, blend: None, overlays: Vec::new() }]);
         assert_eq!(plan.audio.len(), 2);
-        assert_eq!((plan.audio[1].start, plan.audio[1].end), (s(1.0), s(4.0)));
+        assert_eq!((plan.audio[1].start, plan.audio[1].end), (s(1.0), s(10.0)));
     }
 
     #[test]

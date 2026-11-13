@@ -28,7 +28,7 @@ pub struct State {
     scan_rx: Receiver<Vec<LibFile>>,
     scanning: bool,
     /// The linked folder being shown; `None` shows them all.
-    root: Option<usize>,
+    pub(crate) root: Option<usize>,
     query: String,
     picked: Option<PathBuf>,
     // Backdrop.
@@ -40,6 +40,8 @@ pub struct State {
     // Ship page.
     out: String,
     encoder: Encoder,
+    seamless_loop: bool,
+    loop_secs: f32,
     export_rx: Option<Receiver<ExportMsg>>,
     /// The export thread, so closing the window can stop it cleanly.
     export_thread: Option<std::thread::JoinHandle<()>>,
@@ -83,6 +85,8 @@ impl State {
             picture_rx,
             out: String::new(),
             encoder: Encoder::X264,
+            seamless_loop: false,
+            loop_secs: 1.5,
             export_rx: None,
             export_thread: None,
             stage: String::new(),
@@ -391,8 +395,8 @@ impl App {
         let mut rescan = false;
 
         egui::SidePanel::left("libraries").frame(flat(BG1)).default_width(250.0).width_range(180.0..=420.0).show(ctx, |ui| {
-            let head = strip(ui, 26.0, BG2);
-            ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Footage libraries", FontId::proportional(12.0), TEXT);
+            let head = strip(ui, crate::theme::HEADER_H, BG2);
+            crate::theme::panel_title(ui.painter(), head, "Footage libraries");
             egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if ui.selectable_label(self.x.root.is_none(), format!("All footage  ({})", self.x.files.len())).clicked() {
@@ -602,12 +606,16 @@ impl App {
 
     fn start_export(&mut self, ctx: &egui::Context) {
         self.stop_playback();
-        let f = self.project.format();
+        let mut proj = self.project.clone();
+        if self.x.seamless_loop {
+            let _ = proj.timeline.append_seamless_loop_tail(retrocut_core::Time::from_secs(self.x.loop_secs as f64));
+        }
+        let f = proj.format();
         let job = ExportJob {
-            plan: retrocut_playback::plan(&self.project),
+            plan: retrocut_playback::plan(&proj),
             size: (f.width, f.height),
-            backdrop: self.project.backdrop.clone(),
-            captions: retrocut_core::captions::script(&self.project, (f.width, f.height), &crate::fonts::ass_info),
+            backdrop: proj.backdrop.clone(),
+            captions: retrocut_core::captions::script(&proj, (f.width, f.height), &crate::fonts::ass_info),
             overlay_from: retrocut_core::Time::ZERO,
             out: PathBuf::from(&self.x.out),
             encoder: self.x.encoder,
@@ -688,6 +696,21 @@ impl App {
                             }
                         });
                     ui.end_row();
+                    ui.label(egui::RichText::new("Shorts Loop").color(DIM));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled(!running, egui::Checkbox::new(&mut self.x.seamless_loop, "Seamless loop (repeat opening at end)"));
+                        if self.x.seamless_loop {
+                            ui.add_enabled(!running, egui::Slider::new(&mut self.x.loop_secs, 0.5..=5.0).suffix("s").fixed_decimals(1));
+                        }
+                        if ui.add_enabled(!running && !self.project.timeline.clips.is_empty(), egui::Button::new("Add to Timeline").small())
+                            .on_hover_text("Appends the opening slice onto the timeline so you can preview or tweak the loop")
+                            .clicked()
+                        {
+                            let secs = self.x.loop_secs as f64;
+                            self.edit("Added seamless loop tail", |t| t.append_seamless_loop_tail(retrocut_core::Time::from_secs(secs)));
+                        }
+                    });
+                    ui.end_row();
                     ui.label(egui::RichText::new("Save to").color(DIM));
                     ui.horizontal(|ui| {
                         ui.add_enabled(!running, egui::TextEdit::singleline(&mut self.x.out).desired_width(330.0));
@@ -720,6 +743,7 @@ impl App {
                 }
             } else {
                 self.export_checks(ui, length);
+                self.check_summary(ui);
                 let ready = length > retrocut_core::Time::ZERO && !self.x.out.trim().is_empty();
                 let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(180.0, 34.0));
                 if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {

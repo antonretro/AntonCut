@@ -19,6 +19,20 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut/releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.2.0",
+        &[
+            "Cutting Board: pick out the good bits of a long recording, keep them, and put them on the timeline. Remove footage you brought in by mistake.",
+            "Check: watch your video before shipping. Watched parts turn green and stay green until you edit them, and problems like missing files are listed.",
+            "Tracks: as many as you need (V3, A3 and up), + buttons, drag clips between tracks, and delete a track with Undo.",
+            "A clip's sound now moves with it: a clip on V2 shows its sound on A2, and dragging it back to V1 puts the sound back on A1.",
+            "A picture dropped onto a clip now covers it, and the clip's sound keeps playing underneath.",
+            "Lifting a clip from V1 to V2 no longer deletes the voice linked to it.",
+            "Right-click menus on clips, transitions, tracks and empty timeline space.",
+            "Recorder: record your screen or a game with your microphone.",
+            "Preferences (Edit > Preferences), a cleaner About window, and a new look: Segoe UI text and consistent buttons, panels and windows.",
+        ],
+    ),
+    (
         "0.1.0",
         &[
             "First beta. Tabs now follow how a video is made: Ideas, Library, Script, Captions, Edit, Look, Motion, Sound, Ship.",
@@ -111,6 +125,20 @@ fn check(pre: bool) -> Receiver<Option<Release>> {
     rx
 }
 
+/// The two update choices, shared by the What's new window and Preferences.
+/// A change is saved straight away.
+pub(crate) fn update_checkboxes(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
+    let mut on = !settings.no_update_check;
+    let mut previews = settings.update_previews;
+    let a = ui.checkbox(&mut on, "Tell me when a new version is out").on_hover_text("Asks GitHub once each time AntonCut starts. Nothing is downloaded or installed by itself.");
+    let b = ui.add_enabled(on, egui::Checkbox::new(&mut previews, "Include alpha and beta versions"));
+    if a.changed() || b.changed() {
+        settings.no_update_check = !on;
+        settings.update_previews = previews;
+        settings.save();
+    }
+}
+
 impl App {
     /// Open the What's new window (from the Help menu).
     pub(crate) fn show_whats_new(&mut self) {
@@ -154,15 +182,7 @@ impl App {
                 }
             });
             ui.separator();
-            let mut on = !self.x.settings.no_update_check;
-            let mut previews = self.x.settings.update_previews;
-            let a = ui.checkbox(&mut on, "Tell me when a new version is out").on_hover_text("Asks GitHub once each time AntonCut starts. Nothing is downloaded or installed by itself.");
-            let b = ui.add_enabled(on, egui::Checkbox::new(&mut previews, "Include alpha and beta versions"));
-            if a.changed() || b.changed() {
-                self.x.settings.no_update_check = !on;
-                self.x.settings.update_previews = previews;
-                self.x.settings.save();
-            }
+            update_checkboxes(ui, &mut self.x.settings);
             ui.hyperlink_to("All versions", RELEASES_PAGE);
         });
         self.h.updates.whats_new = open;

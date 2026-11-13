@@ -5,13 +5,14 @@ use crate::{strip, App, ACCENT, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, text::LayoutJob, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, TextFormat, Vec2};
 use retrocut_core::captions::{self, Line, CAPTION_HEIGHT};
 use retrocut_core::{CaptionRules, CaptionStyle, MediaId, Time, Word};
-use retrocut_media::transcribe::{transcribe, Heard};
+use retrocut_media::transcribe::{transcribe_with_status, Heard};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 enum Msg {
+    Status { name: String, file: usize, of: usize, detail: String },
     Progress { name: String, file: usize, of: usize, part: f32 },
     Words(MediaId, Vec<Heard>),
     Failed(String),
@@ -52,6 +53,8 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
         fonts.families.insert(FontFamily::Name(family.into()), list);
     }
+    // After the caption families, so their fallback list stays as it was.
+    crate::theme::install_fonts(&mut fonts);
     crate::fonts::install(&mut fonts);
     ctx.set_fonts(fonts);
 }
@@ -141,11 +144,18 @@ impl App {
         std::thread::spawn(move || {
             let of = jobs.len();
             for (file, (id, path, name, _)) in jobs.into_iter().enumerate() {
-                let result = transcribe(&path, |part| {
-                    tx.send(Msg::Progress { name: name.clone(), file, of, part }).ok();
-                    ctx.request_repaint();
-                    !cancel.load(Relaxed)
-                });
+                let result = transcribe_with_status(
+                    &path,
+                    |part| {
+                        tx.send(Msg::Progress { name: name.clone(), file, of, part }).ok();
+                        ctx.request_repaint();
+                        !cancel.load(Relaxed)
+                    },
+                    |detail| {
+                        tx.send(Msg::Status { name: name.clone(), file, of, detail: detail.to_string() }).ok();
+                        ctx.request_repaint();
+                    },
+                );
                 match result {
                     Ok(words) => tx.send(Msg::Words(id, words)).ok(),
                     Err(why) => {
@@ -165,6 +175,9 @@ impl App {
         if let Some(rx) = &self.c.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
+                    Msg::Status { name, file, of, detail } => {
+                        self.c.progress = format!("{detail}  — {name} ({} of {of})", file + 1);
+                    }
                     Msg::Progress { name, file, of, part } => {
                         self.c.progress = format!("Listening to {name}  ({} of {of})", file + 1);
                         self.c.part = part;
@@ -206,8 +219,8 @@ impl App {
     pub(crate) fn captions_page(&mut self, ctx: &egui::Context) {
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         egui::SidePanel::right("captions").frame(flat(BG1)).default_width(400.0).width_range(300.0..=640.0).show(ctx, |ui| {
-            let head = strip(ui, 26.0, BG2);
-            ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Captions", FontId::proportional(12.0), TEXT);
+            let head = strip(ui, crate::theme::HEADER_H, BG2);
+            crate::theme::panel_title(ui.painter(), head, "Captions");
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.caption_controls(ui, ctx);
@@ -228,7 +241,12 @@ impl App {
         let mut changed = false;
 
         if running {
-            ui.label(&self.c.progress);
+            ui.horizontal(|ui| {
+                if self.c.part <= 0.0 {
+                    ui.spinner();
+                }
+                ui.label(&self.c.progress);
+            });
             ui.add(egui::ProgressBar::new(self.c.part).show_percentage());
             if ui.button("Cancel").clicked() {
                 self.c.cancel.store(true, Relaxed);

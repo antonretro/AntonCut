@@ -36,6 +36,9 @@ pub struct Clip {
     /// Position, size, rotation, opacity, crop and keyframes (the Motion page).
     #[serde(default, skip_serializing_if = "Motion::is_identity")]
     pub motion: Motion,
+    /// True once this clip's embedded audio has been detached or deleted from A1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_detached: bool,
 }
 
 impl Clip {
@@ -127,6 +130,8 @@ pub enum EditError {
     OutOfMedia,
     #[error("clip length must be more than zero")]
     ZeroLength,
+    #[error("lane 0 is the main storyline, a connected clip needs another lane")]
+    StorylineLane,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -158,8 +163,19 @@ impl Timeline {
         self.new_id()
     }
 
-    pub fn duration(&self) -> Time {
+    pub fn storyline_duration(&self) -> Time {
         self.clips.iter().map(|c| c.duration).sum()
+    }
+
+    pub fn duration(&self) -> Time {
+        let story = self.storyline_duration();
+        let conn = self
+            .connected
+            .iter()
+            .filter_map(|c| self.connected_start(c).map(|s| s + c.duration))
+            .max()
+            .unwrap_or(Time::ZERO);
+        story.max(conn)
     }
 
     pub fn index_of(&self, id: ClipId) -> Result<usize, EditError> {
@@ -254,7 +270,7 @@ impl Timeline {
         let index = index.min(self.clips.len());
         self.clips.insert(
             index,
-            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default(), motion: Motion::default() },
+            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default(), motion: Motion::default(), audio_detached: false },
         );
         Ok(id)
     }
@@ -275,13 +291,86 @@ impl Timeline {
     pub fn remove(&mut self, id: ClipId) -> Result<Clip, EditError> {
         let i = self.index_of(id)?;
         self.connected.retain(|c| c.anchor != id);
+        self.finish_remove(id, i)
+    }
+
+    /// Delete a storyline clip while preserving unlinked connected clips
+    /// (such as music or voiceover beneath it) by re-anchoring them to a
+    /// surviving storyline clip at the same timeline time. Linked clips are
+    /// still removed with their anchor.
+    pub fn remove_keep_unlinked(&mut self, id: ClipId) -> Result<Clip, EditError> {
+        let i = self.index_of(id)?;
+        let spans = self.spans();
+        let removed_start = spans[i].start;
+        let removed_dur = self.clips[i].duration;
+
+        // Find a surviving storyline clip to re-anchor unlinked clips onto.
+        let survivor = if i + 1 < spans.len() {
+            Some((self.clips[i + 1].id, spans[i + 1].start - removed_dur))
+        } else if i > 0 {
+            Some((self.clips[i - 1].id, spans[i - 1].start))
+        } else {
+            None
+        };
+
+        if let Some((new_anchor, new_anchor_start)) = survivor {
+            for c in &mut self.connected {
+                if c.anchor == id && !c.linked {
+                    let abs_start = removed_start + c.offset;
+                    c.anchor = new_anchor;
+                    c.offset = if abs_start >= new_anchor_start {
+                        abs_start - new_anchor_start
+                    } else {
+                        Time::ZERO
+                    };
+                }
+            }
+            self.connected.retain(|c| c.anchor != id);
+        } else {
+            // Last storyline clip deleted: promote the earliest unlinked connected
+            // clip to the storyline so music/voiceover/images underneath survive.
+            self.connected.retain(|c| c.anchor != id || !c.linked);
+            if let Some(pos) = self.connected.iter().position(|c| c.anchor == id && !c.linked) {
+                let first = self.connected.remove(pos);
+                let first_abs = removed_start + first.offset;
+                let new_anchor = first.id;
+                let promoted = Clip {
+                    id: new_anchor,
+                    media: first.media,
+                    name: first.name,
+                    source_in: first.source_in,
+                    duration: first.duration,
+                    media_duration: first.source_in + first.duration,
+                    grade: first.grade,
+                    sound: first.sound,
+                    motion: first.motion,
+                    audio_detached: false,
+                };
+                for c in &mut self.connected {
+                    if c.anchor == id {
+                        let abs_start = removed_start + c.offset;
+                        c.anchor = new_anchor;
+                        c.offset = if abs_start >= first_abs { abs_start - first_abs } else { Time::ZERO };
+                    }
+                }
+                let removed = self.finish_remove(id, i)?;
+                self.clips.push(promoted);
+                return Ok(removed);
+            }
+            self.connected.retain(|c| c.anchor != id);
+        }
+
+        self.finish_remove(id, i)
+    }
+
+    fn finish_remove(&mut self, id: ClipId, index: usize) -> Result<Clip, EditError> {
         for g in &mut self.groups {
             g.clips.retain(|c| *c != id);
         }
         self.groups.retain(|g| !g.clips.is_empty());
         self.transitions.retain(|t| t.after != id);
         self.titles.retain(|t| t.anchor != id);
-        Ok(self.clips.remove(i))
+        Ok(self.clips.remove(index))
     }
 
     /// Delete a connected clip.
@@ -524,6 +613,164 @@ impl Timeline {
         Ok(())
     }
 
+    /// Move a connected clip to another lane (1, 2, ... above the
+    /// storyline; -1, -2, ... below). Lane 0 is the storyline itself, so it
+    /// is refused. Whether the clip has a picture is not known here, so
+    /// keeping video above and sound below is up to the caller.
+    pub fn set_lane(&mut self, id: ClipId, lane: i32) -> Result<(), EditError> {
+        if lane == 0 {
+            return Err(EditError::StorylineLane);
+        }
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        c.lane = lane;
+        Ok(())
+    }
+
+    /// Move a connected clip to `target_time` on the timeline (re-anchoring
+    /// it to whichever storyline clip sits there) and optionally to `new_lane`.
+    pub fn move_connected(&mut self, id: ClipId, target_time: Time, new_lane: Option<i32>) -> Result<(), EditError> {
+        if let Some(lane) = new_lane {
+            if lane == 0 {
+                return Err(EditError::StorylineLane);
+            }
+        }
+        let spans = self.spans();
+        if spans.is_empty() {
+            return Err(EditError::NothingThere);
+        }
+        let clamped = target_time.max(Time::ZERO);
+        let span = spans
+            .iter()
+            .find(|s| clamped < s.end)
+            .or_else(|| spans.last())
+            .ok_or(EditError::NothingThere)?;
+        let offset = if clamped >= span.start {
+            clamped - span.start
+        } else {
+            Time::ZERO
+        };
+        let anchor = span.id;
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        c.anchor = anchor;
+        c.offset = offset;
+        if let Some(lane) = new_lane {
+            c.lane = lane;
+        }
+        Ok(())
+    }
+
+    /// Move a storyline clip (`id`) onto a connected track (`lane`, e.g. `1` for V2)
+    /// at `target_time`, keeping any other storyline clips and unlinked connected
+    /// clips intact. Fails if `id` is the only storyline clip left.
+    pub fn move_storyline_to_connected(&mut self, id: ClipId, target_time: Time, lane: i32) -> Result<(), EditError> {
+        if lane == 0 {
+            return Err(EditError::StorylineLane);
+        }
+        if self.clips.len() <= 1 {
+            return Err(EditError::NothingThere);
+        }
+        // Sound linked to this clip (a voice recorded with it) goes along
+        // with it, instead of being deleted with its old place on the main
+        // track. It can't stay linked: only main-track clips have linked sound.
+        let followers: Vec<(ClipId, Time)> = self.connected.iter().filter(|c| c.anchor == id && c.linked).map(|c| (c.id, c.offset)).collect();
+        for c in &mut self.connected {
+            if c.anchor == id {
+                c.linked = false;
+            }
+        }
+        let clip = self.remove_keep_unlinked(id)?;
+        let spans = self.spans();
+        let clamped = target_time.max(Time::ZERO);
+        let span = spans
+            .iter()
+            .find(|s| clamped < s.end)
+            .or_else(|| spans.last())
+            .ok_or(EditError::NothingThere)?;
+        let offset = if clamped >= span.start { clamped - span.start } else { Time::ZERO };
+        let new_id = self.connect(span.id, offset, clip.media, &clip.name, clip.source_in, clip.duration, lane)?;
+        if let Some(c) = self.connected.iter_mut().find(|c| c.id == new_id) {
+            c.grade = clip.grade;
+            c.sound = clip.sound;
+            c.motion = clip.motion;
+        }
+        let moved_to = span.start + offset;
+        for (follower, rel) in followers {
+            self.move_connected(follower, moved_to + rel, None)?;
+        }
+        Ok(())
+    }
+
+    /// Bring a clip from a track above or below down onto the main track, at
+    /// storyline position `index`, keeping its look, sound and motion. Later
+    /// clips move along to make room. `media_duration` is the length of its
+    /// file, which the main track needs for trimming.
+    pub fn move_connected_to_storyline(&mut self, id: ClipId, index: usize, media_duration: Time) -> Result<ClipId, EditError> {
+        let c = self.connected.iter().find(|c| c.id == id).cloned().ok_or(EditError::NoSuchClip(id))?;
+        if c.duration <= Time::ZERO {
+            return Err(EditError::ZeroLength);
+        }
+        self.remove_connected(id)?;
+        let new = self.insert(index, c.media, &c.name, c.source_in, c.duration, media_duration.max(c.source_in + c.duration))?;
+        let i = self.index_of(new)?;
+        let clip = &mut self.clips[i];
+        clip.grade = c.grade;
+        clip.sound = c.sound;
+        clip.motion = c.motion;
+        Ok(new)
+    }
+
+    /// Trim the start of a connected clip by `delta` (positive shortens from the
+    /// left, negative extends earlier up to `source_in == 0`).
+    pub fn trim_connected_start(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let new_in = c.source_in + delta;
+        let new_dur = c.duration - delta;
+        if new_in < Time::ZERO {
+            return Err(EditError::OutOfMedia);
+        }
+        if new_dur <= Time::ZERO {
+            return Err(EditError::ZeroLength);
+        }
+        c.source_in = new_in;
+        c.duration = new_dur;
+        c.offset = (c.offset + delta).max(Time::ZERO);
+        Ok(())
+    }
+
+    /// Trim the end of a connected clip by `delta` (positive extends up to
+    /// `media_duration`, negative shortens from the right).
+    pub fn trim_connected_end(&mut self, id: ClipId, delta: Time, media_duration: Time) -> Result<(), EditError> {
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let new_dur = c.duration + delta;
+        if new_dur <= Time::ZERO {
+            return Err(EditError::ZeroLength);
+        }
+        if c.source_in + new_dur > media_duration {
+            return Err(EditError::OutOfMedia);
+        }
+        c.duration = new_dur;
+        Ok(())
+    }
+
+    /// Append a slice of the opening clip (`tail` duration, clamped to the
+    /// first clip's length) to the end of the storyline so Shorts loop cleanly
+    /// back into the opening.
+    pub fn append_seamless_loop_tail(&mut self, tail: Time) -> Result<ClipId, EditError> {
+        let first = self.clips.first().cloned().ok_or(EditError::NothingThere)?;
+        let len = tail.min(first.duration);
+        if len <= Time::ZERO {
+            return Err(EditError::ZeroLength);
+        }
+        let id = self.append(first.media, &format!("{} (Loop)", first.name), first.source_in, len, first.media_duration)?;
+        if let Some(c) = self.clips.last_mut() {
+            c.grade = first.grade;
+            c.sound = first.sound;
+            c.motion = first.motion;
+            c.audio_detached = first.audio_detached;
+        }
+        Ok(id)
+    }
+
     /// Add a marker at `at` (clamped to >= 0) and return its id.
     pub fn add_marker(&mut self, at: Time, name: &str, color: u8) -> ClipId {
         let id = self.new_id();
@@ -696,6 +943,42 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifting_a_clip_keeps_its_linked_voice_and_takes_it_along() {
+        let mut t = Timeline::default();
+        let a = t.append(1, "intro", Time::ZERO, Time::from_secs(4.0), Time::from_secs(10.0)).unwrap();
+        let b = t.append(2, "gameplay", Time::ZERO, Time::from_secs(6.0), Time::from_secs(10.0)).unwrap();
+        // A voice recorded with the gameplay, 1 s in.
+        let voice = t.connect(b, Time::from_secs(1.0), 3, "voice", Time::ZERO, Time::from_secs(2.0), -1).unwrap();
+        t.connected.iter_mut().find(|c| c.id == voice).unwrap().linked = true;
+        t.move_storyline_to_connected(b, Time::from_secs(2.0), 1).unwrap();
+        // The voice is still there, 1 s after where the gameplay went.
+        let v = t.connected.iter().find(|c| c.id == voice).expect("the voice was deleted");
+        let picture = t.connected.iter().find(|c| c.media == 2).unwrap();
+        let (vs, ps) = (t.connected_start(v).unwrap(), t.connected_start(picture).unwrap());
+        assert_eq!(vs - ps, Time::from_secs(1.0));
+        assert_eq!(t.clips.len(), 1);
+        assert_eq!(t.clips[0].id, a);
+    }
+
+    #[test]
+    fn a_clip_from_a_track_above_can_come_down_to_the_main_track() {
+        let mut t = Timeline::default();
+        t.append(1, "a", Time::ZERO, Time::from_secs(4.0), Time::from_secs(10.0)).unwrap();
+        let b = t.append(2, "b", Time::ZERO, Time::from_secs(4.0), Time::from_secs(10.0)).unwrap();
+        let over = t.connect(b, Time::from_secs(1.0), 3, "over", Time::from_secs(2.0), Time::from_secs(3.0), 1).unwrap();
+        t.connected.iter_mut().find(|c| c.id == over).unwrap().sound.mute = true;
+        let new = t.move_connected_to_storyline(over, 1, Time::from_secs(9.0)).unwrap();
+        assert!(t.connected.is_empty());
+        let names: Vec<&str> = t.clips.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a", "over", "b"]);
+        let c = t.clip(new).unwrap();
+        assert_eq!((c.source_in, c.duration), (Time::from_secs(2.0), Time::from_secs(3.0)));
+        // Its settings come with it.
+        assert!(c.sound.mute);
+        assert!(t.move_connected_to_storyline(over, 0, Time::from_secs(9.0)).is_err());
+    }
     use crate::history::History;
 
     fn s(secs: f64) -> Time {
@@ -708,6 +991,27 @@ mod tests {
         let b = t.append(2, "b", s(1.0), s(2.0), s(10.0)).unwrap();
         let c = t.append(3, "c", s(0.0), s(6.0), s(10.0)).unwrap();
         (t, a, b, c)
+    }
+
+    #[test]
+    fn a_connected_clip_moves_to_another_lane_and_keeps_its_place() {
+        let (mut t, _a, _b, c) = three();
+        let music = t.connect(c, s(1.0), 9, "music", s(0.0), s(2.0), -1).unwrap();
+        let start = t.connected_start(&t.connected[0]);
+        t.set_lane(music, -3).unwrap();
+        assert_eq!(t.connected[0].lane, -3);
+        assert_eq!(t.connected_start(&t.connected[0]), start);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn set_lane_refuses_the_storyline_lane_and_unknown_clips() {
+        let (mut t, a, _b, c) = three();
+        let broll = t.connect(c, s(0.0), 9, "b-roll", s(0.0), s(1.0), 1).unwrap();
+        assert_eq!(t.set_lane(broll, 0), Err(EditError::StorylineLane));
+        assert_eq!(t.connected[0].lane, 1);
+        // A storyline clip is not a connected clip.
+        assert_eq!(t.set_lane(a, 2), Err(EditError::NoSuchClip(a)));
     }
 
     #[test]
@@ -935,6 +1239,44 @@ mod tests {
         // Slide on first or last clip fails with NothingThere
         assert_eq!(t.slide_clip(a, s(0.5)), Err(EditError::NothingThere));
         assert_eq!(t.slide_clip(c, s(0.5)), Err(EditError::NothingThere));
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn remove_keep_unlinked_preserves_audio_and_move_connected_repositions() {
+        let (mut t, a, b, c) = three();
+        // Unlinked music anchored to `a`, linked voiceover anchored to `a`.
+        let music = t.connect(a, s(1.0), 9, "music", s(0.0), s(6.0), -1).unwrap();
+        let vo = t.connect(a, s(0.0), 10, "vo", s(0.0), s(4.0), -2).unwrap();
+        t.set_linked(vo, true).unwrap();
+
+        // Deleting `a` with remove_keep_unlinked drops linked `vo` but keeps `music`!
+        t.remove_keep_unlinked(a).unwrap();
+        assert!(t.connected.iter().all(|x| x.id != vo));
+        let m = t.connected.iter().find(|x| x.id == music).unwrap();
+        assert_eq!(m.anchor, b);
+        assert_eq!(m.offset, s(1.0));
+
+        // Move `music` across to clip `c` (starts at 2s after `a` was removed) and lane -2.
+        t.move_connected(music, s(3.5), Some(-2)).unwrap();
+        let m = t.connected.iter().find(|x| x.id == music).unwrap();
+        assert_eq!(m.anchor, c);
+        assert_eq!(m.offset, s(1.5));
+        assert_eq!(m.lane, -2);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn seamless_loop_tail_repeats_opening_at_end() {
+        let (mut t, a, ..) = three();
+        let before = t.duration();
+        let tail_id = t.append_seamless_loop_tail(s(1.5)).unwrap();
+        assert_eq!(t.duration(), before + s(1.5));
+        let tail = t.clip(tail_id).unwrap();
+        let first = t.clip(a).unwrap();
+        assert_eq!(tail.media, first.media);
+        assert_eq!(tail.source_in, first.source_in);
+        assert_eq!(tail.duration, s(1.5));
         t.check().unwrap();
     }
 }

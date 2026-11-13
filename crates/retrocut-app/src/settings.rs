@@ -28,6 +28,9 @@ pub struct Settings {
     pub update_previews: bool,
     /// The version last opened here, so What's new shows once per version.
     pub seen_version: String,
+    /// Don't save changes by themselves while working (the last changes are
+    /// still saved when the window closes). Named so `false` is the default.
+    pub no_autosave: bool,
 }
 
 fn home(var: &str) -> Option<PathBuf> {
@@ -118,5 +121,14 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"recent":["x.rcproj"]}"#).unwrap();
         assert_eq!(s.recent.len(), 1);
         assert!(s.libraries.is_empty());
+    }
+
+    #[test]
+    fn autosave_stays_on_for_settings_files_that_never_mention_it() {
+        let s: Settings = serde_json::from_str(r#"{"recent":["x.rcproj"]}"#).unwrap();
+        assert!(!s.no_autosave);
+        assert!(!Settings::default().no_autosave);
+        let off: Settings = serde_json::from_str(r#"{"no_autosave":true}"#).unwrap();
+        assert!(off.no_autosave);
     }
 }

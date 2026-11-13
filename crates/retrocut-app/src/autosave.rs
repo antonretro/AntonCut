@@ -37,7 +37,7 @@ fn backup_path(project: &Path) -> PathBuf {
 }
 
 /// The folder new projects are saved in.
-fn projects_folder() -> Option<PathBuf> {
+pub(crate) fn projects_folder() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)?;
     let documents = home.join("Documents");
     Some(if documents.is_dir() { documents } else { home }.join("AntonCut Projects"))
@@ -46,6 +46,10 @@ fn projects_folder() -> Option<PathBuf> {
 impl App {
     /// Call once a frame.
     pub(crate) fn autosave(&mut self, ctx: &egui::Context) {
+        // Switched off in Preferences. Closing the window still saves.
+        if self.x.settings.no_autosave {
+            return;
+        }
         let since = egui::Id::new("autosave-changed-at");
         if !self.dirty {
             ctx.data_mut(|d| d.remove::<f64>(since));

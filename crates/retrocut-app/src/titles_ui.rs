@@ -271,8 +271,8 @@ impl App {
             self.ti.selected = None;
             return;
         };
-        let head = crate::strip(ui, 26.0, BG2);
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Title", FontId::proportional(12.0), TEXT);
+        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Title");
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());

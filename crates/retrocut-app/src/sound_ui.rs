@@ -5,7 +5,7 @@
 //! what ships.
 
 use crate::{App, ACCENT, BG2, DIM, TEXT};
-use eframe::egui::{self, Align2, Color32, FontId, Sense, Vec2};
+use eframe::egui::{self, Color32, Sense};
 use retrocut_core::{ClipId, Loudness, Sound, Time, Timeline};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -115,8 +115,8 @@ impl App {
     }
 
     pub(crate) fn mixer_panel(&mut self, ui: &mut egui::Ui) {
-        let head = crate::strip(ui, 26.0, BG2);
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Mixer", FontId::proportional(12.0), TEXT);
+        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Mixer");
         let lanes = self.sound_lanes();
         let mut mix = self.project.timeline.mix.clone();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -227,13 +227,13 @@ impl App {
     }
 
     pub(crate) fn sound_inspector(&mut self, ui: &mut egui::Ui) {
-        let head = crate::strip(ui, 26.0, BG2);
+        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         let target = self.sound_target();
         let tl = &self.project.timeline;
         let name = target.and_then(|id| tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())));
         let length = target.and_then(|id| tl.clips.iter().find(|c| c.id == id).map(|c| c.duration).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.duration)));
         let title = name.map_or("Clip sound".into(), |n| format!("Clip sound  ·  {n}"));
-        ui.painter().text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.0), TEXT);
+        crate::theme::panel_title(ui.painter(), head, title);
         let (Some(id), Some(length)) = (target, length) else {
             egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new("Click a clip with sound on the timeline (or move the playhead over one) to change its volume, fades and effects.").color(DIM)).wrap());

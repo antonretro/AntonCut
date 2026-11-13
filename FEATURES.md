@@ -201,3 +201,17 @@ removal, and "make a Short from this video".
 - MIT licence, public GitHub repo, Windows installer on each release.
 - Clean-room: features copied, never Resolve's code, artwork or names.
 - An antonretro.com page with downloads and benchmark numbers.
+
+---
+
+## 12. Queued Fixes & Creator Requests
+
+- 🔜 **Connected audio / clips extending past main storyline (`Timeline::duration()`):** Currently `Timeline::duration()` in `crates/retrocut-core/src/timeline.rs` only sums `self.clips` (main `V1`/`A1`), which stops connected audio (`A2`+) at the end of the main storyline. Update `duration()` and the playback/export plan so connected audio/video clips can extend past the main storyline without cutting off.
+- 🔜 **Separate `V1` / `A1` audio detach, drag-to-`A2`, and last-clip delete:**
+  - When detaching audio (`Detach audio to A2`), hide/remove the `A1` bar (currently `A1` still renders whenever `m.has_audio` is true, even when `c.sound.mute` is set).
+  - Allow dragging `A1` directly down to `A2`/`A3` (auto-detaching `A1` onto that audio lane) and allow deleting `A1` independently of `V1`.
+  - Allow unlinked `A2`+ music/audio clips to survive even when the last `V1` storyline clip is deleted (currently `remove_keep_unlinked` has no surviving storyline `anchor` when `clips` becomes empty).
+- 🔜 **Connected clip (`V2`+ / `A2`+) edge-trimming & image overlay usability:**
+  - Allow edge-dragging connected clips/images on `V2`+/`A2`+ to resize their duration (currently edge-trimming only checks `storyline`).
+  - Make sure dropping an image onto `V2` never hides/replaces `V1` unexpectedly and that `V2` image overlays can be moved/resized directly.
+- 📋 **Seamless Shorts Loop setting:** Add an automatic Shorts loop option (start normal, append a configurable slice of the opening at the end so it loops seamlessly back to `0:00`).
