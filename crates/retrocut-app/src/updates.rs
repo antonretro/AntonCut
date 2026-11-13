@@ -1,0 +1,236 @@
+//! New versions: a note when a newer release is on GitHub, and a "What's
+//! new" window the first time a new version is opened.
+//!
+//! The check is one web request, made in the background when the app starts.
+//! It only tells you; it never downloads or installs anything by itself.
+//! It can be switched off in the What's new window.
+
+use crate::{App, ACCENT, DIM, TEXT};
+use eframe::egui::{self, Align2, Vec2};
+use std::sync::mpsc::{channel, Receiver};
+
+/// This build's version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const RELEASES_API: &str = "https://api.github.com/repos/antonretro/AntonCut/releases?per_page=10";
+pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut/releases";
+
+/// What changed in each version, newest first. Add to the top when the
+/// version in `Cargo.toml` goes up.
+const WHATS_NEW: &[(&str, &[&str])] = &[
+    (
+        "0.1.0",
+        &[
+            "First beta. Tabs now follow how a video is made: Ideas, Library, Script, Captions, Edit, Look, Motion, Sound, Ship.",
+            "Ideas: a board for video and Shorts ideas. \"Start\" makes a project from one, and links show where a finished video is published.",
+            "Script: its own tab, saved with the project, with a word count and reading time.",
+            "Mic check before recording, and a PEAKING warning while you record.",
+            "Take Picker on the Captions page: finds retakes, \"cut\" and \"again\", and stumbles, and cuts them for you.",
+            "Captions: one-click choices for what a caption does when the voice pauses.",
+            "Inspector on the Edit page: click a clip for its size and position, look and sound.",
+            "Autosave: changes are saved by themselves and on closing, with a backup copy of the version before.",
+            "A missing file now shows a \"Media offline\" card. The viewer and exports keep working.",
+            "Finding moved files is faster and looks in nearby folders first.",
+            "Ship: shows the space an export needs and warns if the old video is open in a player.",
+            "Trim tools (ripple, roll, slip, slide), markers, timeline import and export (FCPXML, OTIO, EDL), a hardware advisor and more encoders.",
+            "File, Edit, View, Go and Help menus. AntonCut tells you when a newer version is out.",
+        ],
+    ),
+    (
+        "0.0.1",
+        &[
+            "First alpha, now called AntonCut.",
+            "15 of DaVinci Resolve's Fusion transitions rebuilt (Slide, Slide and Hold, Zoom In, Rotate, Pop Wobble and more), under \"Resolve\" in the transition picker.",
+            "Opening a Resolve project brings those transitions in as themselves.",
+        ],
+    ),
+];
+
+/// A newer release found on GitHub.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    pub name: String,
+    pub notes: String,
+    pub url: String,
+}
+
+#[derive(Default)]
+pub struct State {
+    rx: Option<Receiver<Option<Release>>>,
+    asked: bool,
+    /// A newer version, until its note is closed.
+    newer: Option<Release>,
+    /// The What's new window is open.
+    whats_new: bool,
+}
+
+/// "v0.1.2-beta" -> (0, 1, 2). Letters after the numbers are ignored, so an
+/// alpha and its final release count as the same version.
+fn numbers(version: &str) -> Option<(u32, u32, u32)> {
+    let core = version.trim().trim_start_matches(['v', 'V']);
+    let core = core.split(['-', '+', ' ']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next().flatten().unwrap_or(0), parts.next().flatten().unwrap_or(0)))
+}
+
+fn is_newer(theirs: &str, ours: &str) -> bool {
+    matches!((numbers(theirs), numbers(ours)), (Some(t), Some(o)) if t > o)
+}
+
+/// The newest release in GitHub's list that is newer than `ours`. Drafts are
+/// skipped, and pre-releases too unless `pre` is set.
+fn pick(json: &str, ours: &str, pre: bool) -> Option<Release> {
+    let list: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = |r: &serde_json::Value, key: &str| r.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    list.as_array()?
+        .iter()
+        .filter(|r| r.get("draft").and_then(|d| d.as_bool()) != Some(true))
+        .filter(|r| pre || r.get("prerelease").and_then(|p| p.as_bool()) != Some(true))
+        .map(|r| Release { version: text(r, "tag_name"), name: text(r, "name"), notes: text(r, "body"), url: text(r, "html_url") })
+        .filter(|r| is_newer(&r.version, ours))
+        .max_by_key(|r| numbers(&r.version))
+}
+
+/// Asks GitHub in the background. The answer (or `None` when there is
+/// nothing newer, or no internet) arrives on the receiver.
+fn check(pre: bool) -> Receiver<Option<Release>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        // curl ships with Windows 10 and later, macOS and most Linux.
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-s", "-L", "-m", "8", "-H", "User-Agent: AntonCut", "-H", "Accept: application/vnd.github+json", RELEASES_API]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let found = cmd.output().ok().and_then(|out| pick(&String::from_utf8_lossy(&out.stdout), VERSION, pre));
+        tx.send(found).ok();
+    });
+    rx
+}
+
+impl App {
+    /// Open the What's new window (from the Help menu).
+    pub(crate) fn show_whats_new(&mut self) {
+        self.h.updates.whats_new = true;
+    }
+
+    /// Call once a frame: starts the check, and draws the What's new window
+    /// and the new-version note.
+    pub(crate) fn updates_ui(&mut self, ctx: &egui::Context) {
+        if !self.h.updates.asked {
+            self.h.updates.asked = true;
+            if !self.x.settings.no_update_check {
+                self.h.updates.rx = Some(check(self.x.settings.update_previews));
+            }
+            // A version this PC hasn't opened before. Not on the very first
+            // run: the setup questions come first.
+            if self.x.settings.seen_version != VERSION {
+                self.h.updates.whats_new = self.x.settings.onboarded;
+                self.x.settings.seen_version = VERSION.to_string();
+                self.x.settings.save();
+            }
+        }
+        if let Some(found) = self.h.updates.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.h.updates.newer = found;
+            self.h.updates.rx = None;
+        }
+
+        let mut open = self.h.updates.whats_new;
+        egui::Window::new("What's new in AntonCut").open(&mut open).collapsible(false).resizable(false).default_width(440.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for (version, lines) in WHATS_NEW {
+                    ui.add_space(4.0);
+                    let here = if *version == VERSION { "  (this version)" } else { "" };
+                    ui.label(egui::RichText::new(format!("Version {version}{here}")).strong().color(ACCENT));
+                    for line in *lines {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("•").color(DIM));
+                            ui.label(egui::RichText::new(*line).color(TEXT));
+                        });
+                    }
+                }
+            });
+            ui.separator();
+            let mut on = !self.x.settings.no_update_check;
+            let mut previews = self.x.settings.update_previews;
+            let a = ui.checkbox(&mut on, "Tell me when a new version is out").on_hover_text("Asks GitHub once each time AntonCut starts. Nothing is downloaded or installed by itself.");
+            let b = ui.add_enabled(on, egui::Checkbox::new(&mut previews, "Include alpha and beta versions"));
+            if a.changed() || b.changed() {
+                self.x.settings.no_update_check = !on;
+                self.x.settings.update_previews = previews;
+                self.x.settings.save();
+            }
+            ui.hyperlink_to("All versions", RELEASES_PAGE);
+        });
+        self.h.updates.whats_new = open;
+
+        let Some(release) = self.h.updates.newer.clone() else { return };
+        let mut keep = true;
+        egui::Window::new("A new version is out").open(&mut keep).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0)).show(ctx, |ui| {
+            let title = if release.name.is_empty() { release.version.clone() } else { release.name.clone() };
+            ui.label(egui::RichText::new(title).strong().color(ACCENT));
+            ui.label(egui::RichText::new(format!("You have version {VERSION}.")).color(DIM));
+            if !release.notes.is_empty() {
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&release.notes).color(TEXT)).wrap());
+                });
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Get it").on_hover_text("Opens the download page in your browser").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(if release.url.is_empty() { RELEASES_PAGE } else { &release.url }));
+                }
+                if ui.button("Later").clicked() {
+                    self.h.updates.newer = None;
+                }
+            });
+        });
+        if !keep {
+            self.h.updates.newer = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_compare_by_their_numbers() {
+        assert_eq!(numbers("v0.0.1-alpha"), Some((0, 0, 1)));
+        assert_eq!(numbers("1.2"), Some((1, 2, 0)));
+        assert_eq!(numbers("nightly"), None);
+        assert!(is_newer("v0.0.2", "0.0.1"));
+        assert!(is_newer("v0.1.0-beta", "0.0.9"));
+        assert!(is_newer("v0.0.10", "0.0.9"));
+        // The alpha of the version you have is not an update.
+        assert!(!is_newer("v0.0.1-alpha", "0.0.1"));
+        assert!(!is_newer("v0.0.1", "0.0.2"));
+        assert!(!is_newer("nightly", "0.0.1"));
+    }
+
+    #[test]
+    fn the_newest_wanted_release_is_picked() {
+        let json = r#"[
+            {"tag_name": "v0.3.0", "name": "Draft", "body": "", "html_url": "u3", "draft": true, "prerelease": false},
+            {"tag_name": "v0.2.0-beta", "name": "AntonCut 0.2 beta", "body": "Faster.", "html_url": "u2", "draft": false, "prerelease": true},
+            {"tag_name": "v0.1.0", "name": "AntonCut 0.1", "body": "First.", "html_url": "u1", "draft": false, "prerelease": false},
+            {"tag_name": "v0.0.1-alpha", "name": "alpha", "body": "", "html_url": "u0", "draft": false, "prerelease": true}
+        ]"#;
+        assert_eq!(pick(json, "0.0.1", false).map(|r| r.url), Some("u1".into()));
+        assert_eq!(pick(json, "0.0.1", true).map(|r| r.url), Some("u2".into()));
+        assert_eq!(pick(json, "0.1.0", false), None);
+        assert_eq!(pick(json, "0.2.0", true), None);
+        // No internet, or GitHub said something else.
+        assert_eq!(pick("", "0.0.1", true), None);
+        assert_eq!(pick(r#"{"message": "rate limited"}"#, "0.0.1", true), None);
+    }
+
+    #[test]
+    fn this_version_has_notes() {
+        assert_eq!(WHATS_NEW[0].0, VERSION, "add this version's notes to the top of WHATS_NEW");
+    }
+}

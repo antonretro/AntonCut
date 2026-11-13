@@ -56,7 +56,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
     ("set_backdrop", "Picture shown behind footage that doesn't fill the frame. Leave path out to clear it.", &["path?:string"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
-    ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked.", &[]),
+    ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
     ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
     ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
@@ -912,7 +912,9 @@ impl Server {
                 if lost.is_empty() {
                     return text(json!("No files are missing."));
                 }
-                let roots = crate::relink::search_roots(&self.project, self.path.as_deref(), &Settings::load().libraries);
+                // Nearby places first; every drive only when asked, as that can take minutes.
+                let everywhere = a["everywhere"].as_bool().unwrap_or(false);
+                let roots = crate::relink::search_roots(&self.project, self.path.as_deref(), &Settings::load().libraries, everywhere);
                 let found = crate::relink::search(&lost, &roots, &std::sync::atomic::AtomicBool::new(false));
                 crate::relink::apply(&mut self.project, &found);
                 self.changed("Relinked")?;

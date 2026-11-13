@@ -5,7 +5,9 @@ use crate::decode::{decode_video, fit, VideoJob};
 use crate::plan::{Blend, Plan, VideoSeg, VideoSource};
 use crate::PREVIEW_MAX;
 use retrocut_core::Time;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
@@ -53,18 +55,80 @@ struct Still {
     fps: (u32, u32),
 }
 
+/// Bounded LRU cache of decoded preview frames for instant scrubbing & shuttle.
+struct FrameCache {
+    max_bytes: usize,
+    used_bytes: usize,
+    entries: VecDeque<(u64, u32, u32, Arc<Vec<u8>>)>,
+}
+
+impl FrameCache {
+    fn new(max_mb: usize) -> Self {
+        Self { max_bytes: max_mb.max(32) * 1024 * 1024, used_bytes: 0, entries: VecDeque::new() }
+    }
+
+    fn get(&mut self, key: u64, time: Time) -> Option<Frame> {
+        let pos = self.entries.iter().position(|(k, ..)| *k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let frame = Frame { time, width: entry.1, height: entry.2, rgba: (*entry.3).clone() };
+        self.entries.push_back(entry);
+        Some(frame)
+    }
+
+    fn insert(&mut self, key: u64, width: u32, height: u32, rgba: &[u8]) {
+        if rgba.is_empty() || rgba.len() > self.max_bytes {
+            return;
+        }
+        if let Some(pos) = self.entries.iter().position(|(k, ..)| *k == key) {
+            if let Some(old) = self.entries.remove(pos) {
+                self.used_bytes = self.used_bytes.saturating_sub(old.3.len());
+            }
+        }
+        while self.used_bytes + rgba.len() > self.max_bytes {
+            let Some(evicted) = self.entries.pop_front() else { break };
+            self.used_bytes = self.used_bytes.saturating_sub(evicted.3.len());
+        }
+        self.used_bytes += rgba.len();
+        self.entries.push_back((key, width, height, Arc::new(rgba.to_vec())));
+    }
+}
+
+fn job_cache_key(job: &Still) -> Option<u64> {
+    if job.layered.is_some() || job.blend.is_some() {
+        return None;
+    }
+    let src = job.source.as_ref()?;
+    if src.grade.is_some() {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    src.path.hash(&mut h);
+    let source_t = src.source_in + job.offset;
+    // Quantize to ~1ms so slight float differences still hit the cache.
+    (source_t.0 / 1_000).hash(&mut h);
+    job.canvas.hash(&mut h);
+    Some(h.finish())
+}
+
 /// Decodes single frames for the paused viewer. Only the newest request is
 /// kept, so dragging the playhead never queues up stale work.
 struct Scrubber {
     request: Arc<(Mutex<Option<Still>>, Condvar)>,
     result: Arc<Mutex<Option<Frame>>>,
+    cache: Arc<Mutex<FrameCache>>,
+    hits: Arc<AtomicUsize>,
+    misses: Arc<AtomicUsize>,
 }
 
 impl Scrubber {
     fn new(wake: Wake) -> Scrubber {
+        let rec_mb = crate::hw::system_profile().recommend().preview_cache_mb;
         let request = Arc::new((Mutex::new(None::<Still>), Condvar::new()));
         let result = Arc::new(Mutex::new(None));
-        let (req, res) = (request.clone(), result.clone());
+        let cache = Arc::new(Mutex::new(FrameCache::new(rec_mb)));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let misses = Arc::new(AtomicUsize::new(0));
+        let (req, res, cache_bg, hits_bg, misses_bg) = (request.clone(), result.clone(), cache.clone(), hits.clone(), misses.clone());
         std::thread::spawn(move || loop {
             let job = {
                 let mut slot = req.0.lock().unwrap();
@@ -75,6 +139,16 @@ impl Scrubber {
                     }
                 }
             };
+            let key = job_cache_key(&job);
+            if let Some(k) = key {
+                if let Some(cached) = cache_bg.lock().unwrap().get(k, job.time) {
+                    hits_bg.fetch_add(1, Relaxed);
+                    *res.lock().unwrap() = Some(cached);
+                    wake();
+                    continue;
+                }
+            }
+            misses_bg.fetch_add(1, Relaxed);
             let mut frame = Frame::blank(job.time);
             if let Some(seg) = &job.layered {
                 let out = job.canvas;
@@ -123,10 +197,15 @@ impl Scrubber {
                     },
                 );
             }
+            if let Some(k) = key {
+                if !frame.is_blank() {
+                    cache_bg.lock().unwrap().insert(k, frame.width, frame.height, &frame.rgba);
+                }
+            }
             *res.lock().unwrap() = Some(frame);
             wake();
         });
-        Scrubber { request, result }
+        Scrubber { request, result, cache, hits, misses }
     }
 
     fn ask(&self, job: Still) {
@@ -149,6 +228,17 @@ impl Player {
 
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()
+    }
+
+    /// `(cached_frames, used_mb, cache_hits, cache_misses)`
+    pub fn cache_stats(&self) -> (usize, usize, usize, usize) {
+        let c = self.scrubber.cache.lock().unwrap();
+        (
+            c.entries.len(),
+            c.used_bytes / (1024 * 1024),
+            self.scrubber.hits.load(Relaxed),
+            self.scrubber.misses.load(Relaxed),
+        )
     }
 
     pub fn is_playing(&self) -> bool {

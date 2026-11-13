@@ -5,9 +5,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autosave;
 mod captions_ui;
+mod edit_tools;
 mod fonts;
 mod home;
+mod ideas;
+mod inspector_ui;
 mod library;
 mod look_ui;
 mod mcp;
@@ -15,11 +19,14 @@ mod motion_ui;
 mod pages;
 mod relink;
 mod resolve_ui;
+mod script_ui;
 mod sections;
 mod titles_ui;
 mod transitions_ui;
+mod updates;
 mod settings;
 mod sound_ui;
+mod takes_ui;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};
@@ -50,7 +57,9 @@ const STILL_SECS: f64 = 5.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Home,
+    Ideas,
     Library,
+    Script,
     Edit,
     Look,
     Motion,
@@ -60,21 +69,27 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, &'static str); 8] = [
+    const ALL: [(Page, &'static str, &'static str); 10] = [
         (Page::Home, "Home", ""),
+        (Page::Ideas, "Ideas", ""),
         (Page::Library, "Library", ""),
+        // In the order a video is made: write and record, clean up the
+        // voice (captions and Take Picker), then cut the picture to it.
+        (Page::Script, "Script", ""),
+        (Page::Captions, "Captions", ""),
         (Page::Edit, "Edit", ""),
         (Page::Look, "Look", ""),
         (Page::Motion, "Motion", ""),
         (Page::Sound, "Sound", ""),
-        (Page::Captions, "Captions", ""),
         (Page::Ship, "Ship", ""),
     ];
 
     fn icon(self) -> Icon {
         match self {
             Page::Home => Icon::Home,
+            Page::Ideas => Icon::Group,
             Page::Library => Icon::Pool,
+            Page::Script => Icon::Wave,
             Page::Edit => Icon::Edit,
             Page::Look => Icon::Look,
             Page::Motion => Icon::Motion,
@@ -92,6 +107,8 @@ struct App {
     history: History<Timeline>,
     path: Option<PathBuf>,
     dirty: bool,
+    /// Project files already backed up this session (see `autosave.rs`).
+    autosave_backed_up: std::collections::HashSet<PathBuf>,
     page: Page,
     selected: Option<ClipId>,
     lib_selected: Option<MediaId>,
@@ -149,6 +166,16 @@ struct App {
     mo: motion_ui::State,
     /// Open DaVinci Resolve project (see `resolve_ui.rs`).
     ri: resolve_ui::State,
+    /// Active edit tool (Select / Trim / Blade) and edge-drag trim state.
+    tool: edit_tools::EditTool,
+    trim_drag: Option<edit_tools::TrimDrag>,
+    /// J/K/L shuttle speed (-4..=4).
+    shuttle: i8,
+    /// Mark In / Out points (`I` / `O` / `Alt+X`).
+    mark_in: Option<Time>,
+    mark_out: Option<Time>,
+    /// Script-to-Voice teleprompter & mic recorder (see `edit_tools.rs`).
+    vo: edit_tools::VoiceState,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -208,6 +235,7 @@ fn main() -> eframe::Result {
                 history: History::default(),
                 path: None,
                 dirty: false,
+                autosave_backed_up: Default::default(),
                 page: Page::Edit,
                 selected: None,
                 lib_selected: None,
@@ -246,6 +274,12 @@ fn main() -> eframe::Result {
                 sd: Default::default(),
                 mo: Default::default(),
                 ri: Default::default(),
+                tool: Default::default(),
+                trim_drag: None,
+                shuttle: 0,
+                mark_in: None,
+                mark_out: None,
+                vo: Default::default(),
             };
             app.apply_default_fps();
             app.rescan_library(&cc.egui_ctx);
@@ -774,6 +808,94 @@ impl App {
         if end {
             self.seek(self.project.timeline.duration());
         }
+        // DaVinci Resolve compatible shortcuts: A/T tools, J/K/L shuttle, I/O marks, M marker,
+        // Ctrl+Shift+[/] ripple trim, Shift+V select at playhead, Alt+Y select forward, Arrow stepping.
+        let (tool_a, tool_t, key_j, key_k, key_l, key_i, key_o, clear_io, key_m, trim_s, trim_e, sel_v, sel_y, step_l, step_r, step_fl, step_fr) = ctx.input(|i| {
+            let m = i.modifiers;
+            let bare = !m.command && !m.alt && !m.shift;
+            (
+                bare && i.key_pressed(Key::A),
+                bare && i.key_pressed(Key::T),
+                bare && i.key_pressed(Key::J),
+                bare && i.key_pressed(Key::K),
+                bare && i.key_pressed(Key::L),
+                bare && i.key_pressed(Key::I),
+                bare && i.key_pressed(Key::O),
+                m.alt && !m.command && i.key_pressed(Key::X),
+                bare && i.key_pressed(Key::M),
+                m.command && m.shift && i.key_pressed(Key::OpenBracket),
+                m.command && m.shift && i.key_pressed(Key::CloseBracket),
+                m.shift && !m.command && !m.alt && i.key_pressed(Key::V),
+                m.alt && !m.command && i.key_pressed(Key::Y),
+                bare && i.key_pressed(Key::ArrowLeft),
+                bare && i.key_pressed(Key::ArrowRight),
+                m.shift && !m.command && !m.alt && i.key_pressed(Key::ArrowLeft),
+                m.shift && !m.command && !m.alt && i.key_pressed(Key::ArrowRight),
+            )
+        });
+        if tool_a {
+            self.tool = edit_tools::EditTool::Select;
+            self.status = "Selection mode (A)".into();
+        }
+        if tool_t {
+            self.tool = edit_tools::EditTool::Trim;
+            self.status = "Trim Edit mode (T) — drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide".into();
+        }
+        if key_k {
+            self.shuttle = 0;
+            self.stop_playback();
+        } else if key_l {
+            self.shuttle = if self.shuttle <= 0 { 1 } else { (self.shuttle * 2).min(4) };
+            if !self.player.is_playing() {
+                self.toggle_play();
+            }
+            self.status = format!("Shuttle {}x", self.shuttle);
+        } else if key_j {
+            self.shuttle = if self.shuttle >= 0 { -1 } else { (self.shuttle * 2).max(-4) };
+            self.stop_playback();
+            self.step_frames((self.shuttle as i64) * 2);
+            self.status = format!("Shuttle {}x", self.shuttle);
+        }
+        if key_i {
+            self.mark_in = Some(self.playhead);
+            self.status = format!("Marked In at {}", self.playhead.timecode());
+        }
+        if key_o {
+            self.mark_out = Some(self.playhead);
+            self.status = format!("Marked Out at {}", self.playhead.timecode());
+        }
+        if clear_io {
+            self.mark_in = None;
+            self.mark_out = None;
+            self.status = "Cleared In/Out marks".into();
+        }
+        if key_m {
+            self.add_marker_at_playhead();
+        }
+        if trim_s {
+            self.ripple_trim_to_playhead(true);
+        }
+        if trim_e {
+            self.ripple_trim_to_playhead(false);
+        }
+        if sel_v {
+            self.select_at_playhead();
+        }
+        if sel_y {
+            self.select_forward();
+        }
+        if step_l {
+            self.step_frames(-1);
+        }
+        if step_r {
+            self.step_frames(1);
+        }
+        if step_fl {
+            self.step_frames(-30);
+        }
+        if step_fr {
+            self.step_frames(30);
+        }
     }
 
     fn open_dialog(&mut self) {
@@ -823,6 +945,14 @@ impl App {
                 ui.close_menu();
                 self.pick_files(ctx);
             }
+            if ui.button("Import timeline (FCPXML / OTIO / EDL)…").clicked() {
+                ui.close_menu();
+                self.import_timeline_dialog(ctx);
+            }
+            if ui.button("Export timeline (FCPXML / OTIO / EDL)…").clicked() {
+                ui.close_menu();
+                self.export_timeline_dialog();
+            }
             if ui.button("Find missing files").on_hover_text("Search this PC for footage that was moved, and link it back").clicked() {
                 ui.close_menu();
                 self.start_relink(ctx);
@@ -837,6 +967,36 @@ impl App {
                 self.redo();
                 ui.close_menu();
             }
+            ui.separator();
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete the selected clip   Del")).clicked() {
+                self.delete_selected();
+                ui.close_menu();
+            }
+            if ui.button("Add a cross dissolve   Ctrl+T").clicked() {
+                self.add_default_transition();
+                ui.close_menu();
+            }
+            if ui.button("Add a marker   M").on_hover_text("A marker is also a YouTube chapter").clicked() {
+                self.add_marker_at_playhead();
+                ui.close_menu();
+            }
+        });
+        ui.menu_button("View", |ui| {
+            // Panels on the Edit page.
+            if ui.checkbox(&mut self.show_pool, "Media Pool").clicked() {
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut self.s.show, "Sections").clicked() {
+                ui.close_menu();
+            }
+        });
+        ui.menu_button("Go", |ui| {
+            for (page, name, _) in Page::ALL {
+                if ui.selectable_label(self.page == page, name).clicked() {
+                    self.page = page;
+                    ui.close_menu();
+                }
+            }
         });
     }
 
@@ -847,9 +1007,6 @@ impl App {
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             let bar = ui.max_rect();
             ui.horizontal(|ui| {
-                ui.toggle_value(&mut self.show_pool, "Media Pool").on_hover_text("Show or hide the media pool");
-                ui.toggle_value(&mut self.s.show, "Sections").on_hover_text("Show or hide the list of sections");
-                ui.separator();
                 self.file_menu(ui, ctx);
                 self.help_menu(ui);
                 let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1139,6 +1296,21 @@ impl App {
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
+                if ui.selectable_label(self.tool == edit_tools::EditTool::Select, "Select (A)").clicked() {
+                    self.tool = edit_tools::EditTool::Select;
+                }
+                if ui.selectable_label(self.tool == edit_tools::EditTool::Trim, "Trim (T)").on_hover_text("Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
+                    self.tool = edit_tools::EditTool::Trim;
+                }
+                if ui.small_button("Marker (M)").on_hover_text("Add a marker / YouTube chapter at the playhead").clicked() {
+                    self.add_marker_at_playhead();
+                }
+                if ui.small_button("Script & Voice").on_hover_text("Go to the Script page: write or open your script and record the voiceover").clicked() {
+                    self.page = Page::Script;
+                }
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
                 if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(), false) {
                     self.undo();
                 }
@@ -1268,7 +1440,87 @@ impl App {
 
                 let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
                 let shift = ui.input(|i| i.modifiers.shift);
+                let alt = ui.input(|i| i.modifiers.alt);
                 let sel = self.selection();
+
+                // Edge-drag trimming (Ripple, Roll, Slip, Slide) on storyline clips.
+                let edge_px = 7.0f32;
+                let spans_now = self.project.timeline.spans();
+                if let Some(hover) = ui.ctx().pointer_hover_pos().filter(|pos| pos.y >= tops[1] && pos.y <= tops[2] + TRACKS[2].2) {
+                    for s in &spans_now {
+                        let lx = x_of(s.start);
+                        let rx = x_of(s.end);
+                        if (hover.x - lx).abs() <= edge_px && s.index > 0 && self.tool == edit_tools::EditTool::Trim {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                            break;
+                        } else if (hover.x - lx).abs() <= edge_px || (hover.x - rx).abs() <= edge_px {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            break;
+                        }
+                    }
+                }
+                if resp.drag_started() {
+                    if let Some(pos) = resp.interact_pointer_pos().filter(|pos| pos.y >= tops[1] && pos.y <= tops[2] + TRACKS[2].2) {
+                        for s in &spans_now {
+                            let lx = x_of(s.start);
+                            let rx = x_of(s.end);
+                            let kind = if (pos.x - lx).abs() <= edge_px {
+                                if s.index > 0 && self.tool == edit_tools::EditTool::Trim {
+                                    Some((edit_tools::TrimKind::Roll, self.project.timeline.clips[s.index - 1].id))
+                                } else {
+                                    Some((edit_tools::TrimKind::RippleStart, s.id))
+                                }
+                            } else if (pos.x - rx).abs() <= edge_px {
+                                if s.index + 1 < spans_now.len() && self.tool == edit_tools::EditTool::Trim {
+                                    Some((edit_tools::TrimKind::Roll, s.id))
+                                } else {
+                                    Some((edit_tools::TrimKind::RippleEnd, s.id))
+                                }
+                            } else if pos.x > lx + edge_px && pos.x < rx - edge_px && alt {
+                                let k = if shift { edit_tools::TrimKind::Slide } else { edit_tools::TrimKind::Slip };
+                                Some((k, s.id))
+                            } else {
+                                None
+                            };
+                            if let Some((kind, clip_id)) = kind {
+                                self.trim_drag = Some(edit_tools::TrimDrag {
+                                    kind,
+                                    clip_id,
+                                    start_x: pos.x,
+                                    snapshot: self.project.timeline.clone(),
+                                });
+                                break;
+                            }
+                        }
+                    }
+                }
+                if resp.dragged() {
+                    if let (Some(drag), Some(pos)) = (&self.trim_drag, resp.interact_pointer_pos()) {
+                        let dt = Time::from_secs(((pos.x - drag.start_x) / pps) as f64);
+                        let mut next = drag.snapshot.clone();
+                        let res = match drag.kind {
+                            edit_tools::TrimKind::RippleStart => next.trim_start(drag.clip_id, dt),
+                            edit_tools::TrimKind::RippleEnd => next.trim_end(drag.clip_id, dt),
+                            edit_tools::TrimKind::Roll => next.roll_edit(drag.clip_id, dt),
+                            edit_tools::TrimKind::Slip => next.slip_clip(drag.clip_id, dt),
+                            edit_tools::TrimKind::Slide => next.slide_clip(drag.clip_id, dt),
+                        };
+                        if res.is_ok() {
+                            self.project.timeline = next;
+                            self.rev += 1;
+                            self.status = format!("{} {:+.2}s", drag.kind.label(), dt.secs());
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    if let Some(drag) = self.trim_drag.take() {
+                        if self.project.timeline != drag.snapshot {
+                            self.history.record(drag.snapshot);
+                            self.dirty = true;
+                            self.rev += 1;
+                        }
+                    }
+                }
                 let sect_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER), Vec2::new(size.x, SECT));
                 let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT + TITLES), resp.rect.max);
                 let title_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER + SECT), Vec2::new(size.x, TITLES));
@@ -1440,7 +1692,7 @@ impl App {
                     self.t.selected = Some(id);
                     self.ti.selected = None;
                     self.selected = None;
-                } else if let Some(pos) = click {
+                } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none()) {
                     let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
                     self.seek(Time::from_secs(secs as f64));
                     if resp.clicked() {
@@ -1448,6 +1700,17 @@ impl App {
                         self.t.selected = None;
                         self.ti.selected = None;
                     }
+                }
+
+                // Markers along the bottom of the ruler.
+                for mk in &self.project.timeline.markers {
+                    let mx = x_of(mk.at);
+                    let flag = [
+                        Pos2::new(mx, ruler.bottom() - 10.0),
+                        Pos2::new(mx + 6.0, ruler.bottom() - 6.0),
+                        Pos2::new(mx, ruler.bottom()),
+                    ];
+                    p.add(egui::Shape::convex_polygon(flag.to_vec(), Color32::from_rgb(80, 200, 255), Stroke::NONE));
                 }
 
                 // Playhead: red line with a marker on the ruler.
@@ -1483,6 +1746,8 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // Never leave ffmpeg writing a half file after the window closes.
         self.x.stop_export();
+        // Nothing is lost on closing: the last changes are written now.
+        self.save_now();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1547,6 +1812,12 @@ impl eframe::App for App {
                         .default_width(300.0)
                         .width_range(240.0..=460.0)
                         .show(ctx, |ui| self.title_inspector(ui));
+                } else if self.selected.is_some() {
+                    egui::SidePanel::right("clip-inspector")
+                        .frame(flat(BG1))
+                        .default_width(340.0)
+                        .width_range(300.0..=500.0)
+                        .show(ctx, |ui| self.clip_inspector(ui));
                 }
                 if self.s.show {
                     egui::SidePanel::right("sections")
@@ -1613,7 +1884,9 @@ impl eframe::App for App {
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Home => self.home_page(ctx),
+            Page::Ideas => self.ideas_page(ctx),
             Page::Library => self.library_page(ctx),
+            Page::Script => self.script_page(ctx),
             Page::Captions => self.captions_page(ctx),
             Page::Ship => {
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
@@ -1621,6 +1894,7 @@ impl eframe::App for App {
         }
 
         self.help_windows(ctx);
+        self.autosave(ctx);
         self.setup_window(ctx);
         self.tour_overlay(ctx);
 

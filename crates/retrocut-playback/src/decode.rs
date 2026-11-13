@@ -59,14 +59,18 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
     let mut graph = String::new();
     let (w, h) = size;
     for (k, src) in [from, &blend.to].into_iter().enumerate() {
-        if src.still {
-            args.extend(["-loop", "1", "-t"].map(OsString::from));
-            args.push(s(blend.window + Time::from_secs(0.2)).into());
+        if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &s(blend.window + Time::from_secs(0.2))) {
+            args.extend(card);
         } else {
-            args.extend(["-ss".into(), s(src.source_in).into(), "-t".into(), OsString::from(&win)]);
+            if src.still {
+                args.extend(["-loop", "1", "-t"].map(OsString::from));
+                args.push(s(blend.window + Time::from_secs(0.2)).into());
+            } else {
+                args.extend(["-ss".into(), s(src.source_in).into(), "-t".into(), OsString::from(&win)]);
+            }
+            args.push("-i".into());
+            args.push(src.path.clone().into());
         }
-        args.push("-i".into());
-        args.push(src.path.clone().into());
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
@@ -94,8 +98,34 @@ fn secs(t: Time) -> String {
     format!("{:.6}", t.secs().max(0.0))
 }
 
+/// Whether a clip's file can't be found (moved, renamed, or on a drive that
+/// isn't plugged in).
+pub fn is_offline(path: &Path) -> bool {
+    !path.is_file()
+}
+
+/// ffmpeg input that stands in for a file that can't be found: a dark red
+/// "Media offline" card, `len` seconds long. `None` when the file is there.
+/// So one missing file never stops the viewer or an export.
+fn offline_card(path: &Path, size: (u32, u32), fps: (u32, u32), len: &str) -> Option<Vec<OsString>> {
+    if !is_offline(path) {
+        return None;
+    }
+    let (w, h) = if size.0 >= 16 && size.1 >= 16 { size } else { (1280, 720) };
+    let mut card = format!("color=c=0x5c1215:s={w}x{h}:r={}/{}", fps.0.max(1), fps.1.max(1));
+    // The words need a font file; without one the card is plain.
+    let font = Path::new("C:/Windows/Fonts/arialbd.ttf");
+    if font.is_file() {
+        card += ",drawtext=fontfile='C\\:/Windows/Fonts/arialbd.ttf':text='Media offline':fontcolor=white:fontsize=h/9:x=(w-text_w)/2:y=(h-text_h)/2";
+    }
+    Some(["-f", "lavfi", "-t", len, "-i", &card].map(OsString::from).to_vec())
+}
+
 /// Input arguments for one source, `len` long from its `source_in`.
-fn source_input(src: &VideoSource, len: Time) -> Vec<OsString> {
+fn source_input(src: &VideoSource, len: Time, fps: (u32, u32)) -> Vec<OsString> {
+    if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &secs(len)) {
+        return card;
+    }
     let mut args: Vec<OsString> = Vec::new();
     if src.still {
         args.extend(["-loop", "1", "-t"].map(OsString::from));
@@ -203,7 +233,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             n += 2;
         }
         (Some(src), None) => {
-            args.extend(source_input(src, len));
+            args.extend(source_input(src, len, fps));
             // Small (retro) sources are scaled up with sharp pixels.
             let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
             let grade = src.grade_filter(size, &format!("v{n}"));
@@ -222,7 +252,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
     }
     let mut under = base;
     for (k, o) in seg.overlays.iter().enumerate() {
-        args.extend(source_input(&o.src, len));
+        args.extend(source_input(&o.src, len, fps));
         let next = if k + 1 == seg.overlays.len() { out.to_string() } else { format!("u{n}") };
         graph += ";";
         graph += &overlay_chain(o, size, fps, len, n, &under, &next);
@@ -271,16 +301,20 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
         cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
         return run_frames(cmd, job.out, on_frame);
     }
-    // Hardware decoding costs start-up time, so only use it on big sources.
-    if job.source_size.0 * job.source_size.1 > 1280 * 720 && !job.still {
-        cmd.args(["-hwaccel", "auto"]);
-    }
-    if job.still {
-        cmd.args(["-loop", "1"]);
+    if let Some(card) = offline_card(job.path, job.source_size, job.fps, &secs(job.length)) {
+        cmd.args(card);
     } else {
-        cmd.args(["-ss", &format!("{:.6}", job.source_time.secs().max(0.0))]);
+        // Hardware decoding costs start-up time, so only use it on big sources.
+        if job.source_size.0 * job.source_size.1 > 1280 * 720 && !job.still {
+            cmd.args(["-hwaccel", "auto"]);
+        }
+        if job.still {
+            cmd.args(["-loop", "1"]);
+        } else {
+            cmd.args(["-ss", &format!("{:.6}", job.source_time.secs().max(0.0))]);
+        }
+        cmd.arg("-i").arg(job.path);
     }
-    cmd.arg("-i").arg(job.path);
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
     // A graded source is scaled the way the export scales it, so it matches.
     let (flags, grade) = match job.grade.and_then(|g| g.filter(job.out, "g")) {

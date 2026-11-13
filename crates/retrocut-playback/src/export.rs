@@ -23,8 +23,78 @@ use std::process::Stdio;
 pub enum Encoder {
     /// libx264: works everywhere, best quality per megabyte.
     X264,
-    /// NVIDIA hardware encoder: much faster, needs an NVIDIA card.
+    /// libx265: high-efficiency HEVC software encoder.
+    X265,
+    /// NVIDIA H.264 hardware encoder (NVENC).
     Nvenc,
+    /// NVIDIA HEVC hardware encoder (NVENC) — fast + high quality.
+    HevcNvenc,
+    /// NVIDIA AV1 hardware encoder (RTX 40-series+).
+    Av1Nvenc,
+    /// Intel QuickSync H.264 hardware encoder.
+    Qsv,
+    /// Intel QuickSync HEVC hardware encoder.
+    HevcQsv,
+    /// AMD AMF H.264 hardware encoder.
+    Amf,
+    /// AMD AMF HEVC hardware encoder.
+    HevcAmf,
+    /// Apple ProRes 422 HQ (.mov) — lossless-grade editing master.
+    ProRes,
+    /// Avid DNxHR HQ (.mov) — broadcast mezzanine master.
+    DnxHr,
+}
+
+impl Encoder {
+    pub const ALL: &'static [Encoder] = &[
+        Encoder::X264,
+        Encoder::X265,
+        Encoder::Nvenc,
+        Encoder::HevcNvenc,
+        Encoder::Av1Nvenc,
+        Encoder::Qsv,
+        Encoder::HevcQsv,
+        Encoder::Amf,
+        Encoder::HevcAmf,
+        Encoder::ProRes,
+        Encoder::DnxHr,
+    ];
+
+    pub fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Encoder::X264 => "libx264",
+            Encoder::X265 => "libx265",
+            Encoder::Nvenc => "h264_nvenc",
+            Encoder::HevcNvenc => "hevc_nvenc",
+            Encoder::Av1Nvenc => "av1_nvenc",
+            Encoder::Qsv => "h264_qsv",
+            Encoder::HevcQsv => "hevc_qsv",
+            Encoder::Amf => "h264_amf",
+            Encoder::HevcAmf => "hevc_amf",
+            Encoder::ProRes => "prores_ks",
+            Encoder::DnxHr => "dnxhd",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoder::X264 => "H.264 CPU (libx264 CRF 18)",
+            Encoder::X265 => "HEVC CPU (libx265 CRF 20)",
+            Encoder::Nvenc => "H.264 NVIDIA NVENC (P7 HQ)",
+            Encoder::HevcNvenc => "HEVC NVIDIA NVENC (P7 HQ)",
+            Encoder::Av1Nvenc => "AV1 NVIDIA NVENC (P7 HQ)",
+            Encoder::Qsv => "H.264 Intel QuickSync",
+            Encoder::HevcQsv => "HEVC Intel QuickSync",
+            Encoder::Amf => "H.264 AMD AMF",
+            Encoder::HevcAmf => "HEVC AMD AMF",
+            Encoder::ProRes => "Apple ProRes 422 HQ (.mov)",
+            Encoder::DnxHr => "Avid DNxHR HQ (.mov)",
+        }
+    }
+
+    pub fn is_mov(self) -> bool {
+        matches!(self, Encoder::ProRes | Encoder::DnxHr)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +308,14 @@ pub fn estimate_bytes(seconds: f64, size: (u32, u32), fps: (u32, u32)) -> u64 {
     ((video_bits + audio_bits) * seconds / 8.0 * 1.3) as u64 + 50 * 1_048_576
 }
 
+/// Whether `path` is a file that another program is holding open, so it
+/// can't be replaced: a video still playing in a player, for example.
+pub fn in_use(path: &Path) -> bool {
+    // Replacing a file needs to write it and to rename it; a program that
+    // has it open usually refuses one or the other.
+    path.is_file() && (std::fs::OpenOptions::new().write(true).open(path).is_err() || std::fs::rename(path, path).is_err())
+}
+
 fn journal() -> PathBuf {
     std::env::temp_dir().join("retrocut-exports-in-progress.txt")
 }
@@ -421,11 +499,24 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
     } else {
         cmd.args(["-map", "[aout]", "-t", &secs(job.plan.duration)]);
         match job.encoder {
-            Encoder::X264 => cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"]),
-            Encoder::Nvenc => cmd.args(["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]),
+            Encoder::X264 => cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]),
+            Encoder::X265 => cmd.args(["-c:v", "libx265", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p"]),
+            Encoder::Nvenc => cmd.args(["-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "18", "-b:v", "0", "-pix_fmt", "yuv420p"]),
+            Encoder::HevcNvenc => cmd.args(["-c:v", "hevc_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]),
+            Encoder::Av1Nvenc => cmd.args(["-c:v", "av1_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "22", "-b:v", "0", "-pix_fmt", "yuv420p"]),
+            Encoder::Qsv => cmd.args(["-c:v", "h264_qsv", "-preset", "veryslow", "-global_quality", "18", "-pix_fmt", "nv12"]),
+            Encoder::HevcQsv => cmd.args(["-c:v", "hevc_qsv", "-preset", "veryslow", "-global_quality", "20", "-pix_fmt", "nv12"]),
+            Encoder::Amf => cmd.args(["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18", "-pix_fmt", "yuv420p"]),
+            Encoder::HevcAmf => cmd.args(["-c:v", "hevc_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p"]),
+            Encoder::ProRes => cmd.args(["-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le"]),
+            Encoder::DnxHr => cmd.args(["-c:v", "dnxhd", "-profile:v", "dnxhr_hq", "-pix_fmt", "yuv422p"]),
         };
-        cmd.args(["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
-        cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
+        cmd.args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
+        if job.encoder.is_mov() {
+            cmd.args(["-c:a", "pcm_s16le", "-f", "mov"]);
+        } else {
+            cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]);
+        }
     }
     cmd.arg(&target);
     cmd.stdin(if frame_only { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped());

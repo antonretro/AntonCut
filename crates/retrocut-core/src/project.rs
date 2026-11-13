@@ -43,6 +43,9 @@ pub struct Project {
     pub transcripts: BTreeMap<MediaId, Vec<Word>>,
     #[serde(default)]
     pub captions: CaptionOptions,
+    /// The script to read for the voiceover (the Script page).
+    #[serde(default)]
+    pub script: String,
     next_media_id: MediaId,
 }
 
@@ -70,6 +73,7 @@ impl Default for Project {
             backdrop: None,
             transcripts: BTreeMap::new(),
             captions: CaptionOptions::default(),
+            script: String::new(),
             next_media_id: 0,
         }
     }

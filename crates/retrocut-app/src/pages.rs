@@ -6,7 +6,7 @@ use crate::relink;
 use crate::settings::Settings;
 use crate::{strip, App, ACCENT, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
-use retrocut_playback::export::{export, Encoder, ExportJob, Report};
+use retrocut_playback::export::{self, export, Encoder, ExportJob, Report};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -126,6 +126,12 @@ impl App {
         self.x.settings.save();
         self.x.stamp = modified(path);
         self.x.out.clear();
+    }
+
+    /// The app just wrote the project file itself: note the file's time, so
+    /// it isn't taken for a change made outside.
+    pub(crate) fn note_saved(&mut self, path: &Path) {
+        self.x.stamp = modified(path);
     }
 
     pub(crate) fn rescan_library(&mut self, ctx: &egui::Context) {
@@ -277,7 +283,7 @@ impl App {
         if self.x.relink_rx.is_some() {
             return;
         }
-        let roots = relink::search_roots(&self.project, self.path.as_deref(), &self.x.settings.libraries);
+        let roots = relink::search_roots(&self.project, self.path.as_deref(), &self.x.settings.libraries, true);
         let (tx, rx) = channel();
         self.x.relink_stop = Arc::new(AtomicBool::new(false));
         self.x.relink_rx = Some(rx);
@@ -557,6 +563,43 @@ impl App {
         dir.join(format!("{} - {format}.mp4", self.project.name)).display().to_string()
     }
 
+    /// Before the Export button: is there room on the drive, and is the file
+    /// about to be replaced open somewhere? Said now, not half-way through.
+    fn export_checks(&mut self, ui: &mut egui::Ui, length: retrocut_core::Time) {
+        let out = PathBuf::from(self.x.out.trim());
+        let Some(dir) = out.parent().filter(|d| d.is_dir()).map(Path::to_path_buf) else { return };
+        if length <= retrocut_core::Time::ZERO {
+            return;
+        }
+        // Looked up about once a second, not on every repaint.
+        let id = egui::Id::new("export-checks");
+        let now = ui.input(|i| i.time);
+        let cached = ui.data(|d| d.get_temp::<(f64, PathBuf, Option<u64>, bool)>(id)).filter(|c| now - c.0 < 1.0 && c.1 == out);
+        let (_, _, free, open) = cached.unwrap_or_else(|| {
+            let fresh = (now, out.clone(), export::free_space(&dir), export::in_use(&out));
+            ui.data_mut(|d| d.insert_temp(id, fresh.clone()));
+            fresh
+        });
+        let f = self.project.format();
+        let need = export::estimate_bytes(length.secs(), (f.width, f.height), (f.fps_num.max(1), f.fps_den.max(1)));
+        let gb = |b: u64| b as f64 / 1_073_741_824.0;
+        let warn = Color32::from_rgb(240, 190, 70);
+        match free {
+            Some(free) if free < need => {
+                ui.label(egui::RichText::new(format!("Not enough space: this needs about {:.1} GB and the drive has {:.1} GB free. Free some space or pick another folder.", gb(need), gb(free))).color(Color32::from_rgb(240, 120, 110)));
+            }
+            Some(free) => {
+                ui.label(egui::RichText::new(format!("Space: needs about {:.1} GB, {:.1} GB free.", gb(need), gb(free))).small().color(DIM));
+            }
+            None => {}
+        }
+        if open {
+            let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            ui.label(egui::RichText::new(format!("\"{name}\" is open in another program. Close it there to replace it; otherwise the new video is saved next to it under a new name.")).color(warn));
+        }
+        ui.add_space(6.0);
+    }
+
     fn start_export(&mut self, ctx: &egui::Context) {
         self.stop_playback();
         let f = self.project.format();
@@ -619,11 +662,31 @@ impl App {
                         (false, false) => "Hidden".to_string(),
                     });
                     ui.end_row();
-                    ui.label(egui::RichText::new("Encoder").color(DIM));
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut self.x.encoder, Encoder::X264, "Best quality (x264)");
-                        ui.radio_value(&mut self.x.encoder, Encoder::Nvenc, "Fast (NVIDIA)").on_hover_text("Needs an NVIDIA graphics card");
+                    ui.label(egui::RichText::new("PC & GPU").color(DIM));
+                    let prof = retrocut_playback::hw::system_profile();
+                    let rec = prof.recommend();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&rec.summary).small().color(TEXT));
+                        if ui.small_button("Use Best Settings").on_hover_text("Pick the fastest high-quality encoder for this PC & GPU").clicked() {
+                            self.x.encoder = rec.encoder;
+                        }
                     });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Encoder").color(DIM));
+                    egui::ComboBox::from_id_salt("ship_encoder")
+                        .selected_text(self.x.encoder.label())
+                        .width(330.0)
+                        .show_ui(ui, |ui| {
+                            for enc in &prof.available_encoders {
+                                ui.selectable_value(&mut self.x.encoder, *enc, enc.label());
+                            }
+                            if !prof.available_encoders.contains(&Encoder::ProRes) {
+                                ui.selectable_value(&mut self.x.encoder, Encoder::ProRes, Encoder::ProRes.label());
+                            }
+                            if !prof.available_encoders.contains(&Encoder::DnxHr) {
+                                ui.selectable_value(&mut self.x.encoder, Encoder::DnxHr, Encoder::DnxHr.label());
+                            }
+                        });
                     ui.end_row();
                     ui.label(egui::RichText::new("Save to").color(DIM));
                     ui.horizontal(|ui| {
@@ -656,6 +719,7 @@ impl App {
                     self.x.cancel.store(true, Relaxed);
                 }
             } else {
+                self.export_checks(ui, length);
                 let ready = length > retrocut_core::Time::ZERO && !self.x.out.trim().is_empty();
                 let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(180.0, 34.0));
                 if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {

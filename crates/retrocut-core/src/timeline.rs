@@ -71,6 +71,16 @@ pub struct Connected {
 
 pub type GroupId = u64;
 
+/// A timeline marker (also exports as a YouTube chapter).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: ClipId,
+    pub at: Time,
+    pub name: String,
+    #[serde(default)]
+    pub color: u8,
+}
+
 /// A named section of the storyline ("Intro", "Top 10 #3"). It never has
 /// to be opened to edit what's inside; it only labels a run of clips and
 /// lets them be found and moved together.
@@ -132,6 +142,8 @@ pub struct Timeline {
     /// Track faders, ducking depth, master and loudness (the Sound page).
     #[serde(default, skip_serializing_if = "Mix::is_default")]
     pub mix: Mix,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
     next_id: ClipId,
 }
 
@@ -405,6 +417,62 @@ impl Timeline {
         Ok(())
     }
 
+    /// Roll the cut point between `left_id` and the clip immediately after it
+    /// by `delta` (positive = later cut, growing `left` and shrinking `right`).
+    /// Total timeline duration stays unchanged.
+    pub fn roll_edit(&mut self, left_id: ClipId, delta: Time) -> Result<(), EditError> {
+        let i = self.index_of(left_id)?;
+        if i + 1 >= self.clips.len() {
+            return Err(EditError::NothingThere);
+        }
+        let left = &self.clips[i];
+        let right = &self.clips[i + 1];
+        if left.duration + delta <= Time::ZERO || right.duration - delta <= Time::ZERO {
+            return Err(EditError::TooShort);
+        }
+        if left.source_out() + delta > left.media_duration || right.source_in + delta < Time::ZERO {
+            return Err(EditError::OutOfMedia);
+        }
+        let right_id = right.id;
+        self.trim_end(left_id, delta)?;
+        self.trim_start(right_id, delta)?;
+        Ok(())
+    }
+
+    /// Slip a clip's source window by `delta` without changing its duration or
+    /// position on the timeline.
+    pub fn slip_clip(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
+        let i = self.index_of(id)?;
+        let c = &mut self.clips[i];
+        if c.source_in + delta < Time::ZERO || c.source_out() + delta > c.media_duration {
+            return Err(EditError::OutOfMedia);
+        }
+        c.source_in += delta;
+        Ok(())
+    }
+
+    /// Slide a clip along the timeline by `delta` (positive = move later),
+    /// trimming its left and right neighbors so total duration stays unchanged.
+    pub fn slide_clip(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
+        let i = self.index_of(id)?;
+        if i == 0 || i + 1 >= self.clips.len() {
+            return Err(EditError::NothingThere);
+        }
+        let prev = &self.clips[i - 1];
+        let next = &self.clips[i + 1];
+        if prev.duration + delta <= Time::ZERO || next.duration - delta <= Time::ZERO {
+            return Err(EditError::TooShort);
+        }
+        if prev.source_out() + delta > prev.media_duration || next.source_in + delta < Time::ZERO {
+            return Err(EditError::OutOfMedia);
+        }
+        let prev_id = prev.id;
+        let next_id = next.id;
+        self.trim_end(prev_id, delta)?;
+        self.trim_start(next_id, delta)?;
+        Ok(())
+    }
+
     /// Reorder: put the clip at `new_index` (clamped). Its connected clips
     /// come with it.
     pub fn move_clip(&mut self, id: ClipId, new_index: usize) -> Result<(), EditError> {
@@ -454,6 +522,39 @@ impl Timeline {
         let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
         c.linked = linked;
         Ok(())
+    }
+
+    /// Add a marker at `at` (clamped to >= 0) and return its id.
+    pub fn add_marker(&mut self, at: Time, name: &str, color: u8) -> ClipId {
+        let id = self.new_id();
+        self.markers.push(Marker { id, at: at.max(Time::ZERO), name: name.into(), color });
+        self.markers.sort_by_key(|m| m.at);
+        id
+    }
+
+    pub fn remove_marker(&mut self, id: ClipId) -> bool {
+        let before = self.markers.len();
+        self.markers.retain(|m| m.id != id);
+        self.markers.len() != before
+    }
+
+    /// Formats markers as YouTube chapter timestamps (`0:00 Name`).
+    pub fn youtube_chapters(&self) -> String {
+        self.markers
+            .iter()
+            .map(|m| {
+                let s = m.at.secs().floor().max(0.0) as u64;
+                let h = s / 3600;
+                let min = (s % 3600) / 60;
+                let sec = s % 60;
+                if h > 0 {
+                    format!("{h}:{min:02}:{sec:02} {}", m.name)
+                } else {
+                    format!("{min}:{sec:02} {}", m.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // ---- groups ----------------------------------------------------------
@@ -793,5 +894,47 @@ mod tests {
             t.check().unwrap();
         }
         assert_eq!(t, start);
+    }
+
+    #[test]
+    fn roll_slip_and_slide_preserve_duration_and_validate_bounds() {
+        // Build 3 clips with headroom on both sides: source_in=2s, dur=4s, media=10s
+        let mut t = Timeline::default();
+        let a = t.append(1, "a", s(2.0), s(4.0), s(10.0)).unwrap();
+        let b = t.append(2, "b", s(2.0), s(4.0), s(10.0)).unwrap();
+        let c = t.append(3, "c", s(2.0), s(4.0), s(10.0)).unwrap();
+        let total = t.duration();
+        assert_eq!(total, s(12.0));
+
+        // Roll cut between a and b by +1s
+        t.roll_edit(a, s(1.0)).unwrap();
+        assert_eq!(t.clip(a).unwrap().duration, s(5.0));
+        assert_eq!(t.clip(b).unwrap().duration, s(3.0));
+        assert_eq!(t.clip(b).unwrap().source_in, s(3.0));
+        assert_eq!(t.duration(), total);
+
+        // Roll out of media fails cleanly without mutating
+        let snap = t.clone();
+        assert_eq!(t.roll_edit(a, s(-3.5)), Err(EditError::OutOfMedia));
+        assert_eq!(t, snap);
+
+        // Slip b by -1.5s
+        t.slip_clip(b, s(-1.5)).unwrap();
+        assert_eq!(t.clip(b).unwrap().source_in, s(1.5));
+        assert_eq!(t.clip(b).unwrap().duration, s(3.0));
+        assert_eq!(t.duration(), total);
+
+        // Slide b by +1.0s (a grows to 6s, c shrinks to 3s)
+        t.slide_clip(b, s(1.0)).unwrap();
+        assert_eq!(t.clip(a).unwrap().duration, s(6.0));
+        assert_eq!(t.clip(b).unwrap().duration, s(3.0));
+        assert_eq!(t.clip(c).unwrap().duration, s(3.0));
+        assert_eq!(t.clip(c).unwrap().source_in, s(3.0));
+        assert_eq!(t.duration(), total);
+
+        // Slide on first or last clip fails with NothingThere
+        assert_eq!(t.slide_clip(a, s(0.5)), Err(EditError::NothingThere));
+        assert_eq!(t.slide_clip(c, s(0.5)), Err(EditError::NothingThere));
+        t.check().unwrap();
     }
 }

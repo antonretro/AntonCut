@@ -122,6 +122,25 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Auto YouTube Master (-14 LUFS)").on_hover_text("One-click YouTube loudness target, voice clarity, and music ducking").clicked() {
+                        self.tweak_sound(|tl| retrocut_core::auto_youtube_master(tl));
+                        self.measure_loudness();
+                        self.status = "Applied Auto YouTube Mastering (-14 LUFS) & measuring loudness…".into();
+                        return;
+                    }
+                    ui.menu_button("Emotive Mix…", |ui| {
+                        for (preset, name) in retrocut_core::EmotivePreset::ALL {
+                            if ui.button(name).clicked() {
+                                self.tweak_sound(|tl| preset.apply(tl));
+                                self.measure_loudness();
+                                self.status = format!("Applied Emotive Mix: {name}");
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+                ui.add_space(6.0);
                 if lanes.is_empty() {
                     ui.label(egui::RichText::new("No sound on the timeline yet.").color(DIM));
                 }

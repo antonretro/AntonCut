@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const MAX_DEPTH: usize = 14;
+/// Folders are read on this many threads at once.
+const THREADS: usize = 8;
 /// Folders that never hold footage and take a long time to walk.
 const SKIP: [&str; 12] = [
     "windows", "program files", "program files (x86)", "programdata", "appdata", "node_modules", ".git", "target",
@@ -22,8 +24,9 @@ pub fn missing(project: &Project) -> Vec<MediaId> {
     project.media.iter().filter(|m| !m.path.is_file()).map(|m| m.id).collect()
 }
 
-/// Where to look, nearest first.
-pub fn search_roots(project: &Project, project_file: Option<&Path>, libraries: &[PathBuf]) -> Vec<PathBuf> {
+/// Where to look, nearest first. Every drive is only on the list when
+/// `everywhere` is set: that search can take minutes on big drives.
+pub fn search_roots(project: &Project, project_file: Option<&Path>, libraries: &[PathBuf], everywhere: bool) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut add = |p: Option<PathBuf>| {
         if let Some(p) = p.filter(|p| p.is_dir() && !roots.contains(p)) {
@@ -40,8 +43,10 @@ pub fn search_roots(project: &Project, project_file: Option<&Path>, libraries: &
     }
     add(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from));
     #[cfg(windows)]
-    for letter in b'A'..=b'Z' {
-        add(Some(PathBuf::from(format!("{}:\\", letter as char))));
+    if everywhere {
+        for letter in b'A'..=b'Z' {
+            add(Some(PathBuf::from(format!("{}:\\", letter as char))));
+        }
     }
     roots
 }
@@ -62,6 +67,58 @@ fn walk(dir: &Path, depth: usize, wanted: &HashMap<String, Vec<usize>>, done: &[
             hits.extend(which.iter().map(|i| (*i, entry.path())));
         }
     }
+}
+
+/// The folders in `dir` worth looking in. Wanted files in `dir` itself go
+/// to `hits`.
+fn folders(dir: &Path, wanted: &HashMap<String, Vec<usize>>, done: &[PathBuf], hits: &mut Vec<(usize, PathBuf)>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if done.iter().any(|d| d == dir) {
+        return found;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return found };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if !name.starts_with('$') && !SKIP.contains(&name.as_str()) {
+                found.push(entry.path());
+            }
+        } else if let Some(which) = wanted.get(&name) {
+            hits.extend(which.iter().map(|i| (*i, entry.path())));
+        }
+    }
+    found
+}
+
+/// Walks everything under `root` on several threads at once. The top two
+/// levels are listed first and their folders shared out, so one huge folder
+/// doesn't leave the other threads with nothing to do.
+fn walk_root(root: &Path, wanted: &HashMap<String, Vec<usize>>, done: &[PathBuf], stop: &AtomicBool) -> Vec<(usize, PathBuf)> {
+    let mut hits = Vec::new();
+    let mut queue = Vec::new();
+    for dir in folders(root, wanted, done, &mut hits) {
+        queue.extend(folders(&dir, wanted, done, &mut hits));
+    }
+    let queue = std::sync::Mutex::new(queue);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let Some(dir) = queue.lock().ok().and_then(|mut q| q.pop()) else { break };
+                        walk(&dir, 2, wanted, done, stop, &mut mine);
+                    }
+                    mine
+                })
+            })
+            .collect();
+        for worker in workers {
+            hits.extend(worker.join().unwrap_or_default());
+        }
+    });
+    hits
 }
 
 /// True when the file at `path` is the one the project remembers.
@@ -85,8 +142,7 @@ pub fn search(lost: &[MediaItem], roots: &[PathBuf], stop: &AtomicBool) -> Vec<(
     let mut found: Vec<Option<PathBuf>> = vec![None; lost.len()];
     let mut done: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let mut hits = Vec::new();
-        walk(root, 0, &wanted, &done, stop, &mut hits);
+        let hits = walk_root(root, &wanted, &done, stop);
         done.push(root.clone());
         for (i, path) in hits {
             if found[i].is_none() && same_file(&lost[i], &path) {

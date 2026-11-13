@@ -10,4 +10,5 @@ retrocut-core = { path = "../retrocut-core" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 ruzstd = "0.7"
 flate2 = "1"
+serde_json.workspace = true
 thiserror.workspace = true

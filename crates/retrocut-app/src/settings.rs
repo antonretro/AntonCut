@@ -22,6 +22,12 @@ pub struct Settings {
     pub onboarded: bool,
     /// "youtube", "shorts" or "both": what new projects start as.
     pub makes: Option<String>,
+    /// Don't ask GitHub for a newer version when the app starts.
+    pub no_update_check: bool,
+    /// Count alpha and beta versions as updates.
+    pub update_previews: bool,
+    /// The version last opened here, so What's new shows once per version.
+    pub seen_version: String,
 }
 
 fn home(var: &str) -> Option<PathBuf> {

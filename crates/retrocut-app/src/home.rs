@@ -34,12 +34,16 @@ pub struct State {
     pub keys: bool,
     /// Where things are on screen this frame, for the tour to point at.
     pub areas: HashMap<&'static str, Rect>,
+    /// New-version note and the What's new window.
+    pub updates: crate::updates::State,
+    /// The Ideas board (see `ideas.rs`).
+    pub ideas: crate::ideas::State,
 }
 
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, areas: HashMap::new() }
+        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default() }
     }
 }
 
@@ -513,6 +517,10 @@ impl App {
                 ui.close_menu();
                 self.h.setup = Some(0);
             }
+            if ui.button("What's new").clicked() {
+                ui.close_menu();
+                self.show_whats_new();
+            }
             ui.separator();
             if ui.button("About AntonCut").clicked() {
                 ui.close_menu();
@@ -522,6 +530,7 @@ impl App {
     }
 
     pub(crate) fn help_windows(&mut self, ctx: &egui::Context) {
+        self.updates_ui(ctx);
         let mut keys = self.h.keys;
         egui::Window::new("Keyboard shortcuts").open(&mut keys).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             for (group, list) in KEYS {
@@ -543,7 +552,7 @@ impl App {
         let mut about = self.h.about;
         egui::Window::new("About AntonCut").open(&mut about).collapsible(false).resizable(false).default_width(400.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Retro").size(26.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Anton").size(26.0).strong().color(Color32::WHITE));
                 ui.add_space(-6.0);
                 ui.label(egui::RichText::new("Cut").size(26.0).strong().color(ACCENT));
                 ui.label(egui::RichText::new(format!("  version {}", env!("CARGO_PKG_VERSION"))).color(DIM));

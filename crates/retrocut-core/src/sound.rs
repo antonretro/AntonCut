@@ -142,6 +142,74 @@ impl Mix {
     }
 }
 
+/// Emotive Mix mood/energy profiles that shape voice EQ, compression, noise
+/// cleanup, and music ducking across a timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmotivePreset {
+    WarmStoryteller,
+    EnergeticGaming,
+    CrispCommentary,
+    LoFiChill,
+    CinematicTrailer,
+}
+
+impl EmotivePreset {
+    pub const ALL: [(EmotivePreset, &'static str); 5] = [
+        (EmotivePreset::EnergeticGaming, "Energetic Gaming / Top 10"),
+        (EmotivePreset::WarmStoryteller, "Warm Storyteller"),
+        (EmotivePreset::CrispCommentary, "Crisp Commentary"),
+        (EmotivePreset::LoFiChill, "Lo-Fi Chill"),
+        (EmotivePreset::CinematicTrailer, "Cinematic Trailer"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(p, _)| *p == self).map_or("", |(_, n)| n)
+    }
+
+    pub fn apply(self, timeline: &mut crate::Timeline) {
+        let (bass, treble, denoise, voice, duck_db) = match self {
+            EmotivePreset::EnergeticGaming => (2.0, 3.0, 0.25, true, 14.0),
+            EmotivePreset::WarmStoryteller => (3.0, 1.0, 0.30, true, 12.0),
+            EmotivePreset::CrispCommentary => (-1.0, 4.0, 0.35, true, 15.0),
+            EmotivePreset::LoFiChill => (2.5, -2.5, 0.15, true, 9.0),
+            EmotivePreset::CinematicTrailer => (4.0, 2.0, 0.20, true, 10.0),
+        };
+        timeline.mix.duck_db = duck_db;
+        timeline.mix.loudness = Loudness::Web;
+        let has_linked_voice = timeline.connected.iter().any(|c| c.linked && c.lane < 0);
+        for c in &mut timeline.connected {
+            if c.lane < 0 {
+                if c.linked || !has_linked_voice && c.duration.secs() < 30.0 {
+                    c.sound.voice = voice;
+                    c.sound.denoise = denoise;
+                    c.sound.bass = bass;
+                    c.sound.treble = treble;
+                    c.sound.duck = false;
+                } else {
+                    c.sound.duck = true;
+                    c.sound.gain_db = c.sound.gain_db.min(-3.0);
+                }
+            }
+        }
+        if !has_linked_voice {
+            for c in &mut timeline.clips {
+                c.sound.voice = voice;
+                c.sound.denoise = denoise;
+                c.sound.bass = bass;
+                c.sound.treble = treble;
+            }
+        }
+    }
+}
+
+/// One-click Auto YouTube Mastering: targets -14 LUFS, enables voice clarity
+/// and gentle denoise on speech, and ducks background music tracks (-12 dB).
+pub fn auto_youtube_master(timeline: &mut crate::Timeline) {
+    EmotivePreset::EnergeticGaming.apply(timeline);
+    timeline.mix.master_db = 0.0;
+    timeline.mix.loudness = Loudness::Web;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

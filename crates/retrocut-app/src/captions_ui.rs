@@ -30,6 +30,8 @@ pub struct State {
     note: Option<String>,
     /// The line being retyped: its number and the text so far.
     editing: Option<(usize, String)>,
+    /// What Take Picker found, while its list is open (see `takes_ui.rs`).
+    pub(crate) takes: Option<Vec<retrocut_core::takes::Phrase>>,
 }
 
 /// Load the caption fonts from Windows. Without them the app's own font is
@@ -123,7 +125,7 @@ impl App {
             .collect()
     }
 
-    fn start_transcribe(&mut self, ctx: &egui::Context, again: bool) {
+    pub(crate) fn start_transcribe(&mut self, ctx: &egui::Context, again: bool) {
         let jobs: Vec<_> = self.speech_sources().into_iter().filter(|s| again || !s.3).collect();
         if jobs.is_empty() {
             self.c.note = Some("Everything on the timeline has been transcribed already.".into());
@@ -211,6 +213,8 @@ impl App {
                 self.caption_controls(ui, ctx);
                 ui.add_space(8.0);
                 ui.separator();
+                self.take_picker(ui);
+                ui.separator();
                 self.transcript(ui);
             });
         });
@@ -263,6 +267,25 @@ impl App {
                 changed = true;
             }
         });
+        // What a caption does when nobody is talking: (name, hint, pauses it
+        // stays through, how long it stays after the last word otherwise).
+        const PAUSES: [(&str, &str, f64, f64); 4] = [
+            ("Anton default", "Stays through pauses up to 3 seconds, otherwise goes half a second after the last word", 3.0, 0.5),
+            ("Stay until the next line", "The caption stays up until the next one starts", 600.0, 0.5),
+            ("Hide after 1 second of silence", "Goes away when nothing has been said for a second, and comes back with the next words", 1.0, 1.0),
+            ("Hide when the voice stops", "Goes away right after the last word", 0.0, 0.15),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            ui.label("When the voice pauses:");
+            let r = &mut self.project.captions.rules;
+            for (name, hint, hold_gap, tail) in PAUSES {
+                let on = r.hold_gap == hold_gap && r.tail == tail;
+                if ui.selectable_label(on, name).on_hover_text(hint).clicked() && !on {
+                    (r.hold_gap, r.tail) = (hold_gap, tail);
+                    changed = true;
+                }
+            }
+        });
         ui.collapsing("Line rules", |ui| {
             let r = &mut self.project.captions.rules;
             egui::Grid::new("rules").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
@@ -311,6 +334,7 @@ impl App {
         }
         let now = self.c.lines.iter().position(|l| self.playhead >= l.start && self.playhead < l.end);
         let (mut seek, mut commit, mut cancel) = (None, None, false);
+        let mut cut_line: Option<(Time, Time)> = None;
         let follow = self.player.is_playing();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -351,9 +375,28 @@ impl App {
                 if resp.double_clicked() {
                     self.c.editing = Some((i, line.text()));
                 }
-                resp.on_hover_text("Click to jump here. Double-click to fix the words.");
+                let (l_start, l_end) = (line.start, line.end);
+                resp.context_menu(|ui| {
+                    if ui.button("Cut this line from video").clicked() {
+                        cut_line = Some((l_start, l_end));
+                        ui.close_menu();
+                    }
+                });
+                resp.on_hover_text("Click to jump, double-click to edit, right-click to cut from video.");
             }
         });
+        if let Some((a, b)) = cut_line {
+            self.edit("Text-based cut", |t| {
+                let _ = t.split_at(b);
+                let _ = t.split_at(a);
+                let mid = Time::from_secs((a.secs() + b.secs()) * 0.5);
+                if let Some(span) = t.span_at(mid) {
+                    t.remove(span.id).map(|_| ())
+                } else {
+                    Ok(())
+                }
+            });
+        }
         if let Some(t) = seek {
             self.seek(t);
         }
