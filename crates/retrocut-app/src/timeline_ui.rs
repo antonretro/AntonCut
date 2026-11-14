@@ -1659,8 +1659,14 @@ impl App {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
                             let can_lift = self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
-                            if let Some(tracks::Track::Connected(lane)) = track.filter(|_| can_lift) {
-                                let lane = lane.max(1);
+                            // A main-track clip can be lifted onto an overlay row (V2+) or down onto a
+                            // background row (BG1, BG2...).
+                            let lift_lane = track.filter(|_| can_lift).and_then(|t| match t {
+                                tracks::Track::Connected(l) => Some(l.max(1)),
+                                tracks::Track::Bg(n) => Some(retrocut_core::timeline::bg_lane(n)),
+                                _ => None,
+                            });
+                            if let Some(lane) = lift_lane {
                                 const CROSS_TRACK_LOCK_PX: f32 = 32.0;
                                 let dx = pos.x - drag.start_x;
                                 let at = if dx.abs() < CROSS_TRACK_LOCK_PX {
@@ -1676,7 +1682,7 @@ impl App {
                                 drag.target_lane = Some((lane, at));
                                 drag.target_pos_time = None;
                                 self.tracks.story_drag = Some(drag);
-                                let (top, h) = row_span(tracks::Track::Connected(lane));
+                                let (top, h) = row_span(tracks::Track::from_lane(lane));
                                 if multi_story.len() > 1 {
                                     let base_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
                                     for &cid in &multi_story {
@@ -1742,7 +1748,7 @@ impl App {
                                     if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
                                         if let Some(os) = self.project.timeline.connected_start(c) {
                                             let new_t = Time::from_secs((os.secs() + delta_s).max(0.0));
-                                            let new_lane = if c.lane >= lane { c.lane + 1 } else { c.lane };
+                                            let new_lane = if lane > 0 && c.lane >= lane { c.lane + 1 } else { c.lane };
                                             companion_conn.push((cid, new_t, new_lane));
                                         }
                                     }

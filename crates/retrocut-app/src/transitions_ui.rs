@@ -157,7 +157,7 @@ fn make_previews(tx: Sender<Preview>, ctx: egui::Context) {
             let look = retrocut_core::fusion_fx::graph(kind, "a", "b", (w as u32, h as u32), ((rate * 1000.0).round() as u32, 1000), 1.1)
                 .unwrap_or_else(|| format!("[a][b]xfade=transition={kind}:duration=1:offset=0.1"));
             let graph = format!(
-                "gradients=s={w}x{h}:c0=0x1d2a44:c1=0xff7a1a:x0=0:y0=0:x1={w}:y1={h}:r={rate}:d=2,format=gbrap[a];\
+                "gradients=s={w}x{h}:c0=0x16224a:c1=0x7c5cff:x0=0:y0=0:x1={w}:y1={h}:r={rate}:d=2,format=gbrap[a];\
                  smptehdbars=s={w}x{h}:r={rate}:d=2,format=gbrap[b];\
                  {look},trim=duration=1.2,format=rgba[out]"
             );

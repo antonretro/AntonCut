@@ -197,6 +197,9 @@ struct Layer<'a> {
     motion: &'a Motion,
     /// The clip's own start and end, for its fades.
     clip: (Time, Time),
+    /// A Gap Clip on the main track (what the Position tool leaves behind): it shows nothing,
+    /// so the background rows under it show through.
+    gap: bool,
 }
 
 pub fn plan(project: &Project) -> Plan {
@@ -210,14 +213,14 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end) });
+            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end), gap: c.name == "Gap" });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration) };
+        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration), gap: false };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -310,7 +313,7 @@ pub fn plan(project: &Project) -> Plan {
 
     // A hidden video track (the eye on its header) keeps its sound but
     // shows no picture, in the viewer and the export alike.
-    let is_video = |l: &Layer| l.media.has_video && retrocut_core::timeline::lane_is_picture(l.lane) && !project.lane_hidden(l.lane);
+    let is_video = |l: &Layer| l.media.has_video && !l.gap && retrocut_core::timeline::lane_is_picture(l.lane) && !project.lane_hidden(l.lane);
     let mut bounds = vec![Time::ZERO, duration];
     for l in layers.iter().filter(|l| is_video(l)) {
         bounds.extend([l.start, l.end]);
