@@ -478,7 +478,49 @@ impl App {
                             }
                         }
                     }
-                    if resp.drag_started() && !self.tracks.playhead_drag && self.tool != edit_tools::EditTool::BoxSelect {
+                    // A transition's edges can be dragged to change its length.
+                    {
+                        let on_edge = |pos: Pos2, this: &App| -> Option<(retrocut_core::TransitionId, f32)> {
+                            if !storyline(&pos) {
+                                return None;
+                            }
+                            this.project.timeline.transition_windows().into_iter().find_map(|w| {
+                                let (l, r) = (x_of(w.start), x_of(w.end));
+                                let near = (pos.x - l).abs() <= 5.0 || (pos.x - r).abs() <= 5.0;
+                                (near && r - l > 16.0).then(|| (w.id, x_of(w.cut)))
+                            })
+                        };
+                        if let Some(hover) = ui.ctx().pointer_hover_pos().filter(over_rows) {
+                            if on_edge(hover, self).is_some() && self.tracks.drag.is_none() && self.trim_drag.is_none() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                        }
+                        if resp.drag_started() && !self.tracks.playhead_drag {
+                            if let Some((id, cut_x)) = ui.input(|i| i.pointer.press_origin()).and_then(|q| on_edge(q, self)) {
+                                self.t.resize = Some((id, cut_x, self.project.timeline.clone()));
+                                self.t.selected = Some(id);
+                            }
+                        }
+                        if self.t.resize.is_some() {
+                            if resp.dragged() {
+                                if let (Some((id, cut_x, _)), Some(q)) = (self.t.resize.as_ref().map(|r| (r.0, r.1, ())), resp.interact_pointer_pos()) {
+                                    let secs = (2.0 * (q.x - cut_x).abs() / pps).clamp(0.1, 4.0) as f64;
+                                    if let Some(x) = self.project.timeline.transitions.iter_mut().find(|x| x.id == id) {
+                                        x.duration = Time::from_secs(secs);
+                                        self.rev += 1;
+                                    }
+                                    self.status = format!("Transition length {secs:.2} s");
+                                }
+                            } else if let Some((_, _, before)) = self.t.resize.take() {
+                                if self.project.timeline != before {
+                                    self.history.record(before);
+                                    self.dirty = true;
+                                    self.rev += 1;
+                                }
+                            }
+                        }
+                    }
+                    if resp.drag_started() && !self.tracks.playhead_drag && self.t.resize.is_none() && self.tool != edit_tools::EditTool::BoxSelect {
                         // Which edge was grabbed is decided where the button went down, not
                         // where the pointer is a few pixels into the drag: dragging inward
                         // to shorten a clip would otherwise miss its edge.
@@ -1084,7 +1126,21 @@ impl App {
                             let at = time_at(pos.x);
                             let drop = self.main_drop_at(at, m, pps);
                             let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
+                            let gap_hover = self.project.timeline.span_at(at).filter(|sp| self.project.timeline.clips[sp.index].name == "Gap" && m.has_video);
                             match track {
+                                Some(tracks::Track::V1) if gap_hover.is_some() => {
+                                    if let Some(sp) = gap_hover {
+                                        let len = m.duration.min(sp.end - sp.start);
+                                        let start = at.max(sp.start).min(sp.end - len);
+                                        let (top, h) = row_span(tracks::Track::V1);
+                                        let ghost = Rect::from_min_max(Pos2::new(x_of(start), top), Pos2::new(x_of(start + len), top + h)).shrink2(Vec2::new(0.5, 2.0));
+                                        p.rect_filled(ghost, 3.0, accent().linear_multiply(0.25));
+                                        p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                        let pill = Rect::from_min_size(Pos2::new(ghost.left() + 3.0, top + 3.0), Vec2::new(70.0, 15.0));
+                                        p.rect_filled(pill, 3.0, accent());
+                                        p.text(pill.center(), Align2::CENTER_CENTER, "FILL GAP", FontId::proportional(9.5), Color32::WHITE);
+                                    }
+                                }
                                 target if (target == Some(tracks::Track::V1) || title_row.contains(pos)) && matches!(drop, tracks::MainDrop::Cover(_)) => {
                                     let mut lane = if let tracks::MainDrop::Cover(l) = drop { l } else { 1 };
                                     let hover_bg = retrocut_media::background::parse(&m.path).is_some();
@@ -1151,7 +1207,7 @@ impl App {
                     // Dragging a connected clip moves it in time and/or between rows;
                     // dragging A1 down detaches its audio to A2+;
                     // dragging a storyline clip body reorders it along the storyline.
-                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !self.tracks.playhead_drag && !alt && !sub.claimed {
+                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !self.tracks.playhead_drag && self.t.resize.is_none() && !alt && !sub.claimed {
                         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
                         let from_any = press.filter(|p| over_rows(p) || title_row.contains(*p));
                         let from = press.filter(over_rows);
@@ -1780,7 +1836,7 @@ impl App {
                         self.open_timeline_menu(target);
                     }
                     resp.context_menu(|ui| self.timeline_menu(ui));
-                    if let Some(dropped) = resp.dnd_release_payload::<tracks::MediaDrag>() {
+                    if let Some(dropped) = resp.dnd_hover_payload::<tracks::MediaDrag>().and_then(|_| resp.dnd_release_payload::<tracks::MediaDrag>()) {
                         if let Some(pos) = ui.ctx().pointer_latest_pos() {
                             let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r)).filter(|_| over_rows(&pos));
                             let at = time_at(pos.x);
@@ -1790,7 +1846,20 @@ impl App {
                             let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
                             let placed = snap_place(at, len, &points, &mut guide);
                             let is_bg = self.project.media(dropped.0).is_some_and(|m| retrocut_media::background::parse(&m.path).is_some());
+                            // Dropped on a Gap Clip on V1: the picture goes into the gap, where it was
+                            // dropped, and nothing else moves.
+                            let gap_here = self.project.timeline.span_at(at).filter(|sp| self.project.timeline.clips[sp.index].name == "Gap");
+                            let fills = gap_here.is_some() && self.project.media(dropped.0).is_some_and(|m| m.has_video);
                             match track {
+                                Some(tracks::Track::V1) if fills => {
+                                    if let Some(m) = self.project.media(dropped.0).cloned() {
+                                        let len = m.duration;
+                                        if let Some(new) = self.edit("Filled the gap", |t| t.fill_gap(at, m.id, &m.name, len, Self::media_len(&m))) {
+                                            self.selected = Some(new);
+                                            self.status = "Filled the gap. The rest of the gap is still there, and nothing else moved.".into();
+                                        }
+                                    }
+                                }
                                 Some(tracks::Track::V1) if is_bg && matches!(drop, Some(tracks::MainDrop::Cover(_))) => {
                                     // Not at an insert spot: it goes on a free background row.
                                     let dur = self.project.media(dropped.0).map_or(Time::ZERO, |m| m.duration);
@@ -1821,18 +1890,24 @@ impl App {
                         } else {
                             self.append_media(dropped.0);
                         }
-                    } else if let Some(dropped) = resp.dnd_release_payload::<titles_ui::TitleDrag>() {
+                    } else if let Some(dropped) = resp.dnd_hover_payload::<titles_ui::TitleDrag>().and_then(|_| resp.dnd_release_payload::<titles_ui::TitleDrag>()) {
                         let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
                         self.add_title_at(dropped.0, at);
-                    } else if let Some(dropped) = resp.dnd_release_payload::<fx_ui::Dragged>() {
+                    } else if let Some(dropped) = resp.dnd_hover_payload::<fx_ui::Dragged>().and_then(|_| resp.dnd_release_payload::<fx_ui::Dragged>()) {
                         match ui.ctx().pointer_latest_pos().and_then(|pos| self.effect_target(pos, &story_rects, &conn_rects)) {
                             Some((clip, _)) => self.add_effect(clip, &dropped.0, &ui.ctx().clone()),
                             None => self.status = "Drop an effect onto a clip with a picture.".into(),
                         }
-                    } else if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
+                    } else if let Some(dropped) = resp.dnd_hover_payload::<transitions_ui::Dragged>().and_then(|_| resp.dnd_release_payload::<transitions_ui::Dragged>()) {
                         let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
                         match self.project.timeline.cut_near(at) {
-                            Some((clip, _)) => self.apply_transition(clip, &dropped.0),
+                            Some((clip, cut)) if (cut.secs() - at.secs()).abs() * f64::from(pps) <= 60.0 => {
+                                self.apply_transition(clip, &dropped.0);
+                                // Park the playhead just before the cut so Play shows it.
+                                self.seek(Time::from_secs((cut.secs() - 1.0).max(0.0)));
+                                self.status = format!("Added the transition on the cut at {}. Press Play to see it.", cut.timecode());
+                            }
+                            Some(_) => self.status = "Drop the transition right on a cut between two clips (the gold brackets show the cut it will go on).".into(),
                             None => self.status = "A transition needs a cut between two clips — split a clip (B) or add another clip first.".into(),
                         }
                     } else if let Some(id) = section_hit {
@@ -1858,6 +1933,9 @@ impl App {
                         self.t.selected = Some(id);
                         self.ti.selected = None;
                         self.selected = None;
+                        if resp.double_clicked() {
+                            self.t.props_open = true;
+                        }
                     } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none() && self.tracks.drag.is_none() && self.tracks.story_drag.is_none() && self.tracks.box_select.is_none() && !was_box_selecting && !sub.claimed) {
                         let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0)) as f64;
                         if self.tool == edit_tools::EditTool::Blade && resp.clicked() && over_rows(&pos) {
@@ -1898,7 +1976,17 @@ impl App {
                             };
                             self.seek(Time::from_secs(secs));
                             if resp.clicked() {
-                                self.click_clip(hit, shift);
+                                // A click right on the cut between two clips selects BOTH of them, so
+                                // it is clear which cut you have and it can be rolled or slid.
+                                let cut = spans_now.iter().find(|s| s.index > 0 && (pos.x - x_of(s.start)).abs() <= edge_px).map(|s| (self.project.timeline.clips[s.index - 1].id, s.id));
+                                match cut.filter(|_| !shift && storyline(&pos)) {
+                                    Some((left, right)) => {
+                                        self.tracks.multi = vec![left, right];
+                                        self.selected = Some(left);
+                                        self.status = "Selected the cut between two clips: drag it to roll it, or hold Shift to ripple one side.".into();
+                                    }
+                                    None => self.click_clip(hit, shift),
+                                }
                                 self.t.selected = None;
                                 self.ti.selected = None;
                             }

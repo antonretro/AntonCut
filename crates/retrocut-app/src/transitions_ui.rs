@@ -43,6 +43,10 @@ pub struct State {
     /// Show the transitions browser instead of the media pool.
     pub browsing: bool,
     pub selected: Option<TransitionId>,
+    /// The Transition properties window (double-click a transition).
+    pub props_open: bool,
+    /// A transition's edge being dragged on the timeline: (it, where its cut is on screen, the timeline before).
+    pub resize: Option<(TransitionId, f32, retrocut_core::Timeline)>,
     search: String,
     pub filter: FilterTab,
     pub favs: Vec<String>,
@@ -61,6 +65,8 @@ impl Default for State {
         State {
             browsing: false,
             selected: None,
+            props_open: false,
+            resize: None,
             search: String::new(),
             filter: FilterTab::All,
             favs: FAVOURITES.iter().map(|s| (*s).to_string()).collect(),
@@ -254,6 +260,18 @@ impl App {
                     hit = Some(w.id);
                 }
             }
+            // A bow-tie icon on the cut, always a readable size, so a transition shows even
+            // when the timeline is zoomed out and its box is only a few pixels wide.
+            let (top, height) = rows[0];
+            let c = Pos2::new(x_of(w.cut), top + height * 0.5);
+            let d = 7.0;
+            let fill = if on { accent() } else { Color32::from_rgb(255, 214, 48) };
+            let ink = Stroke::new(1.0_f32, Color32::from_black_alpha(200));
+            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-d, -d), c, c + egui::vec2(-d, d)], fill, ink));
+            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(d, -d), c, c + egui::vec2(d, d)], fill, ink));
+            if click.is_some_and(|pos| Rect::from_center_size(c, egui::vec2(2.0 * d + 6.0, 2.0 * d + 6.0)).contains(pos)) {
+                hit = Some(w.id);
+            }
         }
         hit
     }
@@ -328,6 +346,56 @@ impl App {
         ui.add_space(6.0);
         if ui.button("Remove transition").clicked() {
             self.delete_selected_transition();
+        }
+    }
+
+    /// The Transition properties window: opened by double-clicking a transition on
+    /// the timeline. Change it to another transition, set its speed (how long it
+    /// takes), the sound crossfade, or remove it.
+    pub(crate) fn transition_props_window(&mut self, ctx: &egui::Context) {
+        if !self.t.props_open {
+            return;
+        }
+        let Some(id) = self.t.selected.filter(|id| self.project.timeline.transition(*id).is_some()) else {
+            self.t.props_open = false;
+            return;
+        };
+        let Some(t) = self.project.timeline.transition(id).cloned() else { return };
+        let mut open = true;
+        egui::Window::new("Transition properties")
+            .id(egui::Id::new("transition-props-win"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(300.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(transitions::name_of(&t.kind)).strong());
+                ui.add_space(6.0);
+                crate::theme::prop_row(ui, "Transition", true, |ui| {
+                    let w = ui.available_width() - 8.0;
+                    self.transition_look(ui, id, w);
+                });
+                crate::theme::prop_row(ui, "Speed", true, |ui| {
+                    self.transition_length(ui, id);
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Quick").color(DIM));
+                    for (label, secs) in [("Fast 0.25s", 0.25), ("0.5s", 0.5), ("1s", 1.0), ("Slow 2s", 2.0)] {
+                        if ui.small_button(label).clicked() {
+                            self.change_transition(id, &t.kind, Time::from_secs(secs), t.audio);
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Speed is how long the transition takes. It can't use more than half of either clip.").color(DIM).small());
+                ui.add_space(6.0);
+                if ui.button("Remove transition").clicked() {
+                    self.delete_selected_transition();
+                    self.t.props_open = false;
+                }
+            });
+        if !open {
+            self.t.props_open = false;
         }
     }
 

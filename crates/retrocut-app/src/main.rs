@@ -232,6 +232,8 @@ struct App {
     viewer_scale: ViewerScale,
     viewer_fullscreen: bool,
     confirm_close: bool,
+    /// File > Close Project asked for: shows the save prompt before going back to Home.
+    confirm_close_project: bool,
     allow_close: bool,
     /// FX tab and effect edits (see `fx_ui.rs`).
     fx: fx_ui::State,
@@ -398,6 +400,7 @@ fn main() -> eframe::Result {
             viewer_scale: ViewerScale::Fit,
             viewer_fullscreen: false,
             confirm_close: false,
+            confirm_close_project: false,
             allow_close: false,
                 fx: Default::default(),
                 lk: Default::default(),
@@ -1391,6 +1394,83 @@ impl App {
         }
     }
 
+    /// File > Close Project: asks to save first (or says everything is saved), shows
+    /// "Saving…" then a green tick, then goes back to the Home page.
+    fn close_project_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_close_project {
+            return;
+        }
+        let saving_id = egui::Id::new("saving_close_project_at");
+        let saving_at: Option<std::time::Instant> = ctx.data_mut(|d| d.get_temp(saving_id));
+        let (mut go, mut save_and_go, mut stay) = (false, false, false);
+        egui::Window::new("Close project?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                if let Some(t0) = saving_at {
+                    let elapsed = t0.elapsed().as_secs_f32();
+                    ui.horizontal(|ui| {
+                        if elapsed < 0.25 {
+                            ui.spinner();
+                            ui.label(egui::RichText::new("Saving…").strong().color(Color32::WHITE));
+                        } else {
+                            ui.label(egui::RichText::new("✓ Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
+                        }
+                    });
+                    ctx.request_repaint();
+                    if elapsed >= 0.75 {
+                        go = true;
+                    }
+                    return;
+                }
+                if self.dirty {
+                    ui.label("You have unsaved changes. Would you like to save before closing this project?");
+                } else {
+                    ui.label("Everything is saved. Close this project and go back to Home?");
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if self.dirty {
+                        let save_btn = egui::Button::new(egui::RichText::new("Save & Close").strong().color(Color32::WHITE)).fill(Color32::from_rgb(37, 99, 235));
+                        if ui.add(save_btn).clicked() {
+                            save_and_go = true;
+                        }
+                        if ui.button("Don't Save").clicked() {
+                            go = true;
+                        }
+                    } else {
+                        let close_btn = egui::Button::new(egui::RichText::new("Close Project").strong().color(Color32::WHITE)).fill(Color32::from_rgb(37, 99, 235));
+                        if ui.add(close_btn).clicked() {
+                            go = true;
+                        }
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        stay = true;
+                    }
+                });
+            });
+        if save_and_go {
+            self.save(false);
+            if self.dirty {
+                // Saving was cancelled (no file name chosen): stay in the project.
+                self.confirm_close_project = false;
+            } else {
+                ctx.data_mut(|d| d.insert_temp(saving_id, std::time::Instant::now()));
+                ctx.request_repaint();
+            }
+        } else if go {
+            ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
+            self.confirm_close_project = false;
+            self.new_project();
+            self.page = Page::Home;
+        } else if stay {
+            ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
+            self.confirm_close_project = false;
+        }
+    }
+
     fn collect_assets(&mut self, ctx: &egui::Context) {
         while let Ok(asset) = self.asset_rx.try_recv() {
             match asset {
@@ -1851,13 +1931,7 @@ impl App {
                 self.open_resolve_dialog();
             }
             if ui.button("Close Project").clicked() {
-                if self.dirty {
-                    self.save(false);
-                }
-                if !self.dirty {
-                    self.new_project();
-                    self.page = Page::Home;
-                }
+                self.confirm_close_project = true;
                 ui.close_menu();
             }
             if ui.button(commands::with_keys("Save", commands::Cmd::Save)).clicked() {
@@ -1867,6 +1941,10 @@ impl App {
             if ui.button(commands::with_keys("Save as…", commands::Cmd::SaveAs)).clicked() {
                 ui.close_menu();
                 self.save(true);
+            }
+            if ui.button("Exit AntonCut").clicked() {
+                self.confirm_close = true;
+                ui.close_menu();
             }
             ui.separator();
             if ui.button("Import media…").clicked() {
@@ -3350,6 +3428,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm_close = true;
         }
+        self.close_project_dialog(ctx);
+        self.transition_props_window(ctx);
         if self.confirm_close {
             let mut close_now = false;
             let mut save_and_close = false;

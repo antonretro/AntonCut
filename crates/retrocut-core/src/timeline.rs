@@ -959,6 +959,38 @@ impl Timeline {
         Ok(new)
     }
 
+    /// Fill part of a Gap Clip (what the Position tool leaves behind) with a
+    /// picture `len` long, dropped at `at`. It goes where it was dropped, pulled
+    /// back so it fits inside the gap, and the rest of the gap stays a gap, so
+    /// nothing else on the timeline moves.
+    pub fn fill_gap(&mut self, at: Time, media: MediaId, name: &str, len: Time, media_duration: Time) -> Result<ClipId, EditError> {
+        let span = self.span_at(at).ok_or(EditError::NothingThere)?;
+        if self.clips[span.index].name != "Gap" {
+            return Err(EditError::NothingThere);
+        }
+        let len = len.min(span.end - span.start);
+        if len <= Time::ZERO {
+            return Err(EditError::ZeroLength);
+        }
+        let start = at.max(span.start).min(span.end - len);
+        if start > span.start {
+            self.split_at(start)?;
+        }
+        let end = start + len;
+        if end < span.end {
+            self.split_at(end)?;
+        }
+        let i = self.span_at(start).map(|s| s.index).ok_or(EditError::NothingThere)?;
+        let c = &mut self.clips[i];
+        c.media = media;
+        c.name = name.into();
+        c.source_in = Time::ZERO;
+        c.duration = len;
+        c.media_duration = media_duration.max(len);
+        c.audio_detached = false;
+        Ok(c.id)
+    }
+
     /// Trim the start of a connected clip by `delta` (positive shortens from the
     /// left, negative extends earlier up to `source_in == 0`).
     pub fn trim_connected_start(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
@@ -1423,6 +1455,29 @@ mod tests {
         assert!(t.move_connected_to_storyline(over, 0, Time::from_secs(9.0)).is_err());
     }
     use crate::history::History;
+
+    #[test]
+    fn a_picture_dropped_in_a_gap_fills_part_of_it_and_nothing_moves() {
+        let gap = 99;
+        let mut t = Timeline::default();
+        let a = t.append(1, "a", s(0.0), s(4.0), s(10.0)).unwrap();
+        let g = t.append(gap, "Gap", s(0.0), s(6.0), s(6.0)).unwrap();
+        t.append(3, "c", s(0.0), s(4.0), s(10.0)).unwrap();
+        let _ = (a, g);
+        // 2 s picture dropped 3 s into the gap (at 7 s): it sits there, gap either side.
+        t.fill_gap(s(7.0), 7, "pic", s(2.0), s(2.0)).unwrap();
+        let shape: Vec<_> = t.spans().iter().map(|sp| (t.clips[sp.index].media, sp.start, sp.end)).collect();
+        assert_eq!(shape, vec![(1, s(0.0), s(4.0)), (gap, s(4.0), s(7.0)), (7, s(7.0), s(9.0)), (gap, s(9.0), s(10.0)), (3, s(10.0), s(14.0))]);
+        // Dropped near the end of a gap it is pulled back to fit, and a long picture takes the whole gap.
+        let mut t2 = Timeline::default();
+        t2.append(1, "a", s(0.0), s(4.0), s(10.0)).unwrap();
+        t2.append(gap, "Gap", s(0.0), s(6.0), s(6.0)).unwrap();
+        t2.fill_gap(s(9.5), 7, "pic", s(5.0), s(5.0)).unwrap();
+        let shape2: Vec<_> = t2.spans().iter().map(|sp| (t2.clips[sp.index].media, sp.start, sp.end)).collect();
+        assert_eq!(shape2, vec![(1, s(0.0), s(4.0)), (gap, s(4.0), s(5.0)), (7, s(5.0), s(10.0))]);
+        // Not a gap: refused.
+        assert!(t2.fill_gap(s(1.0), 7, "pic", s(1.0), s(1.0)).is_err());
+    }
 
     #[test]
     fn position_tool_leaves_a_gap_and_overwrites_without_rippling() {
