@@ -159,6 +159,10 @@ pub struct Timeline {
     pub mix: Mix,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Optional export out-point ("End Line"): clips past this time stay on
+    /// the timeline as scratchpad/boneyard but are omitted from export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_end: Option<Time>,
     next_id: ClipId,
 }
 
@@ -186,6 +190,104 @@ impl Timeline {
             .max()
             .unwrap_or(Time::ZERO);
         story.max(conn)
+    }
+
+    /// Length that will actually be exported (`export_end` if set and shorter).
+    pub fn effective_duration(&self) -> Time {
+        let full = self.duration();
+        match self.export_end {
+            Some(end) if end > Time::ZERO && end < full => end,
+            _ => full,
+        }
+    }
+
+    /// Trim a cloned timeline to `export_end` so scratch clips past the End Line
+    /// are excluded from render/export.
+    pub fn trim_to_export_end(&mut self) {
+        let Some(end) = self.export_end else { return };
+        if end <= Time::ZERO || end >= self.duration() {
+            return;
+        }
+        let mut t = Time::ZERO;
+        let mut keep_clips = Vec::new();
+        for mut c in std::mem::take(&mut self.clips) {
+            if t >= end {
+                break;
+            }
+            if t + c.duration > end {
+                c.duration = (end - t).max(Time::ZERO);
+            }
+            t = t + c.duration;
+            if c.duration > Time::ZERO {
+                keep_clips.push(c);
+            }
+        }
+        self.clips = keep_clips;
+        let mut keep_conn = Vec::new();
+        for mut c in std::mem::take(&mut self.connected) {
+            let Some(start) = self.connected_start(&c) else { continue };
+            if start >= end {
+                continue;
+            }
+            if start + c.duration > end {
+                c.duration = (end - start).max(Time::ZERO);
+            }
+            if c.duration > Time::ZERO {
+                keep_conn.push(c);
+            }
+        }
+        self.connected = keep_conn;
+        let mut keep_titles = Vec::new();
+        for mut ti in std::mem::take(&mut self.titles) {
+            let mut anchor_start = Time::ZERO;
+            let mut found = false;
+            for c in &self.clips {
+                if c.id == ti.anchor {
+                    found = true;
+                    break;
+                }
+                anchor_start = anchor_start + c.duration;
+            }
+            if !found {
+                continue;
+            }
+            let start = anchor_start + ti.offset;
+            if start >= end {
+                continue;
+            }
+            if start + ti.duration > end {
+                ti.duration = (end - start).max(Time::ZERO);
+            }
+            if ti.duration > Time::ZERO {
+                keep_titles.push(ti);
+            }
+        }
+        self.titles = keep_titles;
+    }
+
+    /// If the opening storyline clip has at least `loop_secs` of unused
+    /// pre-roll footage before `source_in`, append that pre-roll slice to the
+    /// end of the storyline so a looping Short flows seamlessly into frame 1.
+    pub fn apply_preroll_loop(&mut self, loop_secs: f64) -> Result<(), String> {
+        let loop_t = Time::from_secs(loop_secs.max(0.2));
+        let Some(first) = self.clips.first().cloned() else {
+            return Err("Add a clip to the timeline first".into());
+        };
+        if first.source_in < loop_t {
+            return Err(format!(
+                "Need {:.1}s of unused footage before the start of \"{}\" (currently {:.1}s available — trim the start forward)",
+                loop_secs,
+                first.name,
+                first.source_in.secs()
+            ));
+        }
+        let mut tail = first;
+        tail.id = self.new_id();
+        tail.name = format!("{} (Loop Pre-Roll)", tail.name);
+        tail.source_in = tail.source_in - loop_t;
+        tail.duration = loop_t;
+        self.clips.push(tail);
+        Ok(())
     }
 
     pub fn index_of(&self, id: ClipId) -> Result<usize, EditError> {

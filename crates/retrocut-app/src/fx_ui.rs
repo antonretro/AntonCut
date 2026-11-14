@@ -41,10 +41,17 @@ pub struct State {
     before: Option<Timeline>,
     /// User-saved default settings per effect kind (e.g. custom Drop shadow distance/angle).
     defaults: HashMap<String, Effect>,
+    /// Named multi-effect attribute presets (e.g. "YouTube Subscribe").
+    presets: std::collections::BTreeMap<String, Vec<Effect>>,
+    preset_name: String,
 }
 
 fn defaults_path() -> std::path::PathBuf {
     retrocut_media::background::cache_dir().join("fx-defaults.json")
+}
+
+fn presets_path() -> std::path::PathBuf {
+    retrocut_media::background::cache_dir().join("fx-presets.json")
 }
 
 fn load_fx_defaults() -> HashMap<String, Effect> {
@@ -58,10 +65,32 @@ fn save_fx_defaults(map: &HashMap<String, Effect>) {
     }
 }
 
+fn load_fx_presets() -> std::collections::BTreeMap<String, Vec<Effect>> {
+    let Ok(bytes) = std::fs::read(presets_path()) else { return std::collections::BTreeMap::new() };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn save_fx_presets(map: &std::collections::BTreeMap<String, Vec<Effect>>) {
+    if let Ok(json) = serde_json::to_vec_pretty(map) {
+        let _ = std::fs::write(presets_path(), json);
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { browsing: false, search: String::new(), previews: HashMap::new(), asked: false, rx, tx, before: None, defaults: load_fx_defaults() }
+        State {
+            browsing: false,
+            search: String::new(),
+            previews: HashMap::new(),
+            asked: false,
+            rx,
+            tx,
+            before: None,
+            defaults: load_fx_defaults(),
+            presets: load_fx_presets(),
+            preset_name: String::new(),
+        }
     }
 }
 
@@ -444,6 +473,61 @@ impl App {
                     }
                 });
             });
+            let mut apply_preset: Option<(String, Vec<Effect>)> = None;
+            let mut delete_preset: Option<String> = None;
+            ui.horizontal(|ui| {
+                ui.menu_button("★ Attribute Presets ▾", |ui| {
+                    if !list.is_empty() {
+                        ui.label(egui::RichText::new("Save current FX stack as preset:").small().color(DIM));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.fx.preset_name).hint_text("e.g. Subscribe Overlay").desired_width(140.0));
+                            if ui.button("Save").clicked() {
+                                let key = if self.fx.preset_name.trim().is_empty() {
+                                    format!("Preset {}", self.fx.presets.len() + 1)
+                                } else {
+                                    self.fx.preset_name.trim().to_string()
+                                };
+                                self.fx.presets.insert(key.clone(), list.clone());
+                                save_fx_presets(&self.fx.presets);
+                                self.fx.preset_name.clear();
+                                self.status = format!("Saved FX attribute preset \"{key}\"");
+                                ui.close_menu();
+                            }
+                        });
+                        ui.separator();
+                    }
+                    if self.fx.presets.is_empty() {
+                        ui.label(egui::RichText::new("No saved attribute presets yet.").small().color(DIM));
+                    } else {
+                        for (pname, stack) in &self.fx.presets {
+                            ui.horizontal(|ui| {
+                                if ui.button(format!("★ {pname} ({} FX)", stack.len())).clicked() {
+                                    apply_preset = Some((pname.clone(), stack.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.small_button("✕").clicked() {
+                                    delete_preset = Some(pname.clone());
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+            if let Some(del) = delete_preset {
+                self.fx.presets.remove(&del);
+                save_fx_presets(&self.fx.presets);
+            }
+            if let Some((pname, stack)) = apply_preset {
+                let ids = batch_ids.clone();
+                self.edit(&format!("Applied preset \"{pname}\""), |t| {
+                    for cid in ids {
+                        if let Some(l) = t.effects_mut(cid) {
+                            *l = stack.clone();
+                        }
+                    }
+                    Ok(())
+                });
+            }
         });
         if let Some((i, edited)) = slid {
             self.tweak_effects(id, |l| {

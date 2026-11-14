@@ -33,6 +33,13 @@ fn db_text(v: f32) -> String {
     if v <= -59.9 { "-∞ dB".into() } else { format!("{v:+.1} dB") }
 }
 
+struct AudioIssue {
+    id: ClipId,
+    name: String,
+    reason: String,
+    suggested_db: f32,
+}
+
 impl App {
     /// The clip whose sound is edited: the selected clip with sound,
     /// otherwise the storyline clip under the playhead.
@@ -114,6 +121,67 @@ impl App {
         lanes
     }
 
+    fn clip_peak_db(&self, id: ClipId) -> Option<f32> {
+        let tl = &self.project.timeline;
+        let media_id = tl.clips.iter().find(|c| c.id == id).map(|c| c.media)
+            .or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.media))?;
+        let peaks = self.waves.get(&media_id)?;
+        let max_p = peaks.iter().copied().fold(0.0f32, f32::max).max(0.0001);
+        Some(20.0 * max_p.log10())
+    }
+
+    fn guess_clip_role(&self, id: ClipId) -> &'static str {
+        let tl = &self.project.timeline;
+        let name = tl.clips.iter().find(|c| c.id == id).map(|c| c.name.as_str())
+            .or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.as_str()))
+            .unwrap_or("")
+            .to_lowercase();
+        if ["subscribe", "bell", "sfx", "whoosh", "pop", "chime", "ding", "click"].iter().any(|k| name.contains(k)) {
+            "SFX / Subscribe"
+        } else if ["music", "bgm", "song", "beat", "lofi", "track", "theme"].iter().any(|k| name.contains(k)) {
+            "Music"
+        } else {
+            "Voice"
+        }
+    }
+
+    fn scan_audio_issues(&self) -> Vec<AudioIssue> {
+        let tl = &self.project.timeline;
+        let mut out = Vec::new();
+        let has_audio = |m| self.project.media(m).is_some_and(|x| x.has_audio);
+        let check = |id: ClipId, name: &str, s: &retrocut_core::sound::Sound, out: &mut Vec<AudioIssue>| {
+            if s.mute {
+                return;
+            }
+            let Some(raw_db) = self.clip_peak_db(id) else { return };
+            let eff_db = raw_db + s.gain_db;
+            if eff_db > -1.0 {
+                let target = -4.0;
+                out.push(AudioIssue {
+                    id,
+                    name: name.to_string(),
+                    reason: format!("Peaking ({eff_db:+.1} dBFS)"),
+                    suggested_db: (target - raw_db).clamp(-36.0, 12.0),
+                });
+            } else if eff_db < -20.0 {
+                let target = -8.0;
+                out.push(AudioIssue {
+                    id,
+                    name: name.to_string(),
+                    reason: format!("Too quiet ({eff_db:+.1} dBFS)"),
+                    suggested_db: (target - raw_db).clamp(-36.0, 12.0),
+                });
+            }
+        };
+        for c in tl.clips.iter().filter(|c| has_audio(c.media) && !c.audio_detached) {
+            check(c.id, &c.name, &c.sound, &mut out);
+        }
+        for c in tl.connected.iter().filter(|c| has_audio(c.media)) {
+            check(c.id, &c.name, &c.sound, &mut out);
+        }
+        out
+    }
+
     pub(crate) fn mixer_panel(&mut self, ui: &mut egui::Ui) {
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Mixer");
@@ -143,6 +211,15 @@ impl App {
                         self.status = "Balanced music (-20 dB) under voice".into();
                         return;
                     }
+                    let scan_id = ui.id().with("audio-health-open");
+                    let mut show_scan = ui.data(|d| d.get_temp::<bool>(scan_id)).unwrap_or(false);
+                    if ui.selectable_label(show_scan, "🔍 Analyze All Audio")
+                        .on_hover_text("Scans every clip's peak levels to catch clipping, overly loud, or too-quiet clips and fix them")
+                        .clicked()
+                    {
+                        show_scan = !show_scan;
+                        ui.data_mut(|d| d.insert_temp(scan_id, show_scan));
+                    }
                     ui.menu_button("Emotive Mix…", |ui| {
                         for (preset, name) in retrocut_core::EmotivePreset::ALL {
                             if ui.button(name).clicked() {
@@ -154,6 +231,48 @@ impl App {
                         }
                     });
                 });
+                let scan_open = ui.data(|d| d.get_temp::<bool>(ui.id().with("audio-health-open"))).unwrap_or(false);
+                if scan_open {
+                    ui.add_space(6.0);
+                    let issues = self.scan_audio_issues();
+                    egui::Frame::new().fill(BG2).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                        if issues.is_empty() {
+                            ui.label(egui::RichText::new("✔ All timeline audio clips look clean (no clipping or level outliers).").small().color(Color32::from_rgb(125, 225, 155)));
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("⚠ {} audio level issue(s) found", issues.len())).small().strong().color(Color32::from_rgb(245, 180, 75)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button("Auto-Match All").clicked() {
+                                        let fixes: Vec<(ClipId, f32)> = issues.iter().map(|i| (i.id, i.suggested_db)).collect();
+                                        self.tweak_sound(|tl| {
+                                            for (cid, db) in &fixes {
+                                                if let Some(s) = tl.sound_mut(*cid) {
+                                                    s.gain_db = *db;
+                                                }
+                                            }
+                                        });
+                                        self.status = format!("Auto-matched {} audio clip(s)", fixes.len());
+                                    }
+                                });
+                            });
+                            for issue in &issues {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("• {} — {} (set {:+.1} dB)", issue.name, issue.reason, issue.suggested_db)).small().color(TEXT));
+                                    if ui.small_button("Fix").clicked() {
+                                        let cid = issue.id;
+                                        let db = issue.suggested_db;
+                                        self.tweak_sound(|tl| {
+                                            if let Some(s) = tl.sound_mut(cid) {
+                                                s.gain_db = db;
+                                            }
+                                        });
+                                        self.status = format!("Fixed \"{}\" to {db:+.1} dB", issue.name);
+                                    }
+                                });
+                            }
+                        }
+                    });
+                }
                 ui.add_space(6.0);
                 if lanes.is_empty() {
                     ui.label(egui::RichText::new("No sound on the timeline yet.").color(DIM));
@@ -280,6 +399,56 @@ impl App {
         };
         if batch_ids.len() > 1 {
             ui.label(egui::RichText::new(format!("⚡ Adjusting audio across {} selected clips", batch_ids.len())).small().color(accent()));
+            ui.add_space(4.0);
+        }
+        let survey_id = ui.id().with(("auto-vol-survey", id));
+        let mut survey_open = ui.data(|d| d.get_temp::<bool>(survey_id)).unwrap_or(false);
+        ui.horizontal_wrapped(|ui| {
+            let auto_btn = egui::Button::new(egui::RichText::new("✨ Auto Volume").small().color(Color32::WHITE))
+                .fill(accent().linear_multiply(0.75));
+            if ui.add(auto_btn)
+                .on_hover_text("Analyzes this clip's peak level and asks its role (Voice, Music, or SFX/Subscribe) to set the ideal volume")
+                .clicked()
+            {
+                survey_open = !survey_open;
+                ui.data_mut(|d| d.insert_temp(survey_id, survey_open));
+            }
+            if let Some(peak_db) = self.clip_peak_db(id) {
+                ui.label(egui::RichText::new(format!("Peak: {peak_db:+.1} dBFS")).small().color(DIM));
+            }
+        });
+        if survey_open {
+            let guess = self.guess_clip_role(id);
+            egui::Frame::new().fill(BG2).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.label(egui::RichText::new(format!("What is this clip? (Suggested: {guess})")).small().strong().color(TEXT));
+                ui.horizontal_wrapped(|ui| {
+                    let roles = [
+                        ("🎙 Voice", -6.0_f32, true, false),
+                        ("🎵 Music", -20.0_f32, false, true),
+                        ("🔔 SFX / Subscribe", -11.0_f32, false, false),
+                        ("📢 Loud Accent", -4.0_f32, false, false),
+                    ];
+                    for (label, target_peak, voice, duck) in roles {
+                        if ui.small_button(label).clicked() {
+                            let peak = self.clip_peak_db(id).unwrap_or(-6.0);
+                            let new_db = (target_peak - peak).clamp(-36.0, 12.0);
+                            let ids = batch_ids.clone();
+                            self.edit("Auto Volume", |t| {
+                                for cid in ids {
+                                    if let Some(s) = t.sound_mut(cid) {
+                                        s.gain_db = new_db;
+                                        s.voice = voice;
+                                        s.duck = duck;
+                                    }
+                                }
+                                Ok(())
+                            });
+                            self.status = format!("Auto Volume ({label}): set to {new_db:+.1} dB");
+                            ui.data_mut(|d| d.insert_temp(survey_id, false));
+                        }
+                    }
+                });
+            });
             ui.add_space(4.0);
         }
         let old = self.project.timeline.sound(id).cloned().unwrap_or_default();

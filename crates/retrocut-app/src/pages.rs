@@ -49,6 +49,8 @@ pub struct State {
     stage: String,
     cancel: Arc<AtomicBool>,
     progress: f32,
+    confirm_export: bool,
+    export_started: Option<Instant>,
     result: Option<Result<Report, String>>,
     // Footage that has gone missing, and the search for it.
     missing: Vec<u64>,
@@ -130,6 +132,8 @@ impl State {
             stage: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             progress: 0.0,
+            confirm_export: false,
+            export_started: None,
             result: None,
             missing: Vec::new(),
             relink_rx: None,
@@ -709,8 +713,12 @@ impl App {
             }
         }
         let mut proj = self.project.clone();
+        proj.timeline.trim_to_export_end();
         if self.x.seamless_loop {
-            let _ = proj.timeline.append_seamless_loop_tail(retrocut_core::Time::from_secs(self.x.loop_secs as f64));
+            let loop_secs = self.x.loop_secs as f64;
+            if proj.timeline.apply_preroll_loop(loop_secs).is_err() {
+                let _ = proj.timeline.append_seamless_loop_tail(retrocut_core::Time::from_secs(loop_secs));
+            }
         }
         let f = proj.format();
         let job = ExportJob {
@@ -726,6 +734,8 @@ impl App {
         self.x.cancel = Arc::new(AtomicBool::new(false));
         self.x.export_rx = Some(rx);
         self.x.progress = 0.0;
+        self.x.confirm_export = false;
+        self.x.export_started = Some(Instant::now());
         self.x.result = None;
         let (cancel, ctx) = (self.x.cancel.clone(), ctx.clone());
         self.x.stage = "Starting".into();
@@ -815,7 +825,7 @@ impl App {
         if self.x.out.is_empty() {
             self.x.out = self.default_output();
         }
-        let length = self.project.timeline.duration();
+        let length = self.project.timeline.effective_duration();
         let running = self.x.export_rx.is_some();
         ui.vertical_centered(|ui| {
             ui.set_max_width(560.0);
@@ -893,19 +903,47 @@ impl App {
                     ui.end_row();
                     ui.label(egui::RichText::new("Shorts Loop").color(DIM));
                     ui.horizontal_wrapped(|ui| {
-                        ui.add_enabled(!running, egui::Checkbox::new(&mut self.x.seamless_loop, "Seamless loop (repeat opening at end)"));
+                        ui.add_enabled(!running, egui::Checkbox::new(&mut self.x.seamless_loop, "Seamless loop (pre-roll or repeat start)"));
                         if self.x.seamless_loop {
                             ui.add_enabled(!running, egui::Slider::new(&mut self.x.loop_secs, 0.5..=5.0).suffix("s").fixed_decimals(1));
+                            let has_preroll = self.project.timeline.clips.first().is_some_and(|c| c.source_in.secs() >= self.x.loop_secs as f64);
+                            let (msg, col) = if has_preroll {
+                                ("✔ Using pre-roll before Clip 1".to_string(), Color32::from_rgb(125, 225, 155))
+                            } else {
+                                (format!("Repeats opening (trim Clip 1 forward {:.1}s for pre-roll)", self.x.loop_secs), Color32::from_rgb(240, 190, 80))
+                            };
+                            ui.label(egui::RichText::new(msg).small().color(col));
                         }
                         if ui.add_enabled(!running && !self.project.timeline.clips.is_empty(), egui::Button::new("Add to Timeline").small())
-                            .on_hover_text("Appends the opening slice onto the timeline so you can preview or tweak the loop")
+                            .on_hover_text("Appends the pre-roll (or opening slice) onto the timeline so you can preview the loop")
                             .clicked()
                         {
                             let secs = self.x.loop_secs as f64;
-                            self.edit("Added seamless loop tail", |t| t.append_seamless_loop_tail(retrocut_core::Time::from_secs(secs)));
+                            self.edit("Added seamless loop tail", |t| {
+                                if t.apply_preroll_loop(secs).is_err() {
+                                    t.append_seamless_loop_tail(retrocut_core::Time::from_secs(secs))?;
+                                }
+                                Ok(())
+                            });
                         }
                     });
                     ui.end_row();
+                    if let Some(end_t) = self.project.timeline.export_end {
+                        ui.label(egui::RichText::new("End Line").color(DIM));
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Export stops at {} (clips after it are skipped)", end_t.timecode()))
+                                    .color(Color32::from_rgb(245, 165, 65)),
+                            );
+                            if ui.add_enabled(!running, egui::Button::new("Clear").small()).clicked() {
+                                self.edit("Cleared Export End Line", |t| {
+                                    t.export_end = None;
+                                    Ok(())
+                                });
+                            }
+                        });
+                        ui.end_row();
+                    }
                     ui.label(egui::RichText::new("YouTube Chapters").color(DIM));
                     ui.horizontal_wrapped(|ui| {
                         let preview = self.format_youtube_chapters();
@@ -953,13 +991,59 @@ impl App {
             });
             ui.add_space(16.0);
             if running {
+                ctx.request_repaint();
                 let doing = match self.x.stage.as_str() {
                     "Checking" => "Checking every frame of the finished file…",
-                    "Rendering" => "Rendering…",
-                    _ => "Starting…",
+                    "Measuring loudness" => "Analyzing loudness across timeline…",
+                    "Rendering" => "Encoding & rendering video…",
+                    _ => "Starting export…",
                 };
-                ui.label(egui::RichText::new(doing).color(TEXT));
-                ui.add(egui::ProgressBar::new(self.x.progress).show_percentage().desired_width(560.0));
+                let p = self.x.progress.clamp(0.0, 1.0);
+                let elapsed = self.x.export_started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                let speed_x = if elapsed > 0.4 && p > 0.01 { (length.secs() as f32 * p) / elapsed } else { 0.0 };
+                let eta_secs = if p > 0.02 { (elapsed * (1.0 - p) / p).round() as u64 } else { 0 };
+                let fmt_dur = |s: u64| if s >= 60 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{s}s") };
+
+                ui.label(egui::RichText::new(doing).strong().color(TEXT));
+                ui.add_space(6.0);
+                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(560.0, 26.0), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(bar_rect, 7.0, BG2);
+                painter.rect_stroke(bar_rect, 7.0, egui::Stroke::new(1.0_f32, LINE), egui::StrokeKind::Inside);
+                let fill_w = (bar_rect.width() * p).max(if p > 0.0 { 10.0 } else { 0.0 });
+                if fill_w > 0.0 {
+                    let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
+                    let base = accent();
+                    painter.rect_filled(fill_rect, 7.0, base);
+                    // Animated glossy shimmer sweeping across the active progress fill.
+                    let t = ui.input(|i| i.time) as f32;
+                    let phase = (t * 0.85).fract();
+                    let sweep_x = fill_rect.left() - 60.0 + (fill_rect.width() + 120.0) * phase;
+                    let shimmer = Rect::from_min_size(Pos2::new(sweep_x, fill_rect.top()), Vec2::new(54.0, fill_rect.height()))
+                        .intersect(fill_rect);
+                    if shimmer.is_positive() {
+                        painter.rect_filled(shimmer, 4.0, Color32::from_rgba_unmultiplied(255, 255, 255, 55));
+                    }
+                }
+                painter.text(
+                    bar_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{:.0}%", p * 100.0),
+                    egui::FontId::proportional(12.5),
+                    Color32::WHITE,
+                );
+                ui.add_space(4.0);
+                let telemetry = if p > 0.02 {
+                    format!(
+                        "Speed: {:.1}× realtime  ·  ETA: ~{}  ·  Elapsed: {}",
+                        speed_x,
+                        fmt_dur(eta_secs),
+                        fmt_dur(elapsed.round() as u64)
+                    )
+                } else {
+                    format!("Preparing encoder…  ·  Elapsed: {}", fmt_dur(elapsed.round() as u64))
+                };
+                ui.label(egui::RichText::new(telemetry).small().color(DIM));
                 ui.add_space(8.0);
                 if ui.button("Cancel").clicked() {
                     self.x.cancel.store(true, Relaxed);
@@ -968,9 +1052,77 @@ impl App {
                 self.export_checks(ui, length);
                 self.check_summary(ui);
                 let ready = length > retrocut_core::Time::ZERO && !self.x.out.trim().is_empty();
-                let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(180.0, 34.0));
-                if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {
-                    self.start_export(ctx);
+                if self.x.confirm_export && ready {
+                    let out_path = PathBuf::from(self.x.out.trim());
+                    let fmt = self.project.format().clone();
+                    let need = export::estimate_bytes(length.secs(), (fmt.width, fmt.height), (fmt.fps_num.max(1), fmt.fps_den.max(1)));
+                    let free = out_path.parent().and_then(export::free_space);
+                    let total_secs = length.secs().round() as u64;
+                    let mins = total_secs / 60;
+                    let secs = total_secs % 60;
+                    let fmt_size = |b: u64| {
+                        let mb = b as f64 / 1_048_576.0;
+                        if mb >= 1024.0 { format!("{:.2} GB", mb / 1024.0) } else { format!("{mb:.0} MB") }
+                    };
+                    egui::Frame::new()
+                        .fill(BG2)
+                        .stroke(egui::Stroke::new(1.0_f32, accent()))
+                        .corner_radius(8.0)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_width(532.0);
+                            ui.label(egui::RichText::new("Ready to Export").size(14.5).strong().color(TEXT));
+                            ui.add_space(4.0);
+                            match free {
+                                Some(f) if f >= need => {
+                                    ui.label(
+                                        egui::RichText::new(format!("✔ Okay, you have enough space ({} free).", fmt_size(f)))
+                                            .color(Color32::from_rgb(125, 225, 155)),
+                                    );
+                                }
+                                Some(f) => {
+                                    ui.label(
+                                        egui::RichText::new(format!("⚠ Low disk space: needs ~{}, only {} free.", fmt_size(need), fmt_size(f)))
+                                            .color(Color32::from_rgb(245, 150, 90)),
+                                    );
+                                }
+                                None => {}
+                            }
+                            ui.label(egui::RichText::new(format!("• Going to: {}", out_path.display())).color(TEXT));
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "• Estimated file size: ~{}  ({}×{} @ {} fps · {})",
+                                    fmt_size(need),
+                                    fmt.width,
+                                    fmt.height,
+                                    fmt.rate_label(),
+                                    self.x.encoder.label()
+                                ))
+                                .color(TEXT),
+                            );
+                            ui.label(egui::RichText::new(format!("• Video length: {mins}m {secs:02}s")).color(TEXT));
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Would you like to export the video?").strong().color(TEXT));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let yes_btn = egui::Button::new(egui::RichText::new("Yes, Export Video").size(13.5).strong().color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(38, 138, 78))
+                                    .min_size(Vec2::new(160.0, 32.0));
+                                if ui.add(yes_btn).clicked() {
+                                    self.start_export(ctx);
+                                }
+                                if ui.add_sized([90.0, 32.0], egui::Button::new("Cancel")).clicked() {
+                                    self.x.confirm_export = false;
+                                }
+                            });
+                        });
+                } else {
+                    let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE))
+                        .fill(accent().linear_multiply(0.85))
+                        .min_size(Vec2::new(180.0, 34.0));
+                    if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {
+                        self.x.confirm_export = true;
+                    }
                 }
             }
             ui.add_space(12.0);

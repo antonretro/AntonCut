@@ -133,6 +133,19 @@ impl App {
                 if tool_text(ui, "Marker", false).on_hover_text("Marker (M): Add a marker / YouTube chapter at the playhead").clicked() {
                     self.add_marker_at_playhead();
                 }
+                let has_end = self.project.timeline.export_end.is_some();
+                if tool_text(ui, "End", has_end)
+                    .on_hover_text("Set Export End Line at the playhead (click again near it to clear): clips past this line stay as scratchpad and are omitted from export")
+                    .clicked()
+                {
+                    let cur = self.project.timeline.export_end;
+                    let ph = self.playhead;
+                    let clear = cur.is_some_and(|e| (e.secs() - ph.secs()).abs() < 0.15) || ui.input(|i| i.modifiers.shift);
+                    self.edit(if clear { "Cleared Export End Line" } else { "Set Export End Line" }, |t| {
+                        t.export_end = if clear { None } else { Some(ph) };
+                        Ok(())
+                    });
+                }
                 if tool_text(ui, "Script", false).on_hover_text("Go to the Script & Voice page: write or open your script and record the voiceover").clicked() {
                     self.page = Page::Script;
                 }
@@ -1562,6 +1575,25 @@ impl App {
                         );
                     } else {
                         self.skim = None;
+                    }
+
+                    // Export End Line: dims scratchpad clips past `export_end`.
+                    if let Some(end_t) = self.project.timeline.export_end {
+                        let ex = x_of(end_t);
+                        if ex < resp.rect.max.x {
+                            let dim_rect = Rect::from_min_max(
+                                Pos2::new(ex.max(rows_view.left()), band_top + RULER),
+                                resp.rect.max,
+                            );
+                            p.rect_filled(dim_rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 95));
+                        }
+                        if ex >= rows_view.left() && ex <= resp.rect.max.x {
+                            let end_col = Color32::from_rgb(245, 165, 65);
+                            p.line_segment([Pos2::new(ex, band_top + 14.0), Pos2::new(ex, resp.rect.max.y)], Stroke::new(2.0_f32, end_col));
+                            let flag = Rect::from_center_size(Pos2::new(ex, band_top + 9.0), Vec2::new(30.0, 14.0));
+                            p.rect_filled(flag, 3.0, end_col);
+                            p.text(flag.center(), Align2::CENTER_CENTER, "END", FontId::proportional(9.5), Color32::BLACK);
+                        }
                     }
 
                     // Playhead: red line with a marker on the ruler.

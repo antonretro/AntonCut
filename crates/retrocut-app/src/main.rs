@@ -2723,7 +2723,7 @@ impl eframe::App for App {
                     .resizable(true)
                     .default_height(240.0)
                     .min_height(180.0)
-                    .show(ctx, |ui| self.timeline(ui));
+                    .show(ctx, |ui| self.motion_dope_sheet(ui));
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Sound => {
