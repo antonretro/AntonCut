@@ -72,11 +72,19 @@ impl Default for State {
 }
 
 fn presets_path() -> PathBuf {
-    retrocut_media::background::cache_dir().join("element-presets.json")
+    crate::settings::Settings::file().with_file_name("element-presets.json")
 }
 
 fn load_presets() -> Vec<ElementPreset> {
-    let Ok(bytes) = std::fs::read(presets_path()) else {
+    let path = presets_path();
+    let loaded = std::fs::read(&path).or_else(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            std::fs::read(retrocut_media::background::cache_dir().join("element-presets.json"))
+        } else {
+            Err(err)
+        }
+    });
+    let Ok(bytes) = loaded else {
         return Vec::new();
     };
     serde_json::from_slice(&bytes).unwrap_or_default()

@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 /// side (V9 and A9). Rows that clips already sit on always show.
 pub const CAP: i32 = 8;
 
+/// Background rows always shown under V1.
+pub const MIN_BG_ROWS: i32 = 2;
+
 /// Row heights: uniform height across all video and audio tracks.
 const V1_HEIGHT: f32 = 40.0;
 const A1_HEIGHT: f32 = 40.0;
@@ -32,6 +35,8 @@ pub enum Track {
     A1,
     /// Connected clips on this lane (never 0).
     Connected(i32),
+    /// A background row under V1: 1 = BG1 (right under V1), 2 = BG2, ...
+    Bg(i32),
 }
 
 impl Track {
@@ -39,15 +44,32 @@ impl Track {
         match self {
             Track::V1 => V1_HEIGHT,
             Track::A1 => A1_HEIGHT,
-            Track::Connected(_) => CONNECTED_HEIGHT,
+            Track::Connected(_) | Track::Bg(_) => CONNECTED_HEIGHT,
         }
     }
 
     pub fn is_video(self) -> bool {
         match self {
-            Track::V1 => true,
+            Track::V1 | Track::Bg(_) => true,
             Track::A1 => false,
             Track::Connected(l) => l > 0,
+        }
+    }
+
+    /// The clip lane this row holds clips on (`None` for V1 and A1).
+    pub fn lane(self) -> Option<i32> {
+        match self {
+            Track::Connected(l) => Some(l),
+            Track::Bg(n) => Some(retrocut_core::timeline::bg_lane(n)),
+            Track::V1 | Track::A1 => None,
+        }
+    }
+
+    /// The row a clip lane is drawn on.
+    pub fn from_lane(lane: i32) -> Track {
+        match retrocut_core::timeline::bg_row(lane) {
+            Some(n) => Track::Bg(n),
+            None => Track::Connected(lane),
         }
     }
 
@@ -58,6 +80,7 @@ impl Track {
             Track::A1 => "A1".into(),
             Track::Connected(l) if l > 0 => format!("V{}", l + 1),
             Track::Connected(l) => format!("A{}", 1 - l),
+            Track::Bg(n) => format!("BG{n}"),
         }
     }
 
@@ -69,6 +92,7 @@ impl Track {
             Track::Connected(1) => "Overlay".into(),
             Track::Connected(l) if l > 0 => format!("Overlay {l}"),
             Track::Connected(l) => crate::sound_ui::lane_name(l),
+            Track::Bg(n) => format!("Background {n}"),
         }
     }
 }
@@ -87,6 +111,8 @@ const MAX_TRACK_ROWS: usize = 40;
 pub struct Layout {
     pub above: i32,
     pub below: i32,
+    /// Background rows between V1 and A1 (BG1, BG2, ...). Always at least 2.
+    pub bg: i32,
     /// Open sub-layer rows, by track row.
     subs: [u8; MAX_TRACK_ROWS],
     /// Vertical height multiplier (default 1.0; adjustable via the timeline Height slider).
@@ -106,14 +132,20 @@ pub fn layout(lanes: impl IntoIterator<Item = i32>, extra_video: i32, extra_audi
     }
     let above = top.max((top + 1 + extra_video.max(0)).min(CAP));
     let below = (-bottom).max((-bottom + 1 + extra_audio.max(0)).min(CAP));
-    Layout { above, below, subs: [0; MAX_TRACK_ROWS], scale: 1.0, hide_a1: false }
+    Layout { above, below, bg: 0, subs: [0; MAX_TRACK_ROWS], scale: 1.0, hide_a1: false }
 }
 
 impl Layout {
     /// Track rows from top to bottom: V(n) ... V2, V1, A1, A2 ... A(n).
     /// Sub-layer rows aren't counted: they belong to the track above them.
     pub fn rows(self) -> usize {
-        (self.above + self.below + 2) as usize
+        (self.above + self.bg + self.below + 2) as usize
+    }
+
+    /// The same rows with `n` background rows (never fewer than `MIN_BG_ROWS`).
+    pub fn with_bg(mut self, n: i32) -> Layout {
+        self.bg = n.clamp(0, CAP);
+        self
     }
 
     /// The same rows with `n` sub-layer rows open under `track`.
@@ -167,12 +199,14 @@ impl Layout {
     pub fn track(self, row: usize) -> Option<Track> {
         let row = row as i32;
         let above = self.above;
+        let a1 = above + self.bg + 1;
         match row {
             r if r < 0 => None,
             r if r < above => Some(Track::Connected(above - r)),
             r if r == above => Some(Track::V1),
-            r if r == above + 1 => Some(Track::A1),
-            r if r < above + 2 + self.below => Some(Track::Connected(above + 1 - r)),
+            r if r <= above + self.bg => Some(Track::Bg(r - above)),
+            r if r == a1 => Some(Track::A1),
+            r if r < a1 + 1 + self.below => Some(Track::Connected(a1 - r)),
             _ => None,
         }
     }
@@ -180,9 +214,11 @@ impl Layout {
     pub fn row_of(self, track: Track) -> Option<usize> {
         let row = match track {
             Track::V1 => self.above,
-            Track::A1 => self.above + 1,
+            Track::Bg(n) if n >= 1 && n <= self.bg => self.above + n,
+            Track::Bg(_) => return None,
+            Track::A1 => self.above + self.bg + 1,
             Track::Connected(l) if l > 0 && l <= self.above => self.above - l,
-            Track::Connected(l) if l < 0 && -l <= self.below => self.above + 1 - l,
+            Track::Connected(l) if l < 0 && -l <= self.below => self.above + self.bg + 1 - l,
             Track::Connected(_) => return None,
         };
         Some(row as usize)
@@ -262,6 +298,7 @@ impl Layout {
 /// on a picture row; lane 0 (which should not happen) goes next to V1 / A1.
 pub fn shown_lane(lane: i32, video: bool) -> i32 {
     match lane {
+        l if retrocut_core::timeline::bg_row(l).is_some() => l,
         0 if video => 1,
         0 => -1,
         l if l > 0 && !video => -l,
@@ -273,6 +310,16 @@ pub fn shown_lane(lane: i32, video: bool) -> i32 {
 /// stays on its own side of the storyline (picture above, sound below), a
 /// clip with no picture is never put above, and lanes stop at `CAP`.
 pub fn lane_move(from: i32, to: i32, video: bool) -> Option<i32> {
+    use retrocut_core::timeline::{bg_row, lane_is_picture};
+    // A picture may go between the background rows and V2+ (the rows are
+    // laid out from the lanes in use, so there is always one to go to).
+    if video && to != 0 && lane_is_picture(to) && lane_is_picture(from) && from != 0 && to != from {
+        let ok = |l: i32| bg_row(l).map_or(l.abs() <= CAP, |n| n <= CAP);
+        return ok(to).then_some(to);
+    }
+    if bg_row(to).is_some() || bg_row(from).is_some() {
+        return None;
+    }
     if from == 0 {
         return (to < 0 && to.abs() <= CAP).then_some(to);
     }
@@ -285,6 +332,7 @@ pub fn lane_move(from: i32, to: i32, video: bool) -> Option<i32> {
 pub fn drop_lane(layout: Layout, dy: f32, from: i32, video: bool) -> Option<i32> {
     match layout.row_at(dy).and_then(|row| layout.track(row))? {
         Track::Connected(l) => lane_move(from, l, video),
+        Track::Bg(n) => lane_move(from, retrocut_core::timeline::bg_lane(n), video),
         _ => None,
     }
 }
@@ -368,6 +416,14 @@ pub fn main_drop(dropped_has_video: bool, dropped_has_audio: bool, under: Option
     }
 }
 
+/// How close (in seconds) to a cut a drop counts as an insert spot on the
+/// main track: a quarter of the clip, but never less than 24 or more than
+/// 90 pixels, so a cut is easy to hit and the middle of a clip still stacks.
+pub fn insert_margin(span_secs: f64, pps: f32) -> f64 {
+    let pps = f64::from(pps.max(0.01));
+    (span_secs * 0.25).clamp(24.0 / pps, 90.0 / pps)
+}
+
 /// The lowest track above the main one (1 = V2, 2 = V3...) with nothing on it
 /// between `start` and `end`, so a new clip doesn't land on top of another.
 /// `taken` is every clip above the main track as (track, start, end).
@@ -391,6 +447,7 @@ pub struct StoryDrag {
 /// What was right-clicked on the timeline.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuTarget {
+    Title(ClipId),
     /// A storyline clip, and the time clicked.
     Storyline(ClipId, Time),
     Connected(ClipId),
@@ -405,6 +462,14 @@ pub struct State {
     /// Empty rows added from the Edit menu, for this project only.
     pub extra_video: i32,
     pub extra_audio: i32,
+    /// Empty background rows added from the Edit menu (BG3, BG4...).
+    pub extra_bg: i32,
+    /// Empty title layers added from the + menu.
+    pub extra_title: i32,
+    /// The red playhead is being dragged (grabbed on its line or the ruler).
+    pub playhead_drag: bool,
+    /// A trim drag is stopped at the end of a clip's footage (a red marker shows).
+    pub trim_limit: bool,
     /// Vertical scale for all track and sub-layer heights (default 1.0).
     pub height_scale: f32,
     /// The project those rows were added to: (load count, file).
@@ -445,6 +510,10 @@ impl Default for State {
         Self {
             extra_video: 0,
             extra_audio: 0,
+            extra_bg: 0,
+            extra_title: 0,
+            playhead_drag: false,
+            trim_limit: false,
             height_scale: 1.0,
             owner: None,
             drag: None,
@@ -477,7 +546,7 @@ impl App {
     /// The lane a connected clip is drawn on and whether it has a picture.
     pub(crate) fn connected_lane(&self, id: ClipId) -> Option<(i32, bool)> {
         let c = self.project.timeline.connected.iter().find(|c| c.id == id)?;
-        let video = self.has_picture(c.media) && c.lane >= 0;
+        let video = self.has_picture(c.media) && retrocut_core::timeline::lane_is_picture(c.lane);
         Some((shown_lane(c.lane, video), video))
     }
 
@@ -488,13 +557,25 @@ impl App {
             self.tracks.owner = owner;
             self.tracks.extra_video = 0;
             self.tracks.extra_audio = 0;
+            self.tracks.extra_bg = 0;
+            self.tracks.extra_title = 0;
         }
-        let mut lanes: Vec<i32> = self.project.timeline.connected.iter().map(|c| shown_lane(c.lane, self.has_picture(c.media))).collect();
+        let bg_used = self.project.timeline.connected.iter().filter_map(|c| retrocut_core::timeline::bg_row(c.lane)).max().unwrap_or(0);
+        let bg_rows = (bg_used + 1 + self.tracks.extra_bg).max(MIN_BG_ROWS);
+        let mut lanes: Vec<i32> = self
+            .project
+            .timeline
+            .connected
+            .iter()
+            .filter(|c| retrocut_core::timeline::bg_row(c.lane).is_none())
+            .map(|c| shown_lane(c.lane, self.has_picture(c.media)))
+            .collect();
         lanes.extend(self.sound_parts().into_iter().map(|(_, lane)| lane));
         let has_audio_only_story = self.project.timeline.clips.iter().any(|c| {
             self.project.media(c.media).is_some_and(|m| !m.has_video && m.has_audio)
         });
         let base = layout(lanes, self.tracks.extra_video, self.tracks.extra_audio)
+            .with_bg(bg_rows.max(bg_used))
             .with_scale(self.tracks.height_scale)
             .with_hide_a1(self.tracks.integrated_audio && !has_audio_only_story);
         // Open sub-layers add their rows under their tracks.
@@ -513,6 +594,9 @@ impl App {
         for c in &tl.connected {
             let Some(start) = tl.connected_start(c) else { continue };
             let (a, b) = (start.secs(), (start + c.duration).secs());
+            if retrocut_core::timeline::bg_row(c.lane).is_some() {
+                continue;
+            }
             let lane = shown_lane(c.lane, self.has_picture(c.media));
             if lane < 0 {
                 sounds.push((lane, a, b));
@@ -524,6 +608,56 @@ impl App {
     }
 
     /// Edit menu: show one more empty video or audio row.
+    /// The background lane (BG1 first) with nothing on it from `at` for `dur`.
+    pub(crate) fn free_bg_lane(&self, at: Time, dur: Time) -> i32 {
+        let tl = &self.project.timeline;
+        let n = (1..CAP + 1)
+            .find(|n| {
+                let lane = retrocut_core::timeline::bg_lane(*n);
+                !tl.connected.iter().filter(|c| c.lane == lane).any(|c| tl.connected_start(c).is_some_and(|s| s < at + dur && at < s + c.duration))
+            })
+            .unwrap_or(1);
+        retrocut_core::timeline::bg_lane(n)
+    }
+
+    /// Ctrl+A: select every clip and title that isn't on a locked track.
+    pub(crate) fn select_all_clips(&mut self) {
+        let tl = &self.project.timeline;
+        let mut ids: Vec<ClipId> = tl.clips.iter().map(|c| c.id).collect();
+        ids.extend(tl.connected.iter().map(|c| c.id));
+        ids.extend(tl.titles.iter().map(|t| t.id));
+        ids.retain(|id| !self.clip_locked(*id));
+        if ids.is_empty() {
+            self.status = "Nothing to select.".into();
+            return;
+        }
+        self.status = format!("Selected all {} items. Press Delete to remove them, or click to deselect.", ids.len());
+        self.selected = ids.first().copied();
+        self.tracks.multi = ids;
+    }
+
+    /// One more title layer row (T2, T3...) above the tracks.
+    pub(crate) fn add_title_layer(&mut self) {
+        if self.tracks.extra_title >= 5 {
+            self.status = "The timeline shows up to 6 title layers.".into();
+            return;
+        }
+        self.tracks.extra_title += 1;
+        let (rows, _) = self.title_lane_layout();
+        self.status = format!("Added title layer T{rows}. Titles that overlap in time stack onto it.");
+    }
+
+    pub(crate) fn add_bg_track(&mut self) {
+        let before = self.track_layout();
+        if before.bg >= CAP {
+            self.status = format!("The timeline shows up to {CAP} background tracks.");
+            return;
+        }
+        self.tracks.extra_bg += 1;
+        let after = self.track_layout();
+        self.status = format!("Added BG{}. Drop a background or any clip on it to put it under the main track.", after.bg);
+    }
+
     pub(crate) fn add_track(&mut self, video: bool) {
         let before = self.track_layout();
         let at_cap = if video { before.above >= CAP } else { before.below >= CAP };
@@ -590,6 +724,13 @@ impl App {
     pub(crate) fn open_timeline_menu(&mut self, target: MenuTarget) {
         self.tracks.menu = Some(target);
         match target {
+            MenuTarget::Title(id) => {
+                if !self.tracks.multi.contains(&id) {
+                    self.tracks.multi.clear();
+                    self.tracks.multi.push(id);
+                }
+                self.select_title(id, false);
+            }
             MenuTarget::Storyline(id, _) if self.selection().contains(&id) => {}
             MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) | MenuTarget::Keyframe(id, _) => {
                 self.click_clip(Some(id), false);
@@ -615,6 +756,7 @@ impl App {
         let mut done = false;
         match target {
             MenuTarget::Storyline(id, at) => {
+                done |= self.caption_clip_menu(ui, id);
                 let over = self.project.timeline.span_of(id).is_ok_and(|s| s.start < self.playhead && self.playhead < s.end);
                 let split = ui.add_enabled(over, egui::Button::new("Split at the playhead   B")).on_disabled_hover_text("Put the playhead over this clip first");
                 if split.clicked() {
@@ -836,6 +978,7 @@ impl App {
                 }
             }
             MenuTarget::Connected(id) => {
+                done |= self.caption_clip_menu(ui, id);
                 let can_split = self
                     .project
                     .timeline
@@ -1022,6 +1165,31 @@ impl App {
                     done = true;
                 }
             }
+            MenuTarget::Title(id) => {
+                let ids = self.tracks.multi.clone();
+                let change = self.project.timeline.titles.iter()
+                    .any(|title| ids.contains(&title.id) && !title.is_caption);
+                if change && ui.button("Convert to Captions").clicked() {
+                    self.edit("Converted titles to captions", |timeline| {
+                        for title in &mut timeline.titles {
+                            if ids.contains(&title.id) {
+                                title.is_caption = true;
+                            }
+                        }
+                        Ok(())
+                    });
+                    self.project.captions.show = true;
+                    done = true;
+                }
+                if ui.button("Edit Text").clicked() {
+                    self.select_title(id, true);
+                    done = true;
+                }
+                if ui.button("Delete").clicked() {
+                    self.delete_selected();
+                    done = true;
+                }
+            }
             MenuTarget::Keyframe(id, at) => done = self.keyframe_menu(ui, id, at),
             MenuTarget::Transition(id) => {
                 if ui.button("Remove   Del").clicked() {
@@ -1040,6 +1208,9 @@ impl App {
                 if ui.button("Add a video track").clicked() {
                     self.add_track(true);
                     done = true;
+                }
+                if ui.button("Add a background track").on_hover_text("One more row under the main track for backgrounds or any clip").clicked() {
+                    self.add_bg_track();
                 }
                 if ui.button("Add an audio track").clicked() {
                     self.add_track(false);

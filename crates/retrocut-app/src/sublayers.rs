@@ -341,14 +341,15 @@ impl App {
                     })
                     .collect()
             }
-            Track::Connected(lane) => {
+            Track::Connected(_) | Track::Bg(_) => {
+                let lane = track.lane().unwrap_or(0);
                 let mut out: Vec<OnTrack> = tl
                     .connected
                     .iter()
                     .filter(|c| tracks::shown_lane(c.lane, self.has_picture(c.media)) == lane)
                     .filter_map(|c| Some(OnTrack { id: c.id, start: tl.connected_start(c)?, len: c.duration, media: c.media }))
                     .collect();
-                if lane < 0 {
+                if retrocut_core::timeline::lane_is_sound(lane) {
                     for (id, row) in self.sound_parts() {
                         let Some(c) = tl.connected.iter().find(|c| c.id == id).filter(|_| row == lane) else { continue };
                         if let Some(start) = tl.connected_start(c) {
@@ -425,7 +426,7 @@ impl App {
         if self.project.timeline.index_of(id).is_ok() {
             return self.track_locked(Track::V1) || self.track_locked(Track::A1);
         }
-        self.connected_lane(id).is_some_and(|(lane, _)| self.track_locked(Track::Connected(lane)))
+        self.connected_lane(id).is_some_and(|(lane, _)| self.track_locked(Track::from_lane(lane)))
     }
 
     /// A mixer lane's name, with the name its timeline track was given.
@@ -673,8 +674,14 @@ impl App {
                 if ui.button("Add a video track").clicked() {
                     self.add_track(true);
                 }
+                if ui.button("Add a background track").on_hover_text("One more row under the main track for backgrounds or any clip").clicked() {
+                    self.add_bg_track();
+                }
                 if ui.button("Add an audio track").clicked() {
                     self.add_track(false);
+                }
+                if ui.button("Add a title layer").on_hover_text("One more title row above the tracks").clicked() {
+                    self.add_title_layer();
                 }
                 if ui.button("Add a title at the playhead").clicked() {
                     let at = self.playhead;
@@ -1124,7 +1131,7 @@ impl App {
         if self.project.timeline.index_of(id).is_ok() {
             return Some(Track::V1);
         }
-        self.connected_lane(id).map(|(lane, _)| Track::Connected(lane))
+        self.connected_lane(id).map(|(lane, _)| Track::from_lane(lane))
     }
 
     /// The Inspector's kind for a clip, to open its Effects tab.

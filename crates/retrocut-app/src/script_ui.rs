@@ -30,6 +30,49 @@ pub fn spoken_words(script: &str) -> usize {
     words
 }
 
+/// Plain spoken text from the script (strips `#` headings and `[notes]`).
+pub fn spoken_script_text(script: &str) -> String {
+    let mut out = Vec::new();
+    let mut note = 0_u32;
+    for line in script.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        for word in line.split_whitespace() {
+            let outside = note == 0 && !word.starts_with('[');
+            note += word.matches('[').count() as u32;
+            note = note.saturating_sub(word.matches(']').count() as u32);
+            if outside {
+                out.push(word);
+            }
+        }
+    }
+    out.join(" ")
+}
+
+fn synthesize_script_tts_wav(text: &str, out_wav: &std::path::Path) -> Result<(), String> {
+    if let Some(parent) = out_wav.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_txt = std::env::temp_dir().join("antoncut_tts_input.txt");
+    std::fs::write(&tmp_txt, text).map_err(|e| e.to_string())?;
+    let txt_escaped = tmp_txt.to_string_lossy().replace('\'', "''");
+    let wav_escaped = out_wav.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "Add-Type -AssemblyName System.Speech; \
+         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+         $s.SetOutputToWaveFile('{wav_escaped}'); \
+         $t = Get-Content -Raw -Encoding UTF8 '{txt_escaped}'; \
+         $s.Speak($t); \
+         $s.Dispose()"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(())
+}
+
 /// How long a mic check listens.
 const CHECK_SECS: f64 = 4.0;
 /// At or above this level the microphone is clipping.
@@ -312,9 +355,33 @@ impl App {
             }
         }
         ui.add_space(6.0);
-        ui.checkbox(&mut self.vo.auto_transcribe, "Make captions after recording");
+        ui.checkbox(&mut self.vo.auto_transcribe, "Make captions after recording / TTS");
         ui.add_space(10.0);
-        ui.label(egui::RichText::new("A recording lands at the playhead on the timeline. Record in parts if you like: move the playhead and record again.").small().color(DIM));
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Text-to-Speech & AI Script").size(14.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new("Turn your written script into a voiceover clip on the timeline (and captions).").small().color(DIM));
+        ui.add_space(6.0);
+        let spoken = spoken_script_text(&self.project.script);
+        let has_spoken = !spoken.is_empty();
+        if ui.add_enabled(has_spoken, egui::Button::new("🔊 Generate Voiceover from Script (TTS)").min_size(Vec2::new(220.0, 28.0))).clicked() {
+            let wav = self.new_voiceover_file();
+            match synthesize_script_tts_wav(&spoken, &wav) {
+                Ok(()) => {
+                    self.finish_voice_recording(wav, ctx);
+                    self.project.captions.show = true;
+                }
+                Err(e) => self.status = format!("TTS error: {e}"),
+            }
+        }
+        if ui.button("📋 Copy AI Script Prompt").on_hover_text("Copies a prompt formatted with # Sections so you can paste an AI-written script right back in").clicked() {
+            ctx.copy_text(
+                "Write a YouTube video script formatted with `# Section Name` headings for each part and `[visual note]` brackets for screen cues. Keep sentences punchy and natural for voiceover.".to_string()
+            );
+            self.status = "Copied AI script prompt to clipboard".into();
+        }
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new("A recording or TTS clip lands at the playhead on the timeline. Record or generate in parts if you like.").small().color(DIM));
     }
 
     /// The mic check: listen for a few seconds, play it back, and say

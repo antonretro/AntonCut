@@ -21,6 +21,18 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.0",
+        &[
+            "Background tracks: BG1 and BG2 sit under the main track and take backgrounds or any clip. Add more from the track menus. Nothing on them can erase or push the clips above.",
+            "Stacking: a clip dropped on the middle of a main-track clip now lays on top and leaves what is underneath alone. It only goes into the main track where the + INSERT marker shows, beside a cut or in a gap.",
+            "Backgrounds dropped at an insert spot go into the main track like any other clip; anywhere else they land on a background track.",
+            "Background clips can be made longer or shorter by their edges again.",
+            "The viewer snaps: move a clip to the frame's centre and edges, and size it to fill the frame's width or height or back to its original size. Press N to switch snapping off, or hold Alt for one drag.",
+            "Properties stays closed until you open it from the timeline toolbar, and Lift V1 moves the main track up a layer.",
+            "Closing asks whether to save first, and says when everything is already saved.",
+        ],
+    ),
+    (
         "0.2.0",
         &[
             "Cutting Board: pick out the good bits of a long recording, keep them, and put them on the timeline. Remove footage you brought in by mistake.",

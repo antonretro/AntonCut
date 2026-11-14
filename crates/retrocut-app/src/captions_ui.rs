@@ -3,7 +3,7 @@
 
 use crate::{strip, App, accent, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, text::LayoutJob, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, TextFormat, Vec2};
-use retrocut_core::captions::{self, Line, CAPTION_HEIGHT};
+use retrocut_core::captions::{self, Line};
 use retrocut_core::{CaptionRules, CaptionStyle, MediaId, Time, Word};
 use retrocut_media::transcribe::{transcribe_with_status, Heard};
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ pub struct State {
     rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
     progress: String,
+    clip_dialog: Option<MediaId>,
     part: f32,
     note: Option<String>,
     /// The line being retyped: its number and the text so far.
@@ -89,7 +90,12 @@ impl App {
         let letter = look.size * canvas.width();
         let family = if look.font.starts_with("Arial Rounded") { "captions-round" } else { "captions" };
         // egui sizes a font by its letter size, so no line-height factor here.
-        let font = FontId::new(letter, FontFamily::Name(family.into()));
+        let caption_family = if self.project.captions.style == captions::CaptionStyle::ThreeDsPhone {
+            crate::fonts::family(look.font)
+        } else {
+            FontFamily::Name(family.into())
+        };
+        let font = FontId::new(letter, caption_family);
         let on = line.spoken_at(t);
         let mut job = LayoutJob::default();
         for (i, w) in line.words.iter().enumerate() {
@@ -99,7 +105,7 @@ impl App {
         }
         let p = p.with_clip_rect(canvas);
         let galley = p.layout_job(job);
-        let centre = Pos2::new(canvas.center().x, canvas.bottom() - CAPTION_HEIGHT * canvas.height());
+        let centre = Pos2::new(canvas.center().x, canvas.bottom() - self.project.captions.style.height_from_bottom() * canvas.height());
         let pos = centre - galley.size() / 2.0;
         let edge = letter * look.outline_size;
         if look.boxed {
@@ -135,6 +141,83 @@ impl App {
 
     pub(crate) fn start_transcribe(&mut self, ctx: &egui::Context, again: bool) {
         let jobs: Vec<_> = self.speech_sources().into_iter().filter(|s| again || !s.3).collect();
+        self.transcribe_sources(ctx, jobs);
+    }
+
+    pub(crate) fn caption_clip_menu(&mut self, ui: &mut egui::Ui, clip: retrocut_core::ClipId) -> bool {
+        let tl = &self.project.timeline;
+        let Some(media) = tl.clip(clip).map(|c| c.media)
+            .or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media))
+            .and_then(|id| self.project.media(id)).filter(|media| media.has_audio)
+        else { return false };
+        let id = media.id;
+        if self.project.transcripts.contains_key(&id) && ui.button("Edit Captions").clicked() {
+            self.page = crate::Page::Captions;
+            return true;
+        }
+        if ui.add_enabled(self.c.rx.is_none(), egui::Button::new("Create Captions…")).clicked() {
+            self.c.clip_dialog = Some(id);
+            self.c.note = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn caption_clip_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.c.clip_dialog else { return };
+        let Some(media) = self.project.media(id) else {
+            self.c.clip_dialog = None;
+            return;
+        };
+        let (path, name) = (media.path.clone(), media.name.clone());
+        let running = self.c.rx.is_some();
+        let mut open = true;
+        egui::Window::new("Create Captions").open(&mut open).collapsible(false).show(ctx, |ui| {
+            ui.label(&name);
+            let mut style = self.project.captions.style;
+            egui::ComboBox::from_id_salt("clip-caption-style").selected_text(style.name()).show_ui(ui, |ui| {
+                for preset in CaptionStyle::ALL {
+                    ui.selectable_value(&mut style, preset, preset.name());
+                }
+            });
+            if style != self.project.captions.style {
+                self.project.captions.style = style;
+                self.dirty = true;
+            }
+            if running {
+                ui.label(&self.c.progress);
+                ui.add(egui::ProgressBar::new(self.c.part).show_percentage());
+                if ui.button("Cancel").clicked() {
+                    self.c.cancel.store(true, Relaxed);
+                }
+            } else {
+                if let Some(note) = &self.c.note {
+                    ui.label(note);
+                }
+                if ui.button("Generate").clicked() {
+                    self.project.captions.show = true;
+                    self.transcribe_sources(ctx, vec![(id, path, name, false)]);
+                }
+                if self.project.transcripts.contains_key(&id) && ui.button("Edit Captions").clicked() {
+                    self.page = crate::Page::Captions;
+                    self.c.clip_dialog = None;
+                }
+            }
+        });
+        if !open {
+            self.c.clip_dialog = None;
+        }
+    }
+
+    pub(crate) fn reset_caption_job(&mut self) {
+        self.c.cancel.store(true, Relaxed);
+        self.c = State::default();
+    }
+
+    fn transcribe_sources(&mut self, ctx: &egui::Context, jobs: Vec<(MediaId, PathBuf, String, bool)>) {
+        if self.c.rx.is_some() {
+            return;
+        }
         if jobs.is_empty() {
             self.c.note = Some("Everything on the timeline has been transcribed already.".into());
             return;
@@ -234,6 +317,25 @@ impl App {
                 self.take_picker(ui);
                 ui.separator();
                 self.transcript(ui);
+                let mut converted: Vec<_> = self.project.timeline.titles.iter()
+                    .filter(|title| title.is_caption)
+                    .filter_map(|title| self.project.timeline.title_start(title).map(|at| (at, title.id, title.text.clone())))
+                    .collect();
+                if !converted.is_empty() {
+                    converted.sort_by_key(|entry| entry.0);
+                    ui.separator();
+                    egui::CollapsingHeader::new("Converted titles").show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("converted-captions").max_height(130.0).show(ui, |ui| {
+                            for (at, id, label) in converted {
+                                if ui.button(format!("{}  {label}", at.timecode())).clicked() {
+                                    self.seek(at);
+                                    self.page = crate::Page::Edit;
+                                    self.select_title(id, true);
+                                }
+                            }
+                        });
+                    });
+                }
             });
         });
         egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));

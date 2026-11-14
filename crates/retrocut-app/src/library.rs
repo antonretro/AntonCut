@@ -15,7 +15,7 @@ pub enum Kind {
 pub struct LibFile {
     pub path: PathBuf,
     pub name: String,
-    /// Lower-case name, for searching.
+    /// Lower-case path, including game folders, for searching.
     pub key: String,
     /// Which linked folder it was found in.
     pub root: usize,
@@ -52,7 +52,7 @@ fn walk(dir: &Path, root: usize, depth: usize, out: &mut Vec<LibFile>) {
             }
         } else if let Some(kind) = kind_of(&path) {
             out.push(LibFile {
-                key: name.to_lowercase(),
+                key: path.to_string_lossy().to_lowercase(),
                 name,
                 path,
                 root,

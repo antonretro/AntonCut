@@ -125,6 +125,32 @@ pub fn command(name: &str) -> Command {
     cmd
 }
 
+/// Finds the black border round a clip's picture. Looks at `secs` seconds from
+/// `start` (a few pictures a second) and returns how much of each side to cut
+/// off, as shares of the picture: left, top, right, bottom. The box is the
+/// biggest area of picture seen, so it never cuts into the picture and stays
+/// the same all the way through. `None` when nothing could be read.
+pub fn detect_borders(path: &Path, start: f64, secs: f64, size: (u32, u32)) -> Option<[f32; 4]> {
+    if size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    let out = command("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-ss", &format!("{:.3}", start.max(0.0)), "-t", &format!("{:.3}", secs.max(1.0)), "-i"])
+        .arg(path)
+        .args(["-an", "-vf", "fps=3,cropdetect=limit=24:round=2:reset=0", "-f", "null", "-"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    let last = text.lines().filter_map(|l| l.rsplit_once("crop=").map(|(_, r)| r.trim().to_string())).last()?;
+    let v: Vec<f32> = last.split(':').filter_map(|s| s.split_whitespace().next()?.parse().ok()).collect();
+    if v.len() < 4 {
+        return None;
+    }
+    let (w, h, x, y) = (v[0], v[1], v[2], v[3]);
+    let (sw, sh) = (size.0 as f32, size.1 as f32);
+    Some([(x / sw).clamp(0.0, 0.45), (y / sh).clamp(0.0, 0.45), ((sw - (x + w)) / sw).clamp(0.0, 0.45), ((sh - (y + h)) / sh).clamp(0.0, 0.45)])
+}
+
 /// "60000/1001" -> 59.94
 fn rate(s: &Option<String>) -> f64 {
     let Some(s) = s else { return 0.0 };

@@ -23,7 +23,6 @@ pub struct Word {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CaptionStyle {
     /// White bold text, black outline, soft shadow, spoken word yellow.
-    #[default]
     Outline,
     /// Black text on a white box, spoken word deep pink.
     Box,
@@ -41,10 +40,12 @@ pub enum CaptionStyle {
     NeonCyber,
     /// Clean white text inside a dark charcoal pill box with orange spoken word.
     DarkPill,
+    #[default]
+    ThreeDsPhone,
 }
 
 impl CaptionStyle {
-    pub const ALL: [CaptionStyle; 9] = [
+    pub const ALL: [CaptionStyle; 10] = [
         CaptionStyle::Outline,
         CaptionStyle::Box,
         CaptionStyle::Rounded,
@@ -54,6 +55,7 @@ impl CaptionStyle {
         CaptionStyle::CinemaYellow,
         CaptionStyle::NeonCyber,
         CaptionStyle::DarkPill,
+        CaptionStyle::ThreeDsPhone,
     ];
 
     pub fn name(self) -> &'static str {
@@ -67,7 +69,12 @@ impl CaptionStyle {
             CaptionStyle::CinemaYellow => "Cinema Yellow",
             CaptionStyle::NeonCyber => "Neon Glow",
             CaptionStyle::DarkPill => "Dark Pill",
+            CaptionStyle::ThreeDsPhone => "3DS Phone",
         }
+    }
+
+    pub fn height_from_bottom(self) -> f32 {
+        if self == Self::ThreeDsPhone { 0.2351042 } else { CAPTION_HEIGHT }
     }
 
     /// The look: sizes are fractions of the frame width, colours are RGB.
@@ -150,6 +157,16 @@ impl CaptionStyle {
                 outline: [0, 216, 255],
                 outline_size: 0.09,
                 highlight: [255, 46, 178],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::ThreeDsPhone => Look {
+                font: "Open Sans SemiCondensed ExtraBold",
+                size: 0.04861112,
+                fill: [255, 255, 255],
+                outline: [0, 0, 0],
+                outline_size: 0.036,
+                highlight: [255, 255, 255],
                 shadow: true,
                 boxed: false,
             },
@@ -494,7 +511,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         ass_colour(look.outline),
         fill = ass_colour(look.fill).replace("&H", "&H00"),
     );
-    let pos = format!("{{\\pos({:.0},{:.0})}}", w / 2.0, h * (1.0 - CAPTION_HEIGHT));
+    let pos = format!("{{\\pos({:.0},{:.0})}}", w / 2.0, h * (1.0 - style.height_from_bottom()));
     let shift = from.secs();
     for line in lines {
         // The moments the highlight moves: the line's start, then each word.
@@ -534,7 +551,7 @@ pub fn script(project: &Project, size: (u32, u32), font: &dyn Fn(&str) -> (Strin
     let lines = lines(project);
     let caps = if project.captions.show && !lines.is_empty() { ass(&lines, project.captions.style, size, Time::ZERO) } else { ass(&[], project.captions.style, size, Time::ZERO) };
     let tl = &project.timeline;
-    let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter_map(|t| Some((tl.title_start(t)?, t))).collect();
+    let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter(|t| !t.is_caption || project.captions.show).filter_map(|t| Some((tl.title_start(t)?, t))).collect();
     if !caps.contains("Dialogue:") && titles.is_empty() {
         return None;
     }

@@ -213,8 +213,11 @@ impl App {
         let tl = &self.project.timeline;
         let mut ends: Vec<Time> = Vec::new();
         let mut placed = Vec::with_capacity(tl.titles.len());
-        for t in &tl.titles {
-            let Some(start) = tl.title_start(t) else { continue };
+        let mut titles: Vec<_> = tl.titles.iter()
+            .filter_map(|title| tl.title_start(title).map(|start| (start, title)))
+            .collect();
+        titles.sort_by_key(|(start, _)| *start);
+        for (start, t) in titles {
             let end = start + t.duration;
             let row = if let Some(idx) = ends.iter().position(|&e| e <= start) {
                 ends[idx] = end;
@@ -225,16 +228,24 @@ impl App {
             };
             placed.push((t.id, row));
         }
-        (ends.len().max(1), placed)
+        // Layers added from the + menu show as empty rows even before a title overlaps.
+        (ends.len().max(1 + self.tracks.extra_title as usize), placed)
     }
 
     /// Titles in their row(s) above the tracks. Overlapping titles stack onto
     /// extra rows automatically so multiple title layers stay visible.
     pub(crate) fn paint_title_row(&self, p: &egui::Painter, row: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>, rects: &mut Vec<(TitleId, Rect)>) -> Option<TitleId> {
         p.rect_filled(row, 0.0, Color32::from_rgb(22, 20, 26));
+        let edge = Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43));
+        p.line_segment([row.left_top(), row.right_top()], edge);
         let tl = &self.project.timeline;
         let (rows, placed) = self.title_lane_layout();
         let lane_h = (row.height() / rows.max(1) as f32).max(16.0);
+        for lane_i in 1..rows {
+            let y = row.top() + lane_i as f32 * lane_h;
+            p.line_segment([Pos2::new(row.left(), y), Pos2::new(row.right(), y)], edge);
+        }
+        p.line_segment([row.left_bottom(), row.right_bottom()], edge);
         let mut hit = None;
         for (t, lane) in tl.titles.iter().filter_map(|t| {
             let lane = placed.iter().find(|(id, _)| *id == t.id)?.1;
@@ -242,13 +253,18 @@ impl App {
         }) {
             let Some(start) = tl.title_start(t) else { continue };
             let top = row.top() + lane as f32 * lane_h;
-            let r = Rect::from_min_max(Pos2::new(x_of(start), top + 2.0), Pos2::new(x_of(start + t.duration), top + lane_h - 2.0));
+            let x0 = x_of(start);
+            let x1 = x_of(start + t.duration);
+            let r = Rect::from_min_max(
+                Pos2::new(x0 + 1.0, top + 3.0),
+                Pos2::new((x1 - 1.0).max(x0 + 5.0), top + lane_h - 3.0),
+            );
             rects.push((t.id, r));
             let on = self.ti.selected == Some(t.id) || self.tracks.multi.contains(&t.id);
             let linked = !tl.link_peers(t.id).is_empty();
-            p.rect_filled(r, 3.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
-            p.rect_stroke(r, 3.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
-            let prefix = if linked { "🔗 T  " } else { "T  " };
+            p.rect_filled(r, 4.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
+            p.rect_stroke(r, 4.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
+            let prefix = if t.is_caption { "CC  " } else if linked { "🔗 T  " } else { "T  " };
             let label = format!("{prefix}{}", t.text.replace('\n', " / "));
             p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(r.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(10.5), Color32::WHITE);
             if click.is_some_and(|pos| r.contains(pos)) {
@@ -278,6 +294,7 @@ impl App {
             .titles
             .iter()
             .filter_map(|x| {
+                if x.is_caption && !self.project.captions.show { return None; }
                 let start = tl.title_start(x)?;
                 (t >= start && t < start + x.duration).then(|| (x.id, (t - start).secs(), x.duration.secs()))
             })

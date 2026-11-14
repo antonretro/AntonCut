@@ -2586,7 +2586,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "retrocut-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "embed-resource",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-import"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "retrocut-core",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-media"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-playback"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cpal",
  "retrocut-core",

@@ -30,7 +30,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("save_project", "Save the project. A path is needed the first time.", &["path?:string"]),
     ("project_info", "Name, file, formats, backdrop, imported media (with ids) and timeline length.", &[]),
     ("list_recent", "Recently opened projects, newest first.", &[]),
-    ("search_library", "Footage in the linked library folders, newest first. Query matches file names.", &["query?:string", "limit?:number"]),
+    ("link_library_folder", "Link an existing local folder for media search. Files stay in place.", &["path:string"]),
+    ("search_library", "Footage in the linked library folders, newest first. Query matches folder and file names.", &["query?:string", "limit?:number"]),
     ("import_media", "Import video, audio or image files into the project. Returns their media ids.", &["paths:array"]),
     ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
     ("append_clip", "Add media to the main storyline. At the end, or at `index`. Optional source range.", &["media_id:number", "index?:number", "source_in?:number", "duration?:number"]),
@@ -220,7 +221,7 @@ impl Server {
                 let start = tl.connected_start(c)?;
                 let mut v = json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
                              "start": secs(start), "end": secs(start + c.duration), "source_in": secs(c.source_in),
-                             "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked });
+                             "layer": if retrocut_core::timeline::is_picture_lane(c.lane) { "video above" } else { "audio below" }, "linked": c.linked });
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
                 }
@@ -443,6 +444,19 @@ impl Server {
                 }))
             }
             "list_recent" => text(json!(Settings::load().recent)),
+            "link_library_folder" => {
+                let path = PathBuf::from(string(a, "path")?);
+                if !path.is_absolute() || !path.is_dir() {
+                    return Err("Give the absolute path of an existing folder.".into());
+                }
+                let resolved = path.canonicalize().map_err(|error| error.to_string())?;
+                let mut settings = Settings::load();
+                if !settings.libraries.iter().any(|folder| folder.canonicalize().ok().as_ref() == Some(&resolved)) {
+                    settings.libraries.push(path);
+                    settings.save();
+                }
+                text(json!(Settings::load().libraries))
+            }
             "search_library" => {
                 let settings = Settings::load();
                 let query = a["query"].as_str().unwrap_or("").to_lowercase();
@@ -748,7 +762,7 @@ impl Server {
                 let word = string(a, "effect")?;
                 let kind = effect_kind(&word).ok_or(format!("unknown effect {word} (see list_effects)"))?;
                 let tl = &self.project.timeline;
-                let media = tl.clip(clip).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| (c.media, c.lane > 0)));
+                let media = tl.clip(clip).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| (c.media, retrocut_core::timeline::is_picture_lane(c.lane))));
                 let Some((media, picture_lane)) = media else { return Err(format!("no clip {clip}")) };
                 if !picture_lane || !self.project.media(media).is_some_and(|m| m.has_video) {
                     return Err("effects go on clips with a picture (video, pictures, backgrounds)".into());
@@ -880,7 +894,7 @@ impl Server {
                 let ids: Vec<u64> = if a["all"].as_bool() == Some(true) {
                     let p = &self.project;
                     let video = |m| p.media(m).is_some_and(|x| x.has_video);
-                    p.timeline.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| c.lane > 0 && video(c.media)).map(|c| c.id)).collect()
+                    p.timeline.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && video(c.media)).map(|c| c.id)).collect()
                 } else {
                     vec![id(a, "clip_id")?]
                 };

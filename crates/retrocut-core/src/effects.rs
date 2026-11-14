@@ -169,6 +169,7 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("shake", "Camera shake", "Glitch", "Handheld wobble"),
     ("denoise", "Denoise", "Clean-up", "Smooth out grainy, noisy footage"),
     ("deflicker", "Deflicker", "Clean-up", "Even out flickering brightness"),
+    ("autocrop", "Auto crop", "Clean-up", "Finds the black border round the picture and zooms it away"),
 ];
 
 /// The made-up file path of an FX layer: a clip with no picture of its own
@@ -201,7 +202,7 @@ pub fn is_known(kind: &str) -> bool {
 /// Whether the amount slider means anything (Mirror and Kaleidoscope are
 /// simply on or off).
 pub fn has_amount(kind: &str) -> bool {
-    !matches!(kind, "mirror" | "kaleidoscope")
+    !matches!(kind, "mirror" | "kaleidoscope" | "autocrop")
 }
 
 
@@ -392,6 +393,22 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         // Sideways only: a box blur one row tall is cheap at any size,
         // where a blur at any angle was too slow for 1080p60.
         "motion_blur" => format!("avgblur=sizeX={}:sizeY=1", px(a * hf / 30.0, 1)),
+        // The black border's share of each side is found by looking at the clip once
+        // (see `retrocut_media::detect_borders`) and kept in the effect's dials as
+        // cl, ct, cr, cb. Until it has been found this does nothing. The picture is
+        // cropped to what is inside the border and scaled up to fill the frame.
+        "autocrop" => {
+            let side = |k: &str| e.dials.get(k).copied().unwrap_or(0.0).clamp(0.0, 0.45);
+            let (cl, ct, cr, cb) = (side("cl"), side("ct"), side("cr"), side("cb"));
+            if cl + ct + cr + cb < 0.002 {
+                "crop=iw:ih:0:0".to_string()
+            } else {
+                format!(
+                    "crop=w='trunc(iw*{}/2)*2':h='trunc(ih*{}/2)*2':x='trunc(iw*{}/2)*2':y='trunc(ih*{}/2)*2',                     scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h}",
+                    n(1.0 - cl - cr), n(1.0 - ct - cb), n(cl), n(ct)
+                )
+            }
+        }
         "sharpen" => format!("unsharp=5:5:{}:5:5:0", n(a * 2.0)),
         "glow" => {
             // The blurred copy is made at a quarter of the size: much quicker,

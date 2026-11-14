@@ -183,7 +183,7 @@ impl App {
             Selected::Clip(id) => {
                 let (name, media, picture_lane) = match tl.clips.iter().find(|c| c.id == id) {
                     Some(c) => (c.name.clone(), Some(c.media), true),
-                    None => tl.connected.iter().find(|c| c.id == id).map_or((String::new(), None, false), |c| (c.name.clone(), Some(c.media), c.lane > 0)),
+                    None => tl.connected.iter().find(|c| c.id == id).map_or((String::new(), None, false), |c| (c.name.clone(), Some(c.media), retrocut_core::timeline::is_picture_lane(c.lane))),
                 };
                 let m = media.and_then(|m| self.project.media(m));
                 let kind = if m.is_some_and(|m| retrocut_core::effects::is_layer(&m.path)) {

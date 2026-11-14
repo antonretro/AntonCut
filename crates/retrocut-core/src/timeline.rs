@@ -45,6 +45,36 @@ pub struct Clip {
     pub audio_detached: bool,
 }
 
+/// Background rows sit under V1. Their clips keep a lane below this number
+/// (BG1 = -101, BG2 = -102, ...), well clear of the sound lanes (-1, -2, ...).
+pub const BG_LANE_BASE: i32 = -100;
+
+/// The lane of background row `n` (1 = BG1, the one right under V1).
+pub fn bg_lane(n: i32) -> i32 {
+    BG_LANE_BASE - n.max(1)
+}
+
+/// Which background row (1 = BG1) a lane is, if it is one.
+pub fn bg_row(lane: i32) -> Option<i32> {
+    (lane < BG_LANE_BASE).then(|| BG_LANE_BASE - lane)
+}
+
+/// Whether a clip on this lane shows a picture: V1, V2+ and the background rows.
+pub fn lane_is_picture(lane: i32) -> bool {
+    lane >= 0 || lane < BG_LANE_BASE
+}
+
+/// Whether a clip on this lane is a picture above the storyline's own row:
+/// V2+ or a background row (not V1, not sound).
+pub fn is_picture_lane(lane: i32) -> bool {
+    lane > 0 || lane < BG_LANE_BASE
+}
+
+/// Whether this lane is a sound row (A2, A3...), not a background row.
+pub fn lane_is_sound(lane: i32) -> bool {
+    lane < 0 && lane >= BG_LANE_BASE
+}
+
 impl Clip {
     pub fn source_out(&self) -> Time {
         self.source_in + self.duration
@@ -1187,6 +1217,78 @@ impl Timeline {
             self.remove_keep_unlinked(gid)?;
         }
         Ok(new_id)
+    }
+
+    /// Shift all video layers up by one track (`V1 -> V2`, `V2 -> V3`, …) and
+    /// place a full-length `gap_media` Background clip on `V1` underneath them.
+    pub fn shift_video_up(&mut self, gap_media: MediaId) -> Result<ClipId, EditError> {
+        let total = self.duration();
+        if self.clips.is_empty() || total <= Time::ZERO {
+            return Err(EditError::NothingThere);
+        }
+        let bg_id = self.new_id();
+        let spans = self.spans();
+
+        let conn_starts: Vec<Option<Time>> = self.connected.iter().map(|c| self.connected_start(c)).collect();
+        for (c, st) in self.connected.iter_mut().zip(conn_starts) {
+            if let Some(s) = st {
+                c.anchor = bg_id;
+                c.offset = s;
+            }
+            if c.lane > 0 {
+                c.lane += 1;
+            }
+        }
+
+        let title_starts: Vec<Option<Time>> = self.titles.iter().map(|t| self.title_start(t)).collect();
+        for (ti, st) in self.titles.iter_mut().zip(title_starts) {
+            if let Some(s) = st {
+                ti.anchor = bg_id;
+                ti.offset = s;
+            }
+        }
+
+        let old_clips = std::mem::take(&mut self.clips);
+        for (clip, span) in old_clips.into_iter().zip(spans) {
+            let new_cid = self.new_id();
+            for g in &mut self.groups {
+                for id in &mut g.clips {
+                    if *id == clip.id {
+                        *id = new_cid;
+                    }
+                }
+            }
+            self.connected.push(Connected {
+                id: new_cid,
+                media: clip.media,
+                name: clip.name,
+                anchor: bg_id,
+                offset: span.start,
+                source_in: clip.source_in,
+                duration: clip.duration,
+                lane: 1,
+                linked: false,
+                grade: clip.grade,
+                sound: clip.sound,
+                motion: clip.motion,
+                effects: clip.effects,
+            });
+        }
+
+        self.clips.push(Clip {
+            id: bg_id,
+            media: gap_media,
+            name: "Background".into(),
+            source_in: Time::ZERO,
+            duration: total,
+            media_duration: total,
+            grade: Grade::default(),
+            sound: Sound::default(),
+            motion: Motion::default(),
+            effects: Vec::new(),
+            audio_detached: true,
+        });
+        Ok(bg_id)
     }
 
     /// Remove the group. Its clips stay where they are.

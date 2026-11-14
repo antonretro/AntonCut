@@ -176,9 +176,9 @@ impl EmotivePreset {
         };
         timeline.mix.duck_db = f32::max(duck_db, 18.0);
         timeline.mix.loudness = Loudness::Web;
-        let has_linked_voice = timeline.connected.iter().any(|c| c.linked && c.lane < 0);
+        let has_linked_voice = timeline.connected.iter().any(|c| c.linked && crate::timeline::lane_is_sound(c.lane));
         for c in &mut timeline.connected {
-            if c.lane < 0 {
+            if crate::timeline::lane_is_sound(c.lane) {
                 if c.linked || !has_linked_voice && c.duration.secs() < 30.0 {
                     c.sound.voice = voice;
                     c.sound.denoise = denoise;
@@ -208,9 +208,9 @@ impl EmotivePreset {
 /// voice clips louder so dialogue always sits cleanly on top of music.
 pub fn balance_music_and_voice(timeline: &mut crate::Timeline) {
     timeline.mix.duck_db = timeline.mix.duck_db.max(20.0);
-    let has_linked_voice = timeline.connected.iter().any(|c| c.linked && c.lane < 0);
+    let has_linked_voice = timeline.connected.iter().any(|c| c.linked && crate::timeline::lane_is_sound(c.lane));
     for c in &mut timeline.connected {
-        if c.lane < 0 {
+        if crate::timeline::lane_is_sound(c.lane) {
             if c.linked || (!has_linked_voice && c.duration.secs() < 30.0 && c.sound.voice) {
                 c.sound.voice = true;
                 c.sound.duck = false;

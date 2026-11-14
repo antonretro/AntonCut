@@ -193,7 +193,6 @@ struct App {
     /// Timeline panel shown on the Edit page.
     show_timeline: bool,
     /// Bottom page switcher bar (Cut / Edit / Color / Audio / Deliver).
-    show_page_bar: bool,
     /// Text typed in the media pool search box.
     lib_filter: String,
     /// Media pool layout: true = thumbnail grid, false = compact list.
@@ -375,9 +374,8 @@ fn main() -> eframe::Result {
                 auto_timeline: false,
                 auto_play: false,
                 show_pool: true,
-                show_inspector: true,
+                show_inspector: false,
                 show_timeline: true,
-                show_page_bar: true,
                 lib_filter: String::new(),
                 lib_grid: true,
                 el_browsing: false,
@@ -705,7 +703,7 @@ impl App {
             return;
         };
         let offset = if clamped >= span.start { clamped - span.start } else { Time::ZERO };
-        let safe_lane = if m.has_video { lane.max(1) } else { lane.min(-1) };
+        let safe_lane = if m.has_video { if retrocut_core::timeline::bg_row(lane).is_some() { lane } else { lane.max(1) } } else { lane.min(-1) };
         let new = self.edit("Connected clip on timeline", |t| {
             t.connect(span.id, offset, m.id, &m.name, Time::ZERO, m.duration, safe_lane)
         });
@@ -716,9 +714,14 @@ impl App {
 
     /// What dropping `m` on the main track at `at` would do (see
     /// `tracks::main_drop`), with the free track above worked out.
-    pub(crate) fn main_drop_at(&self, at: Time, m: &MediaItem) -> tracks::MainDrop {
+    pub(crate) fn main_drop_at(&self, at: Time, m: &MediaItem, pps: f32) -> tracks::MainDrop {
         let tl = &self.project.timeline;
-        let under = tl.span_at(at).and_then(|s| tl.clips.get(s.index)).and_then(|c| self.project.media(c.media)).map(|u| u.has_video);
+        if !m.has_video || !tl.span_at(at).is_some_and(|span| {
+            let margin = Time::from_secs(tracks::insert_margin((span.end - span.start).secs(), pps));
+            at - span.start > margin && span.end - at > margin
+        }) {
+            return tracks::MainDrop::Insert;
+        }
         let taken: Vec<(i32, f64, f64)> = tl
             .connected
             .iter()
@@ -726,7 +729,7 @@ impl App {
             .filter_map(|c| tl.connected_start(c).map(|s| (c.lane, s.secs(), (s + c.duration).secs())))
             .collect();
         let lane = tracks::free_lane(&taken, at.secs(), (at + m.duration).secs());
-        tracks::main_drop(m.has_video, m.has_audio, under, lane)
+        tracks::MainDrop::Cover(lane)
     }
 
     /// Lay a file over the main-track clip at `at`, on `lane` above it, and
@@ -817,7 +820,7 @@ impl App {
     pub(crate) fn reattach_target_for(&self, conn_id: ClipId) -> Option<ClipId> {
         let tl = &self.project.timeline;
         let c = tl.connected.iter().find(|c| c.id == conn_id)?;
-        if c.lane >= 0 {
+        if !retrocut_core::timeline::lane_is_sound(c.lane) {
             return None;
         }
         if let Ok(i) = tl.index_of(c.anchor) {
@@ -861,7 +864,7 @@ impl App {
         let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        if c.lane <= 0 || c.sound.mute || !self.project.media(c.media).is_some_and(|m| m.has_audio) {
+        if !retrocut_core::timeline::is_picture_lane(c.lane) || c.sound.mute || !self.project.media(c.media).is_some_and(|m| m.has_audio) {
             return;
         }
         let default_lane = self
@@ -951,7 +954,7 @@ impl App {
             .timeline
             .connected
             .iter()
-            .filter(|c| c.lane > 0 && !self.track_hidden(tracks::Track::Connected(c.lane)))
+            .filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && !self.track_hidden(tracks::Track::from_lane(c.lane)))
             .filter(|c| {
                 self.project
                     .timeline
@@ -1077,7 +1080,7 @@ impl App {
         // Resolve target video clip `(id, is_storyline, media_id, clip_name, tl_start, source_in, duration)`.
         let mut target: Option<(ClipId, bool, MediaId, String, Time, Time, Time)> = None;
         if let Some(id) = preferred {
-            if let Some(c) = tl.connected.iter().find(|c| c.id == id && c.lane > 0 && has_video(c.media)) {
+            if let Some(c) = tl.connected.iter().find(|c| c.id == id && retrocut_core::timeline::is_picture_lane(c.lane) && has_video(c.media)) {
                 if let Some(s) = tl.connected_start(c).filter(|&s| s <= at && at <= s + c.duration) {
                     target = Some((c.id, false, c.media, c.name.clone(), s, c.source_in, c.duration));
                 }
@@ -1101,7 +1104,7 @@ impl App {
             let top_conn = tl
                 .connected
                 .iter()
-                .filter(|c| c.lane > 0 && has_video(c.media) && !self.track_hidden(tracks::Track::Connected(c.lane)))
+                .filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && has_video(c.media) && !self.track_hidden(tracks::Track::from_lane(c.lane)))
                 .filter_map(|c| {
                     tl.connected_start(c)
                         .filter(|&s| s <= at && at <= s + c.duration)
@@ -1378,6 +1381,7 @@ impl App {
 
     /// A different project was loaded: drop the old pictures and make new ones.
     fn reset_assets(&mut self) {
+        self.reset_caption_job();
         self.epoch += 1;
         self.epoch_live.store(self.epoch, Relaxed);
         self.strips.clear();
@@ -1521,6 +1525,7 @@ impl App {
             }
         }
         self.collect_assets(ctx);
+        self.collect_borders();
         self.collect_transition_previews(ctx);
         self.settle_title_edits(ctx);
         self.settle_look_edits(ctx);
@@ -1584,10 +1589,13 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F9)) {
             self.toggle_game_recording();
         }
-        // Alt+F11: OS window full screen (F11 toggles in-app viewer fullscreen).
-        if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::F11)) {
-            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        if ctx.input(|i| (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(Key::F12)) || (self.viewer_fullscreen && i.key_pressed(Key::Escape))) {
+            self.viewer_fullscreen = !self.viewer_fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.viewer_fullscreen));
+        }
+        if !self.viewer_fullscreen && ctx.input(|i| i.key_pressed(Key::F11)) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
             self.h.prefs = true;
@@ -1713,6 +1721,10 @@ impl App {
                 m.shift && !m.command && !m.alt && i.key_pressed(Key::ArrowRight),
             )
         });
+        // Ctrl+A: every clip and title on the timeline (not while typing in a text box).
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::A)) {
+            self.select_all_clips();
+        }
         if tool_a {
             self.tool = edit_tools::EditTool::Select;
             self.status = "Selection mode (A)".into();
@@ -1838,6 +1850,16 @@ impl App {
                 ui.close_menu();
                 self.open_resolve_dialog();
             }
+            if ui.button("Close Project").clicked() {
+                if self.dirty {
+                    self.save(false);
+                }
+                if !self.dirty {
+                    self.new_project();
+                    self.page = Page::Home;
+                }
+                ui.close_menu();
+            }
             if ui.button(commands::with_keys("Save", commands::Cmd::Save)).clicked() {
                 ui.close_menu();
                 self.save(false);
@@ -1900,6 +1922,9 @@ impl App {
                 self.add_track(true);
                 ui.close_menu();
             }
+            if ui.button("Add a background track").on_hover_text("One more row under the main track for backgrounds or any clip").clicked() {
+                self.add_bg_track();
+            }
             if ui.button("Add an audio track").on_hover_text("One more empty row below the main audio, until the project is closed").clicked() {
                 self.add_track(false);
                 ui.close_menu();
@@ -1957,21 +1982,17 @@ impl App {
             if ui.checkbox(&mut self.show_timeline, "Timeline").clicked() {
                 ui.close_menu();
             }
-            if ui.checkbox(&mut self.show_page_bar, "Bottom Page Tabs (Cut / Edit / Color / Audio / Deliver)").clicked() {
-                ui.close_menu();
-            }
             if ui.checkbox(&mut self.s.show, "Sections Panel").clicked() {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.checkbox(&mut self.viewer_fullscreen, "Fullscreen Viewer (F11)").clicked() {
+            if ui.checkbox(&mut self.viewer_fullscreen, "Fullscreen Viewer (F12)").clicked() {
                 ui.close_menu();
             }
             if ui.button("Reset Workspace Layout").clicked() {
                 self.show_pool = true;
                 self.show_inspector = true;
                 self.show_timeline = true;
-                self.show_page_bar = true;
                 self.viewer_fullscreen = false;
                 ui.close_menu();
             }
@@ -2072,6 +2093,7 @@ impl App {
     fn bottom_bar(&mut self, ctx: &egui::Context) {
         let pages = egui::TopBottomPanel::bottom("pages").exact_height(48.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
             let bar = ui.max_rect();
+            ui.allocate_rect(bar, Sense::hover());
             let p = ui.painter().clone();
             p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, LINE));
 
@@ -2673,9 +2695,6 @@ impl App {
         let tl = &self.project.timeline;
         let under = tl.span_at(self.playhead).and_then(|s| tl.clip(s.id)).map(|c| c.name.clone());
 
-        if ui.input(|i| i.key_pressed(egui::Key::F11)) || (self.viewer_fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
-            self.viewer_fullscreen = !self.viewer_fullscreen;
-        }
 
         if !self.viewer_fullscreen {
             let head = strip(ui, 24.0, BG1);
@@ -2724,7 +2743,7 @@ impl App {
             p.rect_filled(fs_btn, 3.0, if fs_resp.hovered() { theme::HOVER } else { BG2 });
             p.rect_stroke(fs_btn, 3.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
             p.text(fs_btn.center(), Align2::CENTER_CENTER, "⛶", FontId::proportional(11.5), TEXT);
-            if fs_resp.on_hover_text("Toggle Fullscreen Preview (F11 or Esc to exit)").clicked() {
+            if fs_resp.on_hover_text("Toggle Fullscreen Preview (F12 or Esc to exit)").clicked() {
                 self.viewer_fullscreen = true;
             }
         }
@@ -2758,7 +2777,7 @@ impl App {
                 }
             }
             ui.separator();
-            if ui.button(if self.viewer_fullscreen { "Exit Fullscreen   Esc" } else { "⛶ Fullscreen Preview   F11" }).clicked() {
+            if ui.button(if self.viewer_fullscreen { "Exit Fullscreen   Esc" } else { "⛶ Fullscreen Preview   F12" }).clicked() {
                 self.viewer_fullscreen = !self.viewer_fullscreen;
                 ui.close_menu();
             }
@@ -2820,7 +2839,7 @@ impl App {
                             .timeline
                             .connected
                             .iter()
-                            .any(|c| c.id == sel_id && c.lane > 0);
+                            .any(|c| c.id == sel_id && retrocut_core::timeline::is_picture_lane(c.lane));
                         let has_motion = self
                             .project
                             .timeline
@@ -3204,12 +3223,11 @@ impl eframe::App for App {
                         });
                     });
             }
-            if self.show_page_bar {
-                self.bottom_bar(ctx);
-            }
+            self.bottom_bar(ctx);
         }
         self.save_preset_modal_ui(ctx);
         self.resolve_windows(ctx);
+        self.caption_clip_window(ctx);
         self.capture_windows(ctx);
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
@@ -3334,37 +3352,73 @@ impl eframe::App for App {
         }
         if self.confirm_close {
             let mut close_now = false;
+            let mut save_and_close = false;
             let mut stay = false;
-            egui::Window::new("Close AntonCut?")
+            let saving_id = egui::Id::new("saving_exit_at");
+            let saving_at: Option<std::time::Instant> = ctx.data_mut(|d| d.get_temp(saving_id));
+            egui::Window::new("Exit AntonCut?")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
-                    ui.set_min_width(300.0);
+                    ui.set_min_width(320.0);
+                    if let Some(t0) = saving_at {
+                        let elapsed = t0.elapsed().as_secs_f32();
+                        ui.horizontal(|ui| {
+                            if elapsed < 0.25 {
+                                ui.spinner();
+                                ui.label(egui::RichText::new("Saving…").strong().color(Color32::WHITE));
+                            } else {
+                                ui.label(egui::RichText::new("✓ Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
+                            }
+                        });
+                        ctx.request_repaint();
+                        if elapsed >= 0.75 {
+                            close_now = true;
+                        }
+                        return;
+                    }
                     if self.presets.editor.is_some() {
                         ui.label("You are currently in the Preset Editor. Closing now will discard unapplied preset edits.");
                     } else if self.dirty {
-                        ui.label("Are you sure you want to close AntonCut? Your latest project changes will be saved.");
+                        ui.label("You have unsaved changes. Would you like to save before exiting?");
                     } else {
-                        ui.label("Are you sure you want to exit AntonCut?");
+                        ui.label("Okay, everything has been saved. Would you like to exit AntonCut?");
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        let exit_btn = egui::Button::new(egui::RichText::new("Exit AntonCut").strong().color(Color32::WHITE))
-                            .fill(accent().linear_multiply(0.9));
-                        if ui.add(exit_btn).clicked() {
-                            close_now = true;
+                        if self.dirty {
+                            let save_btn = egui::Button::new(egui::RichText::new("Save & Exit").strong().color(Color32::WHITE))
+                                .fill(Color32::from_rgb(37, 99, 235));
+                            if ui.add(save_btn).clicked() {
+                                save_and_close = true;
+                            }
+                            if ui.button("Don't Save").clicked() {
+                                close_now = true;
+                            }
+                        } else {
+                            let exit_btn = egui::Button::new(egui::RichText::new("Exit AntonCut").strong().color(Color32::WHITE))
+                                .fill(Color32::from_rgb(37, 99, 235));
+                            if ui.add(exit_btn).clicked() {
+                                close_now = true;
+                            }
                         }
                         if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             stay = true;
                         }
                     });
                 });
-            if close_now {
+            if save_and_close {
+                self.save(false);
+                ctx.data_mut(|d| d.insert_temp(saving_id, std::time::Instant::now()));
+                ctx.request_repaint();
+            } else if close_now {
+                ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
                 self.confirm_close = false;
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if stay {
+                ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
                 self.confirm_close = false;
             }
         }
@@ -3673,8 +3727,13 @@ fn tool_gap(ui: &mut egui::Ui) {
 
 // ---- thumbnails and waveforms --------------------------------------------
 
-/// Thumbnails made per video file, spread evenly along its length.
-const THUMBS: usize = 12;
+/// Thumbnails made per video file, spread evenly along its length: about one
+/// every 4 seconds, at least 12 and at most 60, so a trim doesn't jump far.
+const THUMBS_MIN: usize = 12;
+const THUMBS_MAX: usize = 60;
+fn thumbs_for(secs: f64) -> usize {
+    ((secs / 4.0).ceil() as usize).clamp(THUMBS_MIN, THUMBS_MAX)
+}
 const THUMB_HEIGHT: u32 = 54;
 
 struct AssetJob {
@@ -3702,7 +3761,7 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
     std::thread::spawn(move || {
         for job in job_rx {
             let stale = || live.load(Relaxed) != job.epoch;
-            let count = if job.still { 1 } else { THUMBS };
+            let count = if job.still { 1 } else { thumbs_for(job.secs) };
             let size = thumbs::thumb_size(job.size.0, job.size.1, THUMB_HEIGHT);
             let thumb = |index: usize| {
                 let at = (index as f64 + 0.5) / count as f64 * job.secs;
@@ -3760,7 +3819,11 @@ fn paint_filmstrip(
     let size = first.size_vec2();
     let w = (body.height() * size.x / size.y).max(8.0);
     let p = p.with_clip_rect(visible);
-    let mut x = body.left() + ((visible.left() - body.left()) / w).floor().max(0.0) * w;
+    // The tile grid is tied to the footage, not to the clip's left edge: trimming the front
+    // of a clip uncovers or hides tiles without sliding the ones that stay.
+    let shift = ((source_in * pps as f64) % w as f64) as f32;
+    let origin = body.left() - shift;
+    let mut x = origin + ((visible.left() - origin) / w).floor() * w;
     while x < visible.right() {
         let t = source_in + ((x + w * 0.5 - body.left()) / pps) as f64;
         let i = if media_secs > 0.0 { (t / media_secs * strip.len() as f64) as usize } else { 0 };

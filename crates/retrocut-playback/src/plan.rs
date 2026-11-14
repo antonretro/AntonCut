@@ -310,7 +310,7 @@ pub fn plan(project: &Project) -> Plan {
 
     // A hidden video track (the eye on its header) keeps its sound but
     // shows no picture, in the viewer and the export alike.
-    let is_video = |l: &Layer| l.media.has_video && l.lane >= 0 && !project.lane_hidden(l.lane);
+    let is_video = |l: &Layer| l.media.has_video && retrocut_core::timeline::lane_is_picture(l.lane) && !project.lane_hidden(l.lane);
     let mut bounds = vec![Time::ZERO, duration];
     for l in layers.iter().filter(|l| is_video(l)) {
         bounds.extend([l.start, l.end]);

@@ -164,10 +164,15 @@ impl App {
                     Background::Starburst { preset: StarburstPreset::Sun, moving: true },
                     Background::Starburst { preset: StarburstPreset::Retro, moving: true },
                     Background::Starburst { preset: StarburstPreset::Sky, moving: true },
+                    Background::Starburst { preset: StarburstPreset::Cyber, moving: true },
+                    Background::Starburst { preset: StarburstPreset::Gold, moving: true },
+                    Background::Starburst { preset: StarburstPreset::Mint, moving: true },
                     Background::Gradient { preset: GradientPreset::Sunset, moving: true },
                     Background::Gradient { preset: GradientPreset::Ocean, moving: true },
                     Background::Gradient { preset: GradientPreset::Aurora, moving: true },
                     Background::Gradient { preset: GradientPreset::Neon, moving: true },
+                    Background::Gradient { preset: GradientPreset::Synthwave, moving: true },
+                    Background::Gradient { preset: GradientPreset::CyberGrid, moving: true },
                     Background::Grid,
                     Background::Checker,
                 ];
@@ -187,6 +192,12 @@ impl App {
                     Background::Gradient { preset: GradientPreset::CottonCandy, moving: false },
                     Background::Gradient { preset: GradientPreset::Crimson, moving: false },
                     Background::Gradient { preset: GradientPreset::WarmPaper, moving: false },
+                    Background::Gradient { preset: GradientPreset::Synthwave, moving: false },
+                    Background::Gradient { preset: GradientPreset::CyberGrid, moving: false },
+                    Background::Gradient { preset: GradientPreset::Emerald, moving: false },
+                    Background::Gradient { preset: GradientPreset::Volcano, moving: false },
+                    Background::Gradient { preset: GradientPreset::Lavender, moving: false },
+                    Background::Gradient { preset: GradientPreset::Obsidian, moving: false },
                 ];
                 for bg in gradients { self.ask_preview(bg, ui.ctx()); }
                 for row in gradients.chunks(cols) {

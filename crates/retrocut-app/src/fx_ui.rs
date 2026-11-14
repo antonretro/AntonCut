@@ -187,7 +187,7 @@ impl App {
     /// Whether `id` is a clip that shows a picture (so effects can go on it).
     fn shows_picture(&self, id: ClipId) -> bool {
         let tl = &self.project.timeline;
-        let found = tl.clip(id).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| (c.media, c.lane > 0)));
+        let found = tl.clip(id).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| (c.media, retrocut_core::timeline::is_picture_lane(c.lane))));
         found.is_some_and(|(media, lane)| lane && self.project.media(media).is_some_and(|m| m.has_video))
     }
 
@@ -221,6 +221,11 @@ impl App {
             }
             Ok(())
         });
+        if added.is_some() && kind == "autocrop" {
+            for &cid in &batch_ids {
+                self.start_border_detect(cid, ctx);
+            }
+        }
         if added.is_some() {
             self.selected = Some(clip);
             self.ti.selected = None;
@@ -680,6 +685,64 @@ mod tests {
             let args = preview_args(kind);
             assert!(args.iter().any(|a| a.starts_with("[0:v]setsar=1,") && a.ends_with("format=rgba[out]")), "{kind}");
             assert!(args.windows(2).any(|w| w[0] == "-frames:v" && w[1] == "1"));
+        }
+    }
+}
+
+/// Borders found in the background, waiting for the app to put them on their clips.
+static BORDERS_FOUND: std::sync::Mutex<Vec<(ClipId, Option<[f32; 4]>)>> = std::sync::Mutex::new(Vec::new());
+
+impl App {
+    /// Auto crop: look at the clip on another thread and find its black border.
+    fn start_border_detect(&mut self, clip: ClipId, ctx: &egui::Context) {
+        let tl = &self.project.timeline;
+        let (media, source_in, len) = if let Some(c) = tl.clips.iter().find(|c| c.id == clip) {
+            (c.media, c.source_in, c.duration)
+        } else if let Some(c) = tl.connected.iter().find(|c| c.id == clip) {
+            (c.media, c.source_in, c.duration)
+        } else {
+            return;
+        };
+        let Some(m) = self.project.media(media) else { return };
+        let (path, size) = (m.path.clone(), (m.width, m.height));
+        let secs = len.secs().clamp(1.0, 30.0);
+        self.status = "Auto crop: looking for the black border…".into();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = retrocut_media::detect_borders(&path, source_in.secs(), secs, size);
+            if let Ok(mut list) = BORDERS_FOUND.lock() {
+                list.push((clip, found));
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Puts borders found in the background onto their Auto crop effects.
+    pub(crate) fn collect_borders(&mut self) {
+        let found: Vec<(ClipId, Option<[f32; 4]>)> = BORDERS_FOUND.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+        for (clip, sides) in found {
+            let Some(sides) = sides else {
+                self.status = "Auto crop couldn't read that clip.".into();
+                continue;
+            };
+            let none = sides.iter().all(|s| *s < 0.002);
+            let done = self.edit("Auto crop found the border", |t| {
+                if let Some(list) = t.effects_mut(clip) {
+                    if let Some(e) = list.iter_mut().rev().find(|e| e.kind == "autocrop") {
+                        for (key, v) in ["cl", "ct", "cr", "cb"].iter().zip(sides) {
+                            e.dials.insert((*key).into(), v);
+                        }
+                    }
+                }
+                Ok(())
+            });
+            if done.is_some() {
+                self.status = if none {
+                    "Auto crop: no black border found on this clip.".into()
+                } else {
+                    format!("Auto crop: cut {:.0}% off the left, {:.0}% top, {:.0}% right, {:.0}% bottom.", sides[0] * 100.0, sides[1] * 100.0, sides[2] * 100.0, sides[3] * 100.0)
+                };
+            }
         }
     }
 }

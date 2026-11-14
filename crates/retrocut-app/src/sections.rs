@@ -185,7 +185,7 @@ impl App {
             .connected
             .iter()
             .find(|c| c.id == id)
-            .is_some_and(|c| c.lane > 0 && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio))
+            .is_some_and(|c| retrocut_core::timeline::is_picture_lane(c.lane) && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio))
         {
             self.detach_connected_audio(id, None, None);
             return;

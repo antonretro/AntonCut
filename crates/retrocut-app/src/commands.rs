@@ -32,6 +32,7 @@ pub(crate) enum Cmd {
     TitleAtPlayhead,
     VideoTrack,
     AudioTrack,
+    BgTrack,
     Group,
     Link,
     Snapping,
@@ -87,6 +88,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Add a title at the playhead", "", "text caption", Cmd::TitleAtPlayhead),
     c("Add a video track", "", "row lane", Cmd::VideoTrack),
     c("Add an audio track", "", "row lane sound", Cmd::AudioTrack),
+    c("Add a background track", "", "row lane background", Cmd::BgTrack),
     c("Group into a section", "G", "sections", Cmd::Group),
     c("Link / unlink sound", "Ctrl+Alt+L", "audio", Cmd::Link),
     c("Snapping on / off", "N", "magnet snap", Cmd::Snapping),
@@ -110,7 +112,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Versions…", "", "backup restore older autosave", Cmd::Versions),
     c("Show / hide the Media Pool", "", "panel view", Cmd::MediaPool),
     c("Show / hide Sections", "", "panel view", Cmd::Sections),
-    c("Full screen on / off", "F11", "window", Cmd::FullScreen),
+    c("Fullscreen video on / off", "F12", "window", Cmd::FullScreen),
     c("Record game and mic", "F9", "capture recorder", Cmd::Record),
     c("Preferences…", "Ctrl+,", "settings options", Cmd::Preferences),
     c("What's new", "", "updates release notes", Cmd::WhatsNew),
@@ -403,6 +405,7 @@ impl App {
             Cmd::TitleAtPlayhead => self.add_title_at("basic", self.playhead),
             Cmd::VideoTrack => self.add_track(true),
             Cmd::AudioTrack => self.add_track(false),
+            Cmd::BgTrack => self.add_bg_track(),
             Cmd::Group => self.group_selection(),
             Cmd::Link => self.toggle_link(),
             Cmd::Snapping => self.toggle_snapping(),
@@ -431,8 +434,8 @@ impl App {
             Cmd::MediaPool => self.show_pool = !self.show_pool,
             Cmd::Sections => self.s.show = !self.s.show,
             Cmd::FullScreen => {
-                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                self.viewer_fullscreen = !self.viewer_fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.viewer_fullscreen));
             }
             Cmd::ExportVideo => self.page = Page::Ship,
             Cmd::Record => self.toggle_game_recording(),

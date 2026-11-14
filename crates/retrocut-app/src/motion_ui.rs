@@ -73,7 +73,7 @@ impl App {
         let top = tl
             .connected
             .iter()
-            .filter(|c| c.lane > 0 && video(c.media))
+            .filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && video(c.media))
             .filter(|c| tl.connected_start(c).is_some_and(|s| s <= self.playhead && self.playhead < s + c.duration))
             .max_by_key(|c| c.lane)
             .map(|c| c.id);
@@ -183,16 +183,63 @@ impl App {
             self.mo.drag = Some(Handle::Move);
         }
         let mut v = t;
+        // Snapping (N toggles it, hold Alt to skip it for one drag): the box
+        // lines up with the frame's centre and edges, and sizes to fill it.
+        let snapping = !self.tracks.snap_off && !ui.input(|i| i.modifiers.alt);
+        const SNAP_PX: f32 = 8.0;
+        let mut guides_x: Vec<f32> = Vec::new();
+        let mut guides_y: Vec<f32> = Vec::new();
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let any_size_dragged = corner_resps.iter().any(|r| r.dragged());
         match (self.mo.drag, pointer) {
             (Some(Handle::Move), _) if body.dragged() => {
                 let d = body.drag_delta();
                 v.pos = [v.pos[0] + d.x / canvas.width(), v.pos[1] + d.y / canvas.height()];
+                if snapping {
+                    let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
+                    let ext = Vec2::new(cos * half.x + sin * half.y, sin * half.x + cos * half.y);
+                    let centre = canvas.center() + Vec2::new(v.pos[0] * canvas.width(), v.pos[1] * canvas.height());
+                    // (how far the box is from the line, the line)
+                    let pick = |options: [(f32, f32); 3]| options.into_iter().filter(|(off, _)| off.abs() <= SNAP_PX).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+                    if let Some((off, line)) = pick([
+                        (canvas.left() - (centre.x - ext.x), canvas.left()),
+                        (canvas.right() - (centre.x + ext.x), canvas.right()),
+                        (canvas.center().x - centre.x, canvas.center().x),
+                    ]) {
+                        v.pos[0] += off / canvas.width();
+                        guides_x.push(line);
+                    }
+                    if let Some((off, line)) = pick([
+                        (canvas.top() - (centre.y - ext.y), canvas.top()),
+                        (canvas.bottom() - (centre.y + ext.y), canvas.bottom()),
+                        (canvas.center().y - centre.y, canvas.center().y),
+                    ]) {
+                        v.pos[1] += off / canvas.height();
+                        guides_y.push(line);
+                    }
+                }
             }
             (Some(Handle::Size), Some(q)) if any_size_dragged => {
                 let base = (half / t.scale.max(0.01)).length().max(1.0);
                 v.scale = ((q - c).length() / base).clamp(0.02, 5.0);
+                if snapping {
+                    // Sizes that matter: as imported, filling the frame's width, filling its height.
+                    let unit = half / t.scale.max(0.01);
+                    let upright = (t.rotation / 360.0 - (t.rotation / 360.0).round()).abs() < 0.001;
+                    let mut options = vec![(1.0_f32, 0u8)];
+                    if upright {
+                        options.push((canvas.width() / 2.0 / unit.x.max(1.0), 1));
+                        options.push((canvas.height() / 2.0 / unit.y.max(1.0), 2));
+                    }
+                    if let Some((s, kind)) = options.into_iter().filter(|(s, _)| (v.scale - s).abs() * base <= SNAP_PX).min_by(|a, b| (v.scale - a.0).abs().total_cmp(&(v.scale - b.0).abs())) {
+                        v.scale = s;
+                        match kind {
+                            1 => guides_x.extend([canvas.left(), canvas.right()]),
+                            2 => guides_y.extend([canvas.top(), canvas.bottom()]),
+                            _ => {}
+                        }
+                    }
+                }
             }
             (Some(Handle::Turn), Some(q)) if turn.dragged() => {
                 let d = q - c;
@@ -208,6 +255,13 @@ impl App {
         }
         if !body.dragged() && !any_size_dragged && !turn.dragged() {
             self.mo.drag = None;
+        }
+        let guide = Stroke::new(1.5_f32, Color32::from_rgb(255, 214, 0));
+        for x in guides_x {
+            p.line_segment([Pos2::new(x, canvas.top()), Pos2::new(x, canvas.bottom())], guide);
+        }
+        for y in guides_y {
+            p.line_segment([Pos2::new(canvas.left(), y), Pos2::new(canvas.right(), y)], guide);
         }
         body.on_hover_cursor(egui::CursorIcon::Move);
         for (i, r) in corner_resps.into_iter().enumerate() {
@@ -608,7 +662,7 @@ impl App {
                     });
                 });
                 crate::theme::prop_row(ui, "Retime", false, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.menu_button("Choose speed", |ui| {
                         for (label, mult, tip) in [
                             ("0.25×", 0.25_f32, "Snail slow-motion (25%)"),
                             ("0.5×", 0.5, "Half speed (50%)"),
@@ -650,7 +704,7 @@ impl App {
                 }
             });
             crate::theme::prop_row(ui, "Quick length", false, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.menu_button("Set length", |ui| {
                     for secs in [1.0, 2.0, 3.0, 5.0, 10.0, 30.0] {
                         if ui.small_button(format!("{secs:.0}s")).clicked() {
                             new_dur_secs = secs;
@@ -666,7 +720,7 @@ impl App {
                 });
             });
             crate::theme::prop_row(ui, "Freeze hold", false, |ui| {
-                ui.horizontal_wrapped(|ui| {
+                ui.menu_button("Insert hold", |ui| {
                     for secs in [1.0_f64, 2.0, 4.0] {
                         let label = if (secs - 2.0).abs() < 0.01 { "2s (F)".to_string() } else { format!("{secs:.0}s") };
                         if ui.small_button(label).on_hover_text("Freeze the current playhead frame and insert a hold clip into the timeline").clicked() {
@@ -956,21 +1010,14 @@ fn motion_transform(ui: &mut egui::Ui, m: &mut Motion, local: Time, on_page: boo
 
 fn motion_crop(ui: &mut egui::Ui, m: &mut Motion, local: Time) {
     edit_picture(m, local, |v| {
-        // Opposite sides share a row.
-        for (name, a, b) in [("Left · right", 0, 2), ("Top · bottom", 1, 3)] {
-            crate::theme::prop_row(ui, name, v.crop[a] != 0.0 || v.crop[b] != 0.0, |ui| {
-                let (mut x, mut y) = (v.crop[a] * 100.0, v.crop[b] * 100.0);
-                let (ra, rb) = crate::theme::drag_pair(
+        for (label, side) in [("Left", 0), ("Right", 2), ("Top", 1), ("Bottom", 3)] {
+            crate::theme::prop_row(ui, label, v.crop[side] != 0.0, |ui| {
+                let mut percent = v.crop[side] * 100.0;
+                if crate::theme::wide_drag(
                     ui,
-                    egui::DragValue::new(&mut x).range(0.0..=45.0).speed(0.2).suffix(" %"),
-                    egui::DragValue::new(&mut y).range(0.0..=45.0).speed(0.2).suffix(" %"),
-                );
-                let side = |i: usize| ["left", "top", "right", "bottom"][i];
-                if ra.on_hover_text(format!("Cut off the {}", side(a))).changed() {
-                    v.crop[a] = x / 100.0;
-                }
-                if rb.on_hover_text(format!("Cut off the {}", side(b))).changed() {
-                    v.crop[b] = y / 100.0;
+                    egui::DragValue::new(&mut percent).range(0.0..=45.0).speed(0.2).suffix(" %"),
+                ).changed() {
+                    v.crop[side] = percent / 100.0;
                 }
             });
         }

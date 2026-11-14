@@ -230,6 +230,8 @@ pub struct Title {
     /// Lines separated by "\n".
     pub text: String,
     pub look: TitleLook,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_caption: bool,
 }
 
 /// Ready-made looks: (id, name, default text, look).
@@ -440,7 +442,7 @@ impl Timeline {
         let span = self.span_at(at).or_else(|| self.spans().last().copied()).ok_or(crate::EditError::NothingThere)?;
         let id = self.fresh_id();
         let offset = (at - span.start).max(Time::ZERO);
-        self.titles.push(Title { id, anchor: span.id, offset, duration, text: text.into(), look });
+        self.titles.push(Title { id, anchor: span.id, offset, duration, text: text.into(), look, is_caption: false });
         Ok(id)
     }
 

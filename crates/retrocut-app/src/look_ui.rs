@@ -300,7 +300,7 @@ impl App {
         let tl = &self.project.timeline;
         let has_video = |media| self.project.media(media).is_some_and(|m| m.has_video);
         if let Some(id) = self.selected {
-            if tl.clips.iter().any(|c| c.id == id && has_video(c.media)) || tl.connected.iter().any(|c| c.id == id && c.lane > 0 && has_video(c.media)) {
+            if tl.clips.iter().any(|c| c.id == id && has_video(c.media)) || tl.connected.iter().any(|c| c.id == id && retrocut_core::timeline::is_picture_lane(c.lane) && has_video(c.media)) {
                 return Some(id);
             }
         }
@@ -308,7 +308,7 @@ impl App {
         let top_overlay = tl
             .connected
             .iter()
-            .filter(|c| c.lane > 0 && has_video(c.media) && !self.track_hidden(crate::tracks::Track::Connected(c.lane)))
+            .filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && has_video(c.media) && !self.track_hidden(crate::tracks::Track::from_lane(c.lane)))
             .filter(|c| {
                 tl.connected_start(c)
                     .is_some_and(|s| s <= self.playhead && self.playhead < s + c.duration)
@@ -500,7 +500,7 @@ impl App {
         let ids: Vec<ClipId> = {
             let tl = &self.project.timeline;
             let video = |m| self.project.media(m).is_some_and(|x| x.has_video);
-            tl.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(tl.connected.iter().filter(|c| c.lane > 0 && video(c.media)).map(|c| c.id)).collect()
+            tl.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(tl.connected.iter().filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && video(c.media)).map(|c| c.id)).collect()
         };
         self.edit(what, |t| {
             for id in &ids {
