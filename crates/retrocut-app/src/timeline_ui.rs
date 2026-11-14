@@ -96,8 +96,18 @@ impl App {
                     self.nudge(1);
                 }
                 tool_gap(ui);
-                if tool_text(ui, "Select (A)", self.tool == edit_tools::EditTool::Select).clicked() {
+                if tool_text(ui, "Select (A)", self.tool == edit_tools::EditTool::Select)
+                    .on_hover_text("Click or drag clips, or drag in empty space (or Shift+drag anywhere) to box-select multiple clips")
+                    .clicked()
+                {
                     self.tool = edit_tools::EditTool::Select;
+                }
+                if tool_text(ui, "Box Select", self.tool == edit_tools::EditTool::BoxSelect)
+                    .on_hover_text("Drag a selection box anywhere across V1, V2+, A1, and A2+ to select multiple clips at once")
+                    .clicked()
+                {
+                    self.tool = edit_tools::EditTool::BoxSelect;
+                    self.status = "Box Select mode — drag a rectangle anywhere across the timeline to select multiple clips".into();
                 }
                 if tool_text(ui, "Trim (T)", self.tool == edit_tools::EditTool::Trim).on_hover_text("Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
                     self.tool = edit_tools::EditTool::Trim;
@@ -202,7 +212,7 @@ impl App {
         }
         let pps = self.px_per_sec;
 
-        egui::ScrollArea::vertical().id_salt("tracks").auto_shrink(false).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("tracks").drag_to_scroll(false).auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -239,7 +249,7 @@ impl App {
                 hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
 
                 // Keeps its height to the rows, so the outer area scrolls them.
-                let mut lanes_area = egui::ScrollArea::horizontal().id_salt("lanes").auto_shrink([false, true]);
+                let mut lanes_area = egui::ScrollArea::horizontal().id_salt("lanes").drag_to_scroll(false).auto_shrink([false, true]);
                 if let Some(x) = self.s.scroll_to.take() {
                     lanes_area = lanes_area.horizontal_scroll_offset(x);
                 }
@@ -347,7 +357,7 @@ impl App {
                             }
                         }
                     }
-                    if resp.drag_started() {
+                    if resp.drag_started() && self.tool != edit_tools::EditTool::BoxSelect {
                         if let Some(pos) = resp.interact_pointer_pos().filter(over_rows) {
                             if storyline(&pos) {
                                 for s in &spans_now {
@@ -679,7 +689,7 @@ impl App {
                         let Some(start) = self.project.timeline.connected_start(c) else { continue };
                         let rect = lane_rect(tracks::Track::Connected(row), start, start + c.duration);
                         sound_rects.push((c.id, rect, row));
-                        let on = self.selected == Some(c.id);
+                        let on = sel.contains(&c.id);
                         // Coloured like the picture track it belongs to, or else its own row.
                         let picture_track = tracks::Track::Connected(tracks::shown_lane(c.lane, true));
                         let row_track = tracks::Track::Connected(row);
@@ -795,110 +805,118 @@ impl App {
                     // dragging a storyline clip body reorders it along the storyline.
                     if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !alt && !sub.claimed {
                         let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).filter(over_rows);
-                        // Clips on a locked track stay where they are.
-                        let locked = from.is_some_and(|pos| {
-                            conn_rects
-                                .iter()
-                                .rev()
-                                .find(|r| r.1.contains(pos))
-                                .map(|r| r.0)
-                                .or_else(|| sound_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
-                                .or_else(|| story_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
-                                .is_some_and(|id| self.clip_locked(id))
-                        });
-                        if locked {
-                            self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
-                        }
-                        let from = from.filter(|_| !locked);
-                        if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
-                            if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
-                                if let Some(orig_start) = self.project.timeline.connected_start(c) {
-                                    self.tracks.drag = Some(tracks::LaneDrag {
-                                        id,
-                                        from: lane,
-                                        video,
-                                        from_a1: false,
-                                        start_x: from.map_or(0.0, |p| p.x),
-                                        orig_start,
-                                        duration: c.duration,
-                                        target_time: orig_start,
-                                        to: None,
-                                        sound_part: false,
-                                        to_main: None,
-                                    });
-                                    self.click_clip(Some(id), false);
-                                    self.t.selected = None;
-                                    self.ti.selected = None;
-                                }
-                            }
-                        } else if let Some(&(id, _, orig_start, duration)) = from.and_then(|pos| a1_detach_rects.iter().find(|r| r.1.contains(pos))) {
-                            self.tracks.drag = Some(tracks::LaneDrag {
-                                id,
-                                from: 0,
-                                video: false,
-                                from_a1: true,
-                                start_x: from.map_or(0.0, |p| p.x),
-                                orig_start,
-                                duration,
-                                target_time: orig_start,
-                                to: None,
-                                sound_part: false,
-                                to_main: None,
-                            });
-                            self.click_clip(Some(id), false);
-                            self.t.selected = None;
-                            self.ti.selected = None;
-                        } else if let Some(&(id, _, row)) = from.and_then(|pos| sound_rects.iter().find(|r| r.1.contains(pos))) {
-                            if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
-                                if let Some(orig_start) = self.project.timeline.connected_start(c) {
-                                    self.tracks.drag = Some(tracks::LaneDrag {
-                                        id,
-                                        from: row,
-                                        video: false,
-                                        from_a1: false,
-                                        start_x: from.map_or(0.0, |p| p.x),
-                                        orig_start,
-                                        duration: c.duration,
-                                        target_time: orig_start,
-                                        to: None,
-                                        sound_part: true,
-                                        to_main: None,
-                                    });
-                                    self.click_clip(Some(id), false);
-                                    self.t.selected = None;
-                                    self.ti.selected = None;
-                                }
-                            }
-                        } else if let Some(&(id, _)) = from.and_then(|pos| story_rects.iter().find(|r| r.1.contains(pos))) {
-                            if let Ok(orig_index) = self.project.timeline.index_of(id) {
-                                let duration = self.project.timeline.clips[orig_index].duration;
-                                self.tracks.story_drag = Some(tracks::StoryDrag {
-                                    id,
-                                    orig_index,
-                                    target_index: orig_index,
-                                    duration,
-                                    target_lane: None,
-                                    target_pos_time: None,
-                                });
-                                self.click_clip(Some(id), false);
-                                self.t.selected = None;
-                                self.ti.selected = None;
-                            }
-                        } else if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::Select) {
-                            // Dragging in empty space inside the track rows starts a marquee / box selection.
+                        if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::BoxSelect || (self.tool == edit_tools::EditTool::Select && shift)) {
+                            // Box Select tool (or Shift+drag in Select mode) draws a marquee selection box anywhere, even starting on top of a clip.
                             self.tracks.box_select = Some((pos, pos));
                             if !shift {
                                 self.tracks.multi.clear();
                                 self.selected = None;
                             }
+                        } else {
+                            // Clips on a locked track stay where they are.
+                            let locked = from.is_some_and(|pos| {
+                                conn_rects
+                                    .iter()
+                                    .rev()
+                                    .find(|r| r.1.contains(pos))
+                                    .map(|r| r.0)
+                                    .or_else(|| sound_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
+                                    .or_else(|| story_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
+                                    .is_some_and(|id| self.clip_locked(id))
+                            });
+                            if locked {
+                                self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
+                            }
+                            let from = from.filter(|_| !locked);
+                            if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
+                                if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
+                                    if let Some(orig_start) = self.project.timeline.connected_start(c) {
+                                        self.tracks.drag = Some(tracks::LaneDrag {
+                                            id,
+                                            from: lane,
+                                            video,
+                                            from_a1: false,
+                                            start_x: from.map_or(0.0, |p| p.x),
+                                            orig_start,
+                                            duration: c.duration,
+                                            target_time: orig_start,
+                                            to: None,
+                                            sound_part: false,
+                                            to_main: None,
+                                        });
+                                        self.click_clip(Some(id), false);
+                                        self.t.selected = None;
+                                        self.ti.selected = None;
+                                    }
+                                }
+                            } else if let Some(&(id, _, orig_start, duration)) = from.and_then(|pos| a1_detach_rects.iter().find(|r| r.1.contains(pos))) {
+                                self.tracks.drag = Some(tracks::LaneDrag {
+                                    id,
+                                    from: 0,
+                                    video: false,
+                                    from_a1: true,
+                                    start_x: from.map_or(0.0, |p| p.x),
+                                    orig_start,
+                                    duration,
+                                    target_time: orig_start,
+                                    to: None,
+                                    sound_part: false,
+                                    to_main: None,
+                                });
+                                self.click_clip(Some(id), false);
+                                self.t.selected = None;
+                                self.ti.selected = None;
+                            } else if let Some(&(id, _, row)) = from.and_then(|pos| sound_rects.iter().find(|r| r.1.contains(pos))) {
+                                if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
+                                    if let Some(orig_start) = self.project.timeline.connected_start(c) {
+                                        self.tracks.drag = Some(tracks::LaneDrag {
+                                            id,
+                                            from: row,
+                                            video: false,
+                                            from_a1: false,
+                                            start_x: from.map_or(0.0, |p| p.x),
+                                            orig_start,
+                                            duration: c.duration,
+                                            target_time: orig_start,
+                                            to: None,
+                                            sound_part: true,
+                                            to_main: None,
+                                        });
+                                        self.click_clip(Some(id), false);
+                                        self.t.selected = None;
+                                        self.ti.selected = None;
+                                    }
+                                }
+                            } else if let Some(&(id, _)) = from.and_then(|pos| story_rects.iter().find(|r| r.1.contains(pos))) {
+                                if let Ok(orig_index) = self.project.timeline.index_of(id) {
+                                    let duration = self.project.timeline.clips[orig_index].duration;
+                                    self.tracks.story_drag = Some(tracks::StoryDrag {
+                                        id,
+                                        orig_index,
+                                        target_index: orig_index,
+                                        duration,
+                                        target_lane: None,
+                                        target_pos_time: None,
+                                    });
+                                    self.click_clip(Some(id), false);
+                                    self.t.selected = None;
+                                    self.ti.selected = None;
+                                }
+                            } else if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::Select) {
+                                // Dragging in empty space inside the track rows starts a marquee / box selection.
+                                self.tracks.box_select = Some((pos, pos));
+                                if !shift {
+                                    self.tracks.multi.clear();
+                                    self.selected = None;
+                                }
+                            }
                         }
                     }
+                    let was_box_selecting = self.tracks.box_select.is_some();
                     if let Some((start_pos, _)) = self.tracks.box_select {
-                        let cur_pos = resp.interact_pointer_pos().unwrap_or(start_pos);
+                        let cur_pos = ui.ctx().pointer_latest_pos().or_else(|| resp.interact_pointer_pos()).unwrap_or(start_pos);
                         self.tracks.box_select = Some((start_pos, cur_pos));
                         let box_rect = Rect::from_two_pos(start_pos, cur_pos);
-                        p.rect_filled(box_rect, 2.0, accent().linear_multiply(0.16));
-                        p.rect_stroke(box_rect, 2.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
                         let mut picked: Vec<ClipId> = Vec::new();
                         for &(id, r) in &story_rects {
                             if r.intersects(box_rect) && !self.clip_locked(id) && !picked.contains(&id) {
@@ -917,8 +935,23 @@ impl App {
                         }
                         self.tracks.multi = picked;
                         self.selected = self.tracks.multi.first().copied();
-                        if !resp.dragged() {
+                        // Paint crisp marquee selection rectangle + live counter badge on top of clips
+                        p.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(64, 175, 255, 52));
+                        p.rect_stroke(box_rect, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
+                        let count = self.tracks.multi.len();
+                        if box_rect.width() > 12.0 || box_rect.height() > 12.0 {
+                            let badge_txt = format!("▣ {count} clip{} selected", if count == 1 { "" } else { "s" });
+                            let badge_pos = Pos2::new(box_rect.left() + 6.0, (box_rect.top() - 20.0).max(rows_view.top() + 4.0));
+                            let badge_r = Rect::from_min_size(badge_pos, Vec2::new(118.0, 18.0));
+                            p.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(8, 28, 68, 230));
+                            p.rect_stroke(badge_r, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
+                            p.text(badge_r.center(), Align2::CENTER_CENTER, badge_txt, FontId::proportional(10.5), Color32::WHITE);
+                        }
+                        if !resp.dragged() && !ui.input(|i| i.pointer.primary_down()) {
                             self.tracks.box_select = None;
+                            if count > 0 {
+                                self.status = format!("Selected {count} clip{} — press Del to delete, G to group, or Ctrl+Alt+V to paste attributes", if count == 1 { "" } else { "s" });
+                            }
                         }
                     }
                     if let (Some(drag), Some(pos)) = (&mut self.tracks.drag, resp.interact_pointer_pos()) {
@@ -1115,7 +1148,7 @@ impl App {
                         self.t.selected = Some(id);
                         self.ti.selected = None;
                         self.selected = None;
-                    } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none() && self.tracks.drag.is_none() && self.tracks.story_drag.is_none() && self.tracks.box_select.is_none() && !sub.claimed) {
+                    } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none() && self.tracks.drag.is_none() && self.tracks.story_drag.is_none() && self.tracks.box_select.is_none() && !was_box_selecting && !sub.claimed) {
                         let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0)) as f64;
                         if self.tool == edit_tools::EditTool::Blade && resp.clicked() && over_rows(&pos) {
                             let cut_t = Time::from_secs(secs);
@@ -1126,7 +1159,7 @@ impl App {
                             self.split_clip_or_playhead(hit, cut_t);
                         } else if self.tool == edit_tools::EditTool::Range && over_rows(&pos) {
                             let t = Time::from_secs(secs);
-                            if resp.drag_started() {
+                            if resp.drag_started() && self.tool != edit_tools::EditTool::BoxSelect {
                                 self.tracks.range_anchor = Some(t);
                                 self.tracks.range = Some((t, t));
                             } else if resp.dragged() {

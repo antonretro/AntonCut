@@ -78,7 +78,8 @@ fn timing_on_a_minute_of_1080p() {
     if !have_ffmpeg() {
         return;
     }
-    let out = scratch().join("qc-timing-1080p.mp4");
+    // QC_FILE checks a real export instead of the made-up minute.
+    let out = std::env::var("QC_FILE").map(PathBuf::from).unwrap_or_else(|_| scratch().join("qc-timing-1080p.mp4"));
     let out_s = out.display().to_string();
     if !out.is_file() {
         ffmpeg(&[
@@ -88,5 +89,13 @@ fn timing_on_a_minute_of_1080p() {
         ]);
     }
     let check = check_file(&out, None, -14.0, |_| true).expect("the check runs");
-    println!("1 min of 1080p60 checked in {:.1} s ({} problems)", check.took, check.problems.len());
+    println!("{} ({:.1} s long) checked in {:.1} s", out.display(), check.seconds, check.took);
+    for p in &check.problems {
+        println!("  {} {} {}: {}", review_clock(p.at), p.severity.name(), p.kind, p.text);
+    }
+    println!("  loudness {:?} LUFS, true peak {:?} dBTP", check.found.loudness, check.found.peak);
+}
+
+fn review_clock(secs: f64) -> String {
+    retrocut_core::review::clock(secs)
 }

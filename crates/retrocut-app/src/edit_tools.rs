@@ -11,6 +11,7 @@ use std::path::PathBuf;
 pub enum EditTool {
     #[default]
     Select,
+    BoxSelect,
     Trim,
     Blade,
     Range,
