@@ -1842,14 +1842,64 @@ impl App {
                         ui.ctx().data_mut(|d| d.insert_temp(edit_id, if keep { Some((mi, draft)) } else { None::<(usize, String)> }));
                     }
 
-                    // FCPX-style Range Selection highlight box.
+                    // FCPX/DaVinci-style Range Selection highlight box + quick Retime & Freeze action bar.
                     if let Some((ra, rb)) = self.tracks.range {
-                        if rb > ra {
+                        if rb > ra + Time::from_secs(0.05) {
                             let rx0 = x_of(ra);
                             let rx1 = x_of(rb);
                             let rr = Rect::from_min_max(Pos2::new(rx0, rows_view.top()), Pos2::new(rx1, resp.rect.max.y));
                             p.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(255, 214, 64, 34));
                             p.rect_stroke(rr, 0.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 214, 64)), StrokeKind::Inside);
+
+                            let mut action: Option<(Option<f32>, bool, bool)> = None; // (retime_speed, freeze, clear)
+                            let bar_cx = ((rx0 + rx1) * 0.5).clamp(view.left() + 140.0, (view.right() - 140.0).max(view.left() + 140.0));
+                            let bar_y = (rows_view.top() + 4.0).min(resp.rect.max.y - 26.0);
+                            egui::Area::new(egui::Id::new("timeline_range_actions"))
+                                .fixed_pos(Pos2::new(bar_cx - 135.0, bar_y))
+                                .order(egui::Order::Foreground)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgba_unmultiplied(18, 22, 30, 238))
+                                        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(255, 214, 64)))
+                                        .corner_radius(6.0)
+                                        .inner_margin(egui::Margin::symmetric(6, 3))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                if ui.small_button("❄ Freeze").on_hover_text("Freeze this highlighted range").clicked() {
+                                                    action = Some((None, true, false));
+                                                }
+                                                if ui.small_button("🐌 0.25×").on_hover_text("Snail slow-motion on highlighted range").clicked() {
+                                                    action = Some((Some(0.25), false, false));
+                                                }
+                                                if ui.small_button("0.5×").on_hover_text("Half speed on highlighted range").clicked() {
+                                                    action = Some((Some(0.5), false, false));
+                                                }
+                                                if ui.small_button("🔥 2×").on_hover_text("Fast 2× on highlighted range").clicked() {
+                                                    action = Some((Some(2.0), false, false));
+                                                }
+                                                if ui.small_button("🔥 4×").on_hover_text("Fire 4× on highlighted range").clicked() {
+                                                    action = Some((Some(4.0), false, false));
+                                                }
+                                                if ui.small_button("◀ Rev").on_hover_text("Reverse highlighted range").clicked() {
+                                                    action = Some((Some(-1.0), false, false));
+                                                }
+                                                if ui.small_button("✕").on_hover_text("Clear range (Alt+X)").clicked() {
+                                                    action = Some((None, false, true));
+                                                }
+                                            });
+                                        });
+                                });
+                            if let Some((spd, frz, clr)) = action {
+                                if frz {
+                                    self.freeze_range(ra, rb);
+                                } else if let Some(s) = spd {
+                                    self.retime_range(ra, rb, s);
+                                } else if clr {
+                                    self.tracks.range = None;
+                                    self.tracks.range_anchor = None;
+                                }
+                            }
                         }
                     }
 

@@ -188,6 +188,12 @@ struct App {
     auto_play: bool,
     /// Media pool panel shown on the Edit page.
     show_pool: bool,
+    /// Inspector panel shown on the Edit page.
+    show_inspector: bool,
+    /// Timeline panel shown on the Edit page.
+    show_timeline: bool,
+    /// Bottom page switcher bar (Cut / Edit / Color / Audio / Deliver).
+    show_page_bar: bool,
     /// Text typed in the media pool search box.
     lib_filter: String,
     /// Media pool layout: true = thumbnail grid, false = compact list.
@@ -369,6 +375,9 @@ fn main() -> eframe::Result {
                 auto_timeline: false,
                 auto_play: false,
                 show_pool: true,
+                show_inspector: true,
+                show_timeline: true,
+                show_page_bar: true,
                 lib_filter: String::new(),
                 lib_grid: true,
                 el_browsing: false,
@@ -976,6 +985,83 @@ impl App {
         }) {
             self.selected = Some(right);
         }
+    }
+
+    /// Split the timeline at `[ra, rb]` and apply `speed` (e.g. 0.25 snail, 2.0/4.0 fire, -1.0 reverse)
+    /// to every clip whose midpoint falls inside the highlighted range.
+    pub(crate) fn retime_range(&mut self, ra: Time, rb: Time, speed: f32) {
+        if rb <= ra + Time::from_secs(0.05) {
+            return;
+        }
+        let label = if speed < 0.0 {
+            format!("Reverse range ({:.2}×)", speed.abs())
+        } else {
+            format!("Retime range ({:.2}×)", speed)
+        };
+        let _ = self.edit(&label, |t| {
+            for boundary in [ra, rb] {
+                let _ = t.split_at(boundary);
+                let conn_hits: Vec<ClipId> = t
+                    .connected
+                    .iter()
+                    .filter_map(|c| {
+                        let s = t.connected_start(c)?;
+                        (s < boundary && boundary < s + c.duration).then_some(c.id)
+                    })
+                    .collect();
+                for cid in conn_hits {
+                    let _ = t.split_connected_at(cid, boundary);
+                }
+            }
+            let mut target_ids: Vec<ClipId> = Vec::new();
+            let mut cursor = Time::ZERO;
+            for c in &t.clips {
+                let mid = cursor + Time::from_secs(c.duration.secs() * 0.5);
+                if mid >= ra && mid <= rb {
+                    target_ids.push(c.id);
+                }
+                cursor += c.duration;
+            }
+            for c in &t.connected {
+                if let Some(s) = t.connected_start(c) {
+                    let mid = s + Time::from_secs(c.duration.secs() * 0.5);
+                    if mid >= ra && mid <= rb {
+                        target_ids.push(c.id);
+                    }
+                }
+            }
+            for cid in target_ids {
+                if let Some(fx) = t.effects_mut(cid) {
+                    if (speed - 1.0).abs() < 0.01 {
+                        fx.retain(|e| e.kind != "speed");
+                    } else if let Some(existing) = fx.iter_mut().find(|e| e.kind == "speed") {
+                        existing.amount = speed;
+                        existing.on = true;
+                    } else {
+                        fx.push(retrocut_core::Effect {
+                            kind: "speed".into(),
+                            amount: speed,
+                            on: true,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+            Ok(())
+        });
+        self.tracks.range = None;
+        self.tracks.range_anchor = None;
+        self.rev += 1;
+        self.dirty = true;
+        self.status = format!("Applied {label} from {} to {}", ra.timecode(), rb.timecode());
+    }
+
+    /// Freeze the frame at `ra` for the highlighted range duration `(rb - ra)`.
+    pub(crate) fn freeze_range(&mut self, ra: Time, rb: Time) {
+        let hold = (rb - ra).secs().max(0.2);
+        self.freeze_frame_for_clip(self.selected, ra, hold);
+        self.tracks.range = None;
+        self.tracks.range_anchor = None;
     }
 
     pub(crate) fn freeze_frame_at_playhead(&mut self, hold_secs: f64) {
@@ -1666,15 +1752,27 @@ impl App {
         }
         if key_i {
             self.mark_in = Some(self.playhead);
+            if let (Some(a), Some(b)) = (self.mark_in, self.mark_out) {
+                if b > a {
+                    self.tracks.range = Some((a, b));
+                }
+            }
             self.status = format!("Marked In at {}", self.playhead.timecode());
         }
         if key_o {
             self.mark_out = Some(self.playhead);
+            if let (Some(a), Some(b)) = (self.mark_in, self.mark_out) {
+                if b > a {
+                    self.tracks.range = Some((a, b));
+                }
+            }
             self.status = format!("Marked Out at {}", self.playhead.timecode());
         }
         if clear_io {
             self.mark_in = None;
             self.mark_out = None;
+            self.tracks.range = None;
+            self.tracks.range_anchor = None;
             self.status = "Cleared In/Out marks".into();
         }
         if key_m {
@@ -1844,6 +1942,37 @@ impl App {
                 ui.close_menu();
             }
             if ui.checkbox(&mut self.s.show, "Sections").clicked() {
+                ui.close_menu();
+            }
+        });
+        ui.menu_button("Window", |ui| {
+            ui.label(egui::RichText::new("Workspace Panels & Tabs").small().color(DIM));
+            ui.separator();
+            if ui.checkbox(&mut self.show_pool, "Media Pool & Left Tabs").clicked() {
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut self.show_inspector, "Inspector (Video / Color / FX / Audio)").clicked() {
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut self.show_timeline, "Timeline").clicked() {
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut self.show_page_bar, "Bottom Page Tabs (Cut / Edit / Color / Audio / Deliver)").clicked() {
+                ui.close_menu();
+            }
+            if ui.checkbox(&mut self.s.show, "Sections Panel").clicked() {
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.checkbox(&mut self.viewer_fullscreen, "Fullscreen Viewer (F11)").clicked() {
+                ui.close_menu();
+            }
+            if ui.button("Reset Workspace Layout").clicked() {
+                self.show_pool = true;
+                self.show_inspector = true;
+                self.show_timeline = true;
+                self.show_page_bar = true;
+                self.viewer_fullscreen = false;
                 ui.close_menu();
             }
         });
@@ -3047,7 +3176,9 @@ impl eframe::App for App {
                     .frame(egui::Frame::new().fill(BG1))
                     .show(ctx, |ui| self.preset_editor_banner(ui));
             }
-            self.bottom_bar(ctx);
+            if self.show_page_bar {
+                self.bottom_bar(ctx);
+            }
         }
         self.save_preset_modal_ui(ctx);
         self.resolve_windows(ctx);
@@ -3078,7 +3209,7 @@ impl eframe::App for App {
                         });
                     self.h.areas.insert("pool", pool.response.rect);
                 }
-                if !self.viewer_fullscreen && self.inspector_wanted() {
+                if !self.viewer_fullscreen && self.show_inspector && self.inspector_wanted() {
                     egui::SidePanel::right("inspector")
                         .frame(flat(BG1))
                         .default_width(340.0)
@@ -3092,7 +3223,7 @@ impl eframe::App for App {
                         .width_range(180.0..=420.0)
                         .show(ctx, |ui| self.sections_panel(ui));
                 }
-                if !self.viewer_fullscreen {
+                if !self.viewer_fullscreen && self.show_timeline {
                     let timeline = egui::TopBottomPanel::bottom("timeline")
                         .frame(flat(BG0))
                         .resizable(true)

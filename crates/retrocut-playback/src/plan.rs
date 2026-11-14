@@ -240,6 +240,39 @@ pub fn plan(project: &Project) -> Plan {
         if l.sound.fade_out > 0.0 {
             fades.push((ce - Time::from_secs(l.sound.fade_out as f64), ce, false));
         }
+        let speed_af = l
+            .effects
+            .iter()
+            .find(|e| e.on && e.kind == "speed")
+            .and_then(|e| {
+                let s = if e.amount < 0.0 { e.amount.clamp(-8.0, -0.1) } else { e.amount.clamp(0.1, 8.0) };
+                if (s - 1.0).abs() < 0.01 {
+                    return None;
+                }
+                let mut parts: Vec<String> = Vec::new();
+                let mut rem = s.abs() as f64;
+                while rem > 2.0 + 1e-4 {
+                    parts.push("atempo=2.0".into());
+                    rem /= 2.0;
+                }
+                while rem < 0.5 - 1e-4 {
+                    parts.push("atempo=0.5".into());
+                    rem *= 2.0;
+                }
+                if (rem - 1.0).abs() > 1e-3 {
+                    parts.push(format!("atempo={rem:.4}"));
+                }
+                if s < 0.0 {
+                    parts.push("areverse".into());
+                }
+                Some(parts.join(","))
+            });
+        let combined_af = match (l.sound.filter(), speed_af) {
+            (Some(a), Some(b)) => Some(format!("{a},{b}")),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         let mut seg = AudioSeg {
             start: l.start,
             end: l.end,
@@ -250,7 +283,7 @@ pub fn plan(project: &Project) -> Plan {
             gain: l.sound.gain() * tl.mix.track_gain(l.lane),
             fades,
             duck: l.sound.duck,
-            effects: l.sound.filter(),
+            effects: combined_af,
             lane: l.lane,
         };
         if l.lane == 0 {

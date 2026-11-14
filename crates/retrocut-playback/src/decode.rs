@@ -129,15 +129,35 @@ fn offline_card(path: &Path, size: (u32, u32), fps: (u32, u32), len: &str) -> Op
     Some(["-f", "lavfi", "-t", len, "-i", &card].map(OsString::from).to_vec())
 }
 
+fn speed_of(effects: &[retrocut_core::Effect]) -> f64 {
+    let raw = effects
+        .iter()
+        .find(|e| e.on && e.kind == "speed")
+        .map_or(1.0, |e| f64::from(e.amount));
+    if raw < 0.0 {
+        raw.clamp(-8.0, -0.1)
+    } else {
+        raw.clamp(0.1, 8.0)
+    }
+}
+
+fn video_speed_filter(speed: f64) -> String {
+    if (speed - 1.0).abs() < 0.01 {
+        return String::new();
+    }
+    let abs = speed.abs().clamp(0.1, 8.0);
+    if speed < 0.0 {
+        format!("setpts=(PTS-STARTPTS)/{abs:.4},reverse,setpts=PTS-STARTPTS,")
+    } else {
+        format!("setpts=(PTS-STARTPTS)/{abs:.4},")
+    }
+}
+
 /// Input arguments for one source, `len` long from its `source_in`. A
 /// built-in background is drawn at `frame`, the size it will be shown at.
 fn source_input(src: &VideoSource, len: Time, fps: (u32, u32), frame: (u32, u32)) -> Vec<OsString> {
     if let Some(bg) = background::parse(&src.path) {
-        let bg_speed = src
-            .effects
-            .iter()
-            .find(|e| e.on && e.kind == "speed")
-            .map_or(1.0, |e| f64::from(e.amount.clamp(0.05, 8.0)));
+        let bg_speed = speed_of(&src.effects).abs();
         return background::input_args_with_speed(bg, frame, fps, len.secs(), src.source_in.secs(), bg_speed);
     }
     if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &secs(len)) {
@@ -148,7 +168,9 @@ fn source_input(src: &VideoSource, len: Time, fps: (u32, u32), frame: (u32, u32)
         args.extend(["-loop", "1", "-t"].map(OsString::from));
         args.push(secs(len).into());
     } else {
-        args.extend(["-ss".into(), secs(src.source_in).into(), "-t".into(), secs(len).into()]);
+        let spd = speed_of(&src.effects).abs();
+        let src_len = Time::from_secs(len.secs() * spd);
+        args.extend(["-ss".into(), secs(src.source_in).into(), "-t".into(), secs(src_len).into()]);
     }
     args.push("-i".into());
     args.push(src.path.clone().into());
@@ -168,8 +190,13 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     let (fw, fh) = fit_inside(o.src.width, o.src.height, size);
     let flags = if o.src.width > 0 && o.src.width < 640 { "neighbor" } else { "lanczos" };
     let grade = o.src.grade_filter(size, fps, &format!("o{input}"));
+    let spd = if !o.src.still && background::parse(&o.src.path).is_none() {
+        video_speed_filter(speed_of(&o.src.effects))
+    } else {
+        String::new()
+    };
     let mut f = format!(
-        "[{input}:v]fps={}/{},trim=duration={},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba",
+        "[{input}:v]{spd}fps={}/{},trim=duration={},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba",
         fps.0,
         fps.1,
         secs(len)
@@ -301,6 +328,11 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             // Small (retro) sources are scaled up with sharp pixels.
             let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
             let grade = src.grade_filter(size, fps, &format!("v{n}"));
+            let spd = if !src.still && background::parse(&src.path).is_none() {
+                video_speed_filter(speed_of(&src.effects))
+            } else {
+                String::new()
+            };
             if seg.blur_behind && fit_inside(src.width, src.height, size) != size && !background::is_generated(&src.path) {
                 // The "blurred clip" backdrop: the clip itself filling the
                 // frame, blurred and darkened, behind the clip. Blurred at a
@@ -308,7 +340,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
                 let (qw, qh) = (even(w as f32 / 4.0), even(h as f32 / 4.0));
                 let r = (qw.min(qh) / 36).max(1);
                 graph += &format!(
-                    "[{n}:v]fps={fps_n}/{fps_d},setsar=1,split[bs{n}][fs{n}];\
+                    "[{n}:v]{spd}fps={fps_n}/{fps_d},setsar=1,split[bs{n}][fs{n}];\
                      [bs{n}]scale={qw}:{qh}:force_original_aspect_ratio=increase:flags=bilinear,crop={qw}:{qh},boxblur={r}:2,\
                      colorchannelmixer=rr=0.7:gg=0.7:bb=0.7,scale={w}:{h}:flags=bilinear,setsar=1,format=rgba[bb{n}];\
                      [fs{n}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=rgba[ff{n}];\
@@ -319,7 +351,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
                 // on what is around it, and is cut back to the frame.
                 let shadow = retrocut_core::effects::shadow_filter(&src.effects, size, &format!("v{n}")).map(|s| format!("{s},crop={w}:{h},")).unwrap_or_default();
                 graph += &format!(
-                    "[{n}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
+                    "[{n}:v]{spd}fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
                      setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,{shadow}\
                      trim=duration={l},setpts=PTS-STARTPTS[{base}]"
                 );
@@ -420,7 +452,12 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     } else {
         (if job.source_size.0 > 0 && job.source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" }, format!(",{}", look.join(",")))
     };
-    cmd.args(["-an", "-sn", "-vf", &format!("fps={}/{},scale={}:{}{flags}{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
+    let spd = if !job.still && background::parse(job.path).is_none() {
+        video_speed_filter(speed_of(job.effects))
+    } else {
+        String::new()
+    };
+    cmd.args(["-an", "-sn", "-vf", &format!("{spd}fps={}/{},scale={}:{}{flags}{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     run_frames(cmd, job.out, on_frame)
 }

@@ -22,12 +22,20 @@ pub(crate) enum GuideTarget {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct DocSection {
+    pub heading: &'static str,
+    pub body: &'static str,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct DocTopic {
     pub id: &'static str,
+    pub chapter: &'static str,
     pub category: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
-    pub steps: &'static [&'static str],
+    pub sections: &'static [DocSection],
+    pub pro_tip: &'static str,
     pub shortcut: Option<&'static str>,
     pub target: GuideTarget,
     pub buddy_tip: &'static str,
@@ -36,92 +44,157 @@ pub(crate) struct DocTopic {
 pub(crate) const TOPICS: &[DocTopic] = &[
     DocTopic {
         id: "getting_started",
+        chapter: "01",
         category: "Getting Started",
-        title: "Importing Media & Building Your Edit",
-        summary: "Drop videos, images, or audio into the Media Pool or straight onto the timeline. AntonCut keeps your Main (V1) track gap-free while letting Overlays (V2+) float freely above it.",
-        steps: &[
-            "1. Drag files from Windows Explorer into the Media Pool (or click + Import).",
-            "2. Drag a clip onto Main (V1) — hovering before Clip 0 shows a bright + INSERT bar.",
-            "3. Drag B-roll, PNGs, or green-screen overlays onto Overlay 1 (V2) above your Main clip.",
-            "4. Press Space to play/pause, J/K/L to shuttle, and B (or Ctrl+B) to split at the playhead.",
+        title: "Welcome & Quick Start Workflow",
+        summary: "AntonCut is a fast native editor built around a gap-free Main track (V1) with floating Overlay (V2+), Audio (A2+), and Title tracks above and below it.",
+        sections: &[
+            DocSection {
+                heading: "1. Import Your Footage",
+                body: "Drag videos, images, or audio files directly from Windows Explorer into the Media Pool — or drop them straight onto the timeline to import and place them in one step.",
+            },
+            DocSection {
+                heading: "2. Build the Storyline (Main V1)",
+                body: "Your primary footage lives on Main (V1). Clips snap edge-to-edge automatically so you never leave accidental black gaps. Hovering before the first clip at 0:00 shows a bright + INSERT bar.",
+            },
+            DocSection {
+                heading: "3. Stack Overlays, Titles & Audio",
+                body: "Place B-roll, green-screen elements, and PNGs on Overlay 1 / 2 above Main, Title cards on the Title track, and music or SFX on Audio tracks below.",
+            },
         ],
-        shortcut: Some("Space = Play/Pause · B = Blade · Ctrl+B = Split"),
+        pro_tip: "You can click \"Show me in Editor →\" below any chapter to jump right to that tool with Clappy pointing it out.",
+        shortcut: Some("Space = Play / Pause  ·  J / K / L = Shuttle  ·  Ctrl+S = Save"),
         target: GuideTarget::MediaPool,
-        buddy_tip: "Hey! Drop your main video onto V1 first, then stack B-roll and Subscribe buttons on Overlay 1 above it!",
+        buddy_tip: "Drop your main footage onto V1 first, then stack B-roll and Subscribe buttons on Overlay 1 above it!",
     },
     DocTopic {
         id: "timeline_tracks",
-        category: "Timeline & Tracks",
-        title: "Main Track, Overlays, Vertical Lock & Linking",
-        summary: "Moving clips between tracks (e.g. Main up to Overlay) locks their horizontal time position within 32 px so they stay lined up unless you deliberately drag them away.",
-        steps: &[
-            "• Lift Main → Overlay: Drag any Main (V1) clip straight up onto Overlay 1 (V2). Linked/selected overlays lift up a lane with it.",
-            "• Stay Aligned: Moving vertically between tracks keeps your exact timecode until you drag >32 px left or right.",
-            "• Group / Link: Box-select multiple clips (video, audio, titles) and press G to Group or Ctrl+Alt+L to Link/Glue.",
-            "• Freeze Frame: Press F (or right-click a clip) to insert a 2-second freeze-frame hold.",
+        chapter: "02",
+        category: "Timeline & Editing",
+        title: "Tracks, Vertical Lock, Splitting & Grouping",
+        summary: "Precision timeline controls keep your overlays in sync when moving clips between tracks or editing multi-track sequences.",
+        sections: &[
+            DocSection {
+                heading: "Cross-Track Vertical Alignment Lock",
+                body: "When dragging a clip vertically between tracks (for example, lifting Main up to Overlay 1, or moving between Overlay 1 and Overlay 2), its horizontal timecode stays locked within 32 px so it doesn't drift. Drag farther left or right to unlock horizontal movement.",
+            },
+            DocSection {
+                heading: "Lifting Main + Overlay Together",
+                body: "Dragging a Main (V1) clip up onto Overlay automatically lifts any selected or linked Overlay companions up a lane with it, inserting a clean gap on V1 if it was the only clip.",
+            },
+            DocSection {
+                heading: "Grouping, Linking & Multi-Delete",
+                body: "Box-select across video, audio, and titles to move or delete them together. Press G to Group clips or Ctrl+Alt+L to Link/Glue items so moving one moves them all.",
+            },
+            DocSection {
+                heading: "Blade, Trim & Freeze Frames",
+                body: "Press B for the Blade tool (or Ctrl+B to split at the playhead). Press F on any clip to insert a 2-second Freeze Frame hold.",
+            },
         ],
-        shortcut: Some("G = Group · Ctrl+Alt+L = Link/Glue · F = Freeze Frame"),
+        pro_tip: "You can adjust the 32 px cross-track vertical lock distance anytime in Preferences → Timeline & Presets.",
+        shortcut: Some("B = Blade  ·  Ctrl+B = Split  ·  F = Freeze  ·  G = Group  ·  Ctrl+Alt+L = Link"),
         target: GuideTarget::Timeline,
-        buddy_tip: "Dragging a clip straight up to Overlay locks its timing automatically — no more accidental slips!",
+        buddy_tip: "Box-select clips across tracks and press Ctrl+Alt+L to glue them together, or Del to remove them all at once!",
     },
     DocTopic {
         id: "element_presets",
+        chapter: "03",
         category: "Element Presets",
-        title: "Saving & Editing Reusable Element Presets",
-        summary: "Configure a clip once (green-screen Chroma Key, corner scale & position, Drop Shadow, Color, Sound), save it as an Element Preset, and reuse it in one click across any project.",
-        steps: &[
-            "1. Style your clip (e.g. Subscribe button scaled to corner + Chroma Key + Drop Shadow).",
-            "2. Right-click the clip → \"★ Save as Element Preset...\" and give it a name.",
-            "3. Click the preset card in Elements → Saved Presets to drop it onto V2 at the playhead.",
-            "4. Click ✎ on any preset card to open the isolated Preset Editor — saving updates every linked instance on your timeline!",
+        title: "Reusable Element Presets & Preset Editor",
+        summary: "Style a clip once (scale, corner position, Chroma Key, Drop Shadow, Color, Sound), save it as a reusable Element Preset, and edit all instances from one place.",
+        sections: &[
+            DocSection {
+                heading: "Saving an Element Preset",
+                body: "Configure any clip on the timeline — for example, a green-screen Subscribe button scaled down to the corner with Chroma Key and Drop Shadow. Right-click the clip (or click ★ in the Inspector header) → \"★ Save as Element Preset...\".",
+            },
+            DocSection {
+                heading: "One-Click Reuse",
+                body: "Open the Elements tab in the left panel. Your saved presets appear under Saved Presets. Click any card to drop a fully-configured copy onto Overlay 1 (V2) at the playhead.",
+            },
+            DocSection {
+                heading: "Isolated Preset Editor (Sync All Instances)",
+                body: "Click ✎ on any preset card (or right-click a linked clip → \"✎ Edit Linked Preset\") to open the isolated Preset Editor. Adjust Motion, FX, Color, or Sound, then click \"✓ Save & Update All Instances\" to update every copy across your timeline — or \"+ Save as New Preset\" to branch a new variant.",
+            },
         ],
+        pro_tip: "Element Presets are saved globally on disk, so presets you build in one video are ready in every future project.",
         shortcut: Some("Right-click clip → ★ Save as Element Preset..."),
         target: GuideTarget::ElementsTab,
-        buddy_tip: "Save your Subscribe button once as an Element Preset! Edit it later with ✎ and every copy updates at once!",
+        buddy_tip: "Save your Subscribe button once as an Element Preset! Click ✎ later to tweak it and every copy updates at once!",
     },
     DocTopic {
         id: "greenscreen_fx",
+        chapter: "04",
         category: "Effects & Green Screen",
-        title: "Chroma Key, Drop Shadow & FX Adjustment Layers",
-        summary: "Remove green/blue backgrounds cleanly while keeping crisp whites, add soft Drop Shadows or glows, or drop an FX Adjustment Layer over multiple clips.",
-        steps: &[
-            "1. Select an overlay clip and open the FX tab in the Inspector (or drag effects from the FX browser).",
-            "2. Add Chroma Key to remove green screen (adjust Amount & Despill).",
-            "3. Add Drop Shadow: set Distance = 0, Angle = 0, and raise Softness for a clean uniform glow/shadow.",
-            "4. Save your favorite multi-effect stack under ★ Attribute Presets ▾, or save the whole clip as an Element Preset.",
+        title: "Chroma Key, Drop Shadow & FX Layers",
+        summary: "Stack real-time GPU/FFmpeg effects in the Inspector's Effects tab, toggle each with its sliding pill switch, or apply effects across multiple tracks with an FX Adjustment Layer.",
+        sections: &[
+            DocSection {
+                heading: "Green Screen (Chroma Key)",
+                body: "Select your green-screen clip, open Inspector → Effects, and add Chroma Key. Adjust Amount to cleanly key the background while keeping bright whites crisp, and use Despill to remove green edge fringes.",
+            },
+            DocSection {
+                heading: "Drop Shadow & Glow",
+                body: "Add Drop Shadow after Chroma Key. Set Distance = 0 and Angle = 0, then increase Softness (blur radius) for a smooth uniform shadow or subtle glow around your overlay.",
+            },
+            DocSection {
+                heading: "Attribute Presets & Defaults",
+                body: "Click \"★ Default\" on any effect to save its starting sliders, or use \"★ Attribute Presets ▾\" to save and reuse an entire stack of effects.",
+            },
         ],
-        shortcut: Some("FX Tab → + Add Effect → Chroma Key / Drop Shadow"),
+        pro_tip: "Use the smooth sliding pill switch on each effect card to A/B compare your effect on and off without losing its settings.",
+        shortcut: Some("Inspector → Effects → + Add Effect"),
         target: GuideTarget::FxTab,
-        buddy_tip: "Tip: Set Drop Shadow Distance to 0 and turn up Softness to get a smooth ambient shadow or glow!",
+        buddy_tip: "Set Drop Shadow Distance to 0 and turn up Softness to get a clean ambient shadow or glow!",
     },
     DocTopic {
         id: "motion_titles",
+        chapter: "05",
         category: "Motion, Titles & Backgrounds",
-        title: "Corner PiP, Keyframes, Title Layers & Retro Backgrounds",
-        summary: "Resize and position overlays directly on the Viewer or in the Motion tab, animate with keyframes, and add retro Crumpled Paper or Starburst backgrounds.",
-        steps: &[
-            "• Motion / PiP: Select any overlay clip to drag its corner handles directly in the Viewer, or dial exact Scale/X/Y in Inspector → Video.",
-            "• Title Layers: Open the Titles tab to add text overlays that live on their own Title track and can be dragged/trimmed freely.",
-            "• Retro Backgrounds: Open Backgrounds or Elements for animated Crumpled Paper (1–8), Starbursts, and Gradients.",
+        title: "Corner PiP, Keyframes, Titles & Retro Backgrounds",
+        summary: "Position and animate overlays right in the Viewer, build Title layers, and drop animated retro Crumpled Paper or Starburst backgrounds.",
+        sections: &[
+            DocSection {
+                heading: "Direct Viewer Transform (PiP)",
+                body: "Select any Overlay clip to show its bounding box directly on the Viewer. Drag corners to scale or drag inside to park it in any corner, or dial exact numbers in Inspector → Video.",
+            },
+            DocSection {
+                heading: "Title Layers",
+                body: "Open the Titles tab to add text presets onto the dedicated Title track above your overlays. Drag titles freely in time, trim their edges, and customize fonts and animation in the Inspector.",
+            },
+            DocSection {
+                heading: "Crumpled Paper & Starburst Backgrounds",
+                body: "Open Backgrounds or Elements for animated and still Crumpled Paper frames (1–8), Starbursts, and Gradients.",
+            },
         ],
-        shortcut: Some("Titles Tab / Backgrounds Tab in Left Panel"),
+        pro_tip: "Combine a Crumpled Paper background on V1 with a Drop Shadowed PiP video on V2 for an instant retro creator look.",
+        shortcut: Some("Ctrl+T = Cross Dissolve  ·  Titles / Backgrounds Tabs"),
         target: GuideTarget::TitlesTab,
         buddy_tip: "Select an overlay clip and drag its corners right on the video viewer to resize and park it in any corner!",
     },
     DocTopic {
-        id: "viewer_export",
-        category: "Viewer, Scale & Export",
-        title: "100% Scale, High-Res Preview, Fullscreen & Export",
-        summary: "Inspect fine details at 100% or 200% scale, switch Preview Quality from Fast (540p) to 720p or Full native resolution, or watch in Fullscreen.",
-        steps: &[
-            "• Viewer Scale: Click the Scale pill (Fit / 50% / 100% / 200%) in the viewer header or right-click the video.",
-            "• Preview Resolution: Click Fast → 720p → Full to preview native 1080p+ sharpness without proxies.",
-            "• Fullscreen Preview: Click ⛶ or press F11 (Esc to exit).",
-            "• Export: Switch to the Export tab in the bottom bar to render MP4/YouTube-ready video.",
+        id: "viewer_chapters_export",
+        chapter: "06",
+        category: "Viewer, Markers & Export",
+        title: "100% Scale, YouTube Fullscreen, Markers & Export",
+        summary: "Inspect pixel-sharp detail at 100%/200%, watch in YouTube-style Fullscreen with chapter markers, and export ready-to-upload MP4s.",
+        sections: &[
+            DocSection {
+                heading: "Viewer Scale & Preview Quality",
+                body: "Use the Quality pill (Fast 540p / 720p / Full native resolution) and Scale pill (Fit / 50% / 100% / 200%) in the Viewer header — or right-click anywhere on the video — to inspect sharp edges without proxies.",
+            },
+            DocSection {
+                heading: "YouTube-Style Fullscreen & Markers",
+                body: "Press F11 (or click ⛶) for edge-to-edge Fullscreen with a YouTube-style red scrub bar and chapter ticks. On the timeline, markers show a bright blue vertical line — drag any marker pill to move it (hold Alt to place anywhere without snapping) or double-click to rename.",
+            },
+            DocSection {
+                heading: "Exporting (Ship Page)",
+                body: "Switch to Ship in the bottom bar to choose YouTube 1080p/4K presets, automatically include your timeline markers as YouTube Chapters, and render.",
+            },
         ],
-        shortcut: Some("F11 = Fullscreen · Esc = Exit · Right-click Viewer for Scale/Quality"),
+        pro_tip: "Your timeline markers automatically become clickable chapter ticks in Fullscreen Preview AND YouTube chapters on export.",
+        shortcut: Some("F11 = Fullscreen  ·  Esc = Exit  ·  M = Add Marker"),
         target: GuideTarget::Viewer,
-        buddy_tip: "Want to check crisp edges on your green screen? Switch Quality to Full and Scale to 100%, or hit F11!",
+        buddy_tip: "Switch Quality to Full and hit F11 to watch your edit in YouTube-style fullscreen with your blue markers as chapters!",
     },
 ];
 
@@ -176,7 +249,6 @@ impl App {
         let p = ui.painter();
         p.rect_filled(rect, 6.0, Color32::from_rgb(18, 18, 22));
         p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, accent().linear_multiply(0.65)), StrokeKind::Inside);
-        // Subtle stepped retro vertical bob on frame 3
         let y_off = if frame_idx == 3 { -2.0 } else { 0.0 };
         let img_rect = rect.shrink(3.0).translate(Vec2::new(0.0, y_off));
         p.image(tex_id, img_rect, uv, Color32::WHITE);
@@ -243,14 +315,14 @@ impl App {
             title: topic.title,
             tip: topic.buddy_tip,
             area,
-            step_text: topic.steps.first().copied().unwrap_or(""),
+            step_text: topic.sections.first().map_or("", |s| s.heading),
         });
         if !self.x.settings.hide_retro_buddy {
             retrocut_playback::audio::play_retro_chime("xp_ding", self.monitor_vol);
         }
     }
 
-    /// Render the interactive Learn & Documentation Hub window.
+    /// Render the full Document-Style Interactive Learn & Documentation Hub.
     pub(crate) fn learn_window(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
             self.learn.open = !self.learn.open;
@@ -262,19 +334,25 @@ impl App {
         let mut jump_to: Option<DocTopic> = None;
         let mut start_tour = false;
 
-        egui::Window::new("📘 Learn AntonCut — Interactive Docs")
+        egui::Window::new("📘 AntonCut Documentation & Learning Center")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size(Vec2::new(760.0, 500.0))
+            .default_size(Vec2::new(880.0, 580.0))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                // Top search & quick-tour toolbar
                 ui.horizontal(|ui| {
-                    ui.label("Search docs:");
-                    ui.add(egui::TextEdit::singleline(&mut self.learn.filter).hint_text("e.g. preset, green screen, 100%, freeze…").desired_width(240.0));
-                    if ui.button("🚀 Start Guided Tour").clicked() {
-                        start_tour = true;
-                    }
+                    ui.label(RichText::new("Search Manual:").strong());
+                    ui.add(egui::TextEdit::singleline(&mut self.learn.filter).hint_text("Search chapters, shortcuts, green screen, presets…").desired_width(280.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("🚀 Launch Guided Tour").clicked() {
+                            start_tour = true;
+                        }
+                        if ui.button("⌨ Keyboard Shortcuts").clicked() {
+                            self.h.keys = true;
+                        }
+                    });
                 });
                 ui.separator();
 
@@ -286,83 +364,104 @@ impl App {
                             || t.title.to_lowercase().contains(&q)
                             || t.category.to_lowercase().contains(&q)
                             || t.summary.to_lowercase().contains(&q)
+                            || t.sections.iter().any(|s| s.heading.to_lowercase().contains(&q) || s.body.to_lowercase().contains(&q))
                     })
                     .collect();
 
-                ui.columns(2, |cols| {
-                    // Left column: categories & topics
-                    cols[0].set_max_width(250.0);
-                    egui::ScrollArea::vertical().id_salt("learn_nav").show(&mut cols[0], |ui| {
-                        if filtered.is_empty() {
-                            ui.label(RichText::new("No matching topics.").color(DIM));
-                        }
-                        for topic in &filtered {
-                            let selected = self.learn.selected_id == topic.id;
-                            ui.label(RichText::new(topic.category).small().color(DIM));
-                            if ui.selectable_label(selected, RichText::new(topic.title).strong()).clicked() {
-                                self.learn.selected_id = topic.id;
+                ui.horizontal_top(|ui| {
+                    // Left Table of Contents sidebar
+                    ui.vertical(|ui| {
+                        ui.set_width(235.0);
+                        ui.label(RichText::new("TABLE OF CONTENTS").small().strong().color(DIM));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical().id_salt("learn_toc").max_height(490.0).show(ui, |ui| {
+                            if filtered.is_empty() {
+                                ui.label(RichText::new("No matching chapters.").color(DIM));
                             }
-                            ui.add_space(6.0);
-                        }
+                            for topic in &filtered {
+                                let selected = self.learn.selected_id == topic.id;
+                                let label = format!("{} · {}", topic.chapter, topic.category);
+                                if ui.selectable_label(selected, RichText::new(label).strong()).clicked() {
+                                    self.learn.selected_id = topic.id;
+                                }
+                                ui.label(RichText::new(format!("   {}", topic.title)).small().color(if selected { TEXT } else { DIM }));
+                                ui.add_space(6.0);
+                            }
+                        });
                     });
 
-                    // Right column: interactive article + Retro Buddy tip + Show me in Editor
-                    let current = filtered
+                    ui.separator();
+
+                    // Right Document Reader pane
+                    let current_pos = filtered
                         .iter()
-                        .copied()
-                        .find(|t| t.id == self.learn.selected_id)
-                        .or_else(|| filtered.first().copied());
+                        .position(|t| t.id == self.learn.selected_id)
+                        .unwrap_or(0);
+                    if let Some(&topic) = filtered.get(current_pos) {
+                        ui.vertical(|ui| {
+                            ui.set_min_width(ui.available_width());
+                            egui::ScrollArea::vertical().id_salt("learn_doc_body").max_height(490.0).show(ui, |ui| {
+                                ui.label(RichText::new(format!("CHAPTER {}  ·  {}", topic.chapter, topic.category.to_uppercase())).small().strong().color(accent()));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(topic.title).size(22.0).strong().color(Color32::WHITE));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(topic.summary).size(13.5).color(TEXT));
+                                ui.add_space(12.0);
 
-                    if let Some(topic) = current {
-                        egui::ScrollArea::vertical().id_salt("learn_body").show(&mut cols[1], |ui| {
-                            ui.label(RichText::new(topic.category).small().color(accent()));
-                            ui.label(RichText::new(topic.title).size(19.0).strong().color(Color32::WHITE));
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(topic.summary).color(TEXT));
-                            ui.add_space(10.0);
+                                for sec in topic.sections {
+                                    egui::Frame::new()
+                                        .fill(BG2)
+                                        .stroke(Stroke::new(1.0_f32, LINE))
+                                        .corner_radius(6.0)
+                                        .inner_margin(12.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(RichText::new(sec.heading).size(14.5).strong().color(Color32::WHITE));
+                                            ui.add_space(4.0);
+                                            ui.label(RichText::new(sec.body).color(TEXT));
+                                        });
+                                    ui.add_space(8.0);
+                                }
 
-                            egui::Frame::new()
-                                .fill(BG2)
-                                .stroke(Stroke::new(1.0_f32, LINE))
-                                .corner_radius(6.0)
-                                .inner_margin(12.0)
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("How to do it").strong().color(Color32::WHITE));
-                                    ui.add_space(4.0);
-                                    for step in topic.steps {
-                                        ui.label(*step);
-                                        ui.add_space(3.0);
-                                    }
-                                    if let Some(sc) = topic.shortcut {
-                                        ui.add_space(4.0);
-                                        ui.label(RichText::new(format!("Shortcut: {sc}")).monospace().small().color(accent()));
-                                    }
-                                });
-
-                            ui.add_space(12.0);
-                            if !self.x.settings.hide_retro_buddy {
+                                // Pro Tip callout
                                 egui::Frame::new()
-                                    .fill(Color32::from_rgb(26, 30, 44))
-                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(80, 125, 210)))
+                                    .fill(Color32::from_rgb(24, 34, 48))
+                                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)))
                                     .corner_radius(6.0)
                                     .inner_margin(10.0)
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            self.paint_retro_buddy(ui, ctx, 64.0);
-                                            ui.vertical(|ui| {
-                                                ui.label(RichText::new("Clappy (Retro Buddy)").strong().color(Color32::from_rgb(140, 195, 255)));
-                                                ui.label(topic.buddy_tip);
-                                            });
-                                        });
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new("💡 PRO TIP").small().strong().color(Color32::from_rgb(125, 211, 252)));
+                                        ui.label(RichText::new(topic.pro_tip).color(TEXT));
+                                        if let Some(sc) = topic.shortcut {
+                                            ui.add_space(4.0);
+                                            ui.label(RichText::new(format!("Shortcuts: {sc}")).monospace().small().color(Color32::from_rgb(186, 230, 253)));
+                                        }
                                     });
-                                ui.add_space(10.0);
-                            }
 
-                            let show_btn = egui::Button::new(RichText::new("👁 Show me in Editor →").strong().color(Color32::WHITE))
-                                .fill(accent().linear_multiply(0.9));
-                            if ui.add(show_btn).clicked() {
-                                jump_to = Some(*topic);
-                            }
+                                ui.add_space(12.0);
+
+                                // Action footer: Show me in Editor + Prev / Next Chapter
+                                ui.horizontal(|ui| {
+                                    let show_btn = egui::Button::new(RichText::new("👁 Show me in Editor →").strong().color(Color32::WHITE))
+                                        .fill(accent().linear_multiply(0.9));
+                                    if ui.add(show_btn).clicked() {
+                                        jump_to = Some(*topic);
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if current_pos + 1 < filtered.len() {
+                                            if ui.button("Next Chapter →").clicked() {
+                                                self.learn.selected_id = filtered[current_pos + 1].id;
+                                            }
+                                        }
+                                        if current_pos > 0 {
+                                            if ui.button("← Previous").clicked() {
+                                                self.learn.selected_id = filtered[current_pos - 1].id;
+                                            }
+                                        }
+                                    });
+                                });
+                            });
                         });
                     }
                 });

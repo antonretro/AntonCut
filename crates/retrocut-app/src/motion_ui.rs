@@ -557,12 +557,17 @@ impl App {
             .or_else(|| self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.media));
         let media_item = media_id.and_then(|mid| self.project.media(mid)).cloned();
         let bg = media_item.as_ref().and_then(|m| retrocut_media::background::parse(&m.path));
-        let cur_speed = self
+        let raw_speed = self
             .project
             .timeline
             .effects(id)
             .and_then(|fx| fx.iter().find(|e| e.on && e.kind == "speed"))
-            .map_or(1.0_f32, |e| e.amount.clamp(0.05, 8.0));
+            .map_or(1.0_f32, |e| e.amount);
+        let cur_speed = if raw_speed < 0.0 {
+            raw_speed.clamp(-8.0, -0.1)
+        } else {
+            raw_speed.clamp(0.1, 8.0)
+        };
         let differs = (cur_speed - 1.0).abs() > 0.01;
         let mut new_dur_secs = len.secs();
         let mut dur_changed = false;
@@ -571,9 +576,51 @@ impl App {
         let mut speed_changed = false;
         let mut new_bg: Option<retrocut_media::background::Background> = None;
 
-        let reset = crate::inspector_ui::section(ui, scope, "Speed & Duration", true, Some(differs), |ui| {
+        let reset = crate::inspector_ui::section(ui, scope, "Speed & Retime", true, Some(differs), |ui| {
             if batch_ids.len() > 1 {
                 ui.label(egui::RichText::new(format!("⚡ Editing {} selected clips together", batch_ids.len())).small().color(accent()));
+            }
+            // DaVinci-style Retime controls for all video/animated clips
+            let is_still = media_item.as_ref().is_some_and(|m| m.still) && bg.is_none();
+            if !is_still {
+                let mut rev = new_speed < 0.0;
+                let mut abs_pct = new_speed.abs() * 100.0;
+                crate::theme::prop_row(ui, "Speed", (new_speed - 1.0).abs() > 0.01, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Slider::new(&mut abs_pct, 10.0..=800.0).suffix(" %").max_decimals(0)).changed() {
+                            let mag = (abs_pct / 100.0).clamp(0.1, 8.0);
+                            new_speed = if rev { -mag } else { mag };
+                            speed_changed = true;
+                        }
+                        if ui
+                            .selectable_label(rev, if rev { "◀ Rev" } else { "▶ Fwd" })
+                            .on_hover_text("Toggle Reverse playback")
+                            .clicked()
+                        {
+                            rev = !rev;
+                            new_speed = if rev { -new_speed.abs() } else { new_speed.abs() };
+                            speed_changed = true;
+                        }
+                    });
+                });
+                crate::theme::prop_row(ui, "Retime", false, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, mult, tip) in [
+                            ("🐌 0.25×", 0.25_f32, "Snail slow-motion (25%)"),
+                            ("0.5×", 0.5, "Half speed (50%)"),
+                            ("1×", 1.0, "Normal speed (100%)"),
+                            ("2×", 2.0, "Double speed (200%)"),
+                            ("🔥 4×", 4.0, "Fire fast-forward (400%)"),
+                            ("⚡ 8×", 8.0, "Turbo speed (800%)"),
+                        ] {
+                            let signed = if new_speed < 0.0 && mult != 1.0 { -mult } else { mult };
+                            if ui.selectable_label((new_speed - signed).abs() < 0.03, label).on_hover_text(tip).clicked() {
+                                new_speed = signed;
+                                speed_changed = true;
+                            }
+                        }
+                    });
+                });
             }
             crate::theme::prop_row(ui, "Duration", false, |ui| {
                 let max_s = media_item.as_ref().map_or(3600.0, |m| Self::media_len(m).secs());
@@ -616,25 +663,6 @@ impl App {
                 });
             });
             if let Some(cur_bg) = bg {
-                if cur_bg.animated() {
-                    crate::theme::prop_row(ui, "Motion speed", (new_speed - 1.0).abs() > 0.01, |ui| {
-                        let mut pct = new_speed * 100.0;
-                        if ui.add(egui::Slider::new(&mut pct, 10.0..=400.0).suffix(" %")).changed() {
-                            new_speed = (pct / 100.0).clamp(0.1, 4.0);
-                            speed_changed = true;
-                        }
-                    });
-                    crate::theme::prop_row(ui, "Presets", false, |ui| {
-                        ui.horizontal(|ui| {
-                            for (label, mult) in [("0.5×", 0.5_f32), ("1×", 1.0), ("1.5×", 1.5), ("2×", 2.0), ("4×", 4.0)] {
-                                if ui.selectable_label((new_speed - mult).abs() < 0.03, label).clicked() {
-                                    new_speed = mult;
-                                    speed_changed = true;
-                                }
-                            }
-                        });
-                    });
-                }
                 match cur_bg {
                     retrocut_media::background::Background::AntonRetro { size } => {
                         let mut s = size;

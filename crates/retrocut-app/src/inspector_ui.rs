@@ -221,7 +221,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_max_width(ui.available_width() - 30.0);
+                    ui.set_max_width((ui.available_width() - 88.0).max(80.0));
                     ui.add(egui::Label::new(egui::RichText::new(&name).font(crate::theme::title_font()).color(TEXT)).truncate());
                     ui.label(egui::RichText::new(kind.name()).color(DIM).small());
                 });
