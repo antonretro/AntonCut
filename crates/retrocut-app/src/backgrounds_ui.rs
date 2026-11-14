@@ -31,7 +31,7 @@ pub struct State {
     /// The colour in the picker, and colours picked so far.
     custom: [u8; 3],
     picked: Vec<[u8; 3]>,
-    previews: HashMap<PathBuf, egui::TextureHandle>,
+    pub(crate) previews: HashMap<PathBuf, egui::TextureHandle>,
     asked: HashSet<PathBuf>,
     rx: Receiver<Preview>,
     tx: Sender<Preview>,
@@ -105,7 +105,7 @@ impl App {
     }
 
     /// Asks for a preview picture of `bg`, made on another thread.
-    fn ask_preview(&mut self, bg: Background, ctx: &egui::Context) {
+    pub(crate) fn ask_preview(&mut self, bg: Background, ctx: &egui::Context) {
         let path = bg.path();
         if !self.bg.asked.insert(path.clone()) {
             return;

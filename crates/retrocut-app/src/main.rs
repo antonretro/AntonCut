@@ -1878,33 +1878,79 @@ impl App {
         self.h.areas.insert("pages", pages.response.rect);
     }
 
-    /// Elements tab: channel overlays, crumpled paper stills (1-8), FX layer, and Retro SFX.
+    /// Elements tab: visual cards for channel overlays, crumpled paper stills (1-8), FX layer, and Retro SFX.
     fn elements_browser(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Elements");
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            let avail = ui.available_width();
+            let spacing = 6.0;
+            let cols = ((avail + spacing) / 110.0).floor().max(2.0);
+            let card_w = if avail >= 165.0 { ((avail - spacing * (cols - 1.0)) / cols).clamp(76.0, 144.0) } else { avail.max(80.0) };
+            let thumb_h = (card_w * 0.56).clamp(46.0, 74.0);
+            let card_h = thumb_h + 20.0;
+
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.label(egui::RichText::new("Channel & Overlays").color(TEXT).strong());
                 ui.add_space(4.0);
-                if ui.button("🔔 Subscribe / Like / Bell (Green Screen)").on_hover_text("Add your green-screen subscribe animation onto V2 at the playhead").clicked() {
-                    let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
-                    if let Some(id) = self.project.media.iter().find(|m| m.path == path).map(|m| m.id) {
-                        self.connect_media_at(id, self.playhead, 1);
-                    } else if path.is_file() {
-                        self.import(vec![path], ctx);
-                    } else {
-                        self.pick_files(ctx);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
+                    // 1. Subscribe / Like / Bell (Green Screen)
+                    {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
+                        p.rect_filled(thumb, 4.0, Color32::from_rgb(28, 86, 48));
+                        let pill = Rect::from_center_size(thumb.center(), Vec2::new(card_w * 0.62, 22.0));
+                        p.rect_filled(pill, 4.0, Color32::from_rgb(212, 36, 36));
+                        p.text(pill.center(), Align2::CENTER_CENTER, "▶ SUBSCRIBE", FontId::proportional(9.5), Color32::WHITE);
+                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "Subscribe (Green)", FontId::proportional(10.5), TEXT);
+                        if resp.on_hover_text("Click to add green-screen Subscribe animation onto V2 at playhead").clicked() {
+                            let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
+                            if let Some(id) = self.project.media.iter().find(|m| m.path == path).map(|m| m.id) {
+                                self.connect_media_at(id, self.playhead, 1);
+                            } else if path.is_file() {
+                                self.import(vec![path], ctx);
+                            } else {
+                                self.pick_files(ctx);
+                            }
+                        }
                     }
-                }
-                if ui.button("🏷 Subscribe Title Card").on_hover_text("Add the built-in Subscribe title at the playhead").clicked() {
-                    let at = self.playhead;
-                    self.add_title_at("subscribe", at);
-                }
-                if ui.button("✨ FX Adjustment Layer").on_hover_text("Add an FX layer at the playhead to stack effects above clips").clicked() {
-                    let at = self.playhead;
-                    let id = self.add_fx_layer_media();
-                    self.connect_media_at(id, at, 1);
-                }
+                    // 2. Subscribe Title Card
+                    {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
+                        p.rect_filled(thumb, 4.0, Color32::from_rgb(34, 38, 52));
+                        if let Some((text, look)) = retrocut_core::titles::preset("subscribe") {
+                            let big = retrocut_core::TitleLook { size: (look.size * 2.2).min(0.28), ..look };
+                            titles_ui::draw_title(p, thumb.shrink(2.0), text, &big, 30.0, 60.0);
+                        }
+                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "Subscribe Title", FontId::proportional(10.5), TEXT);
+                        if resp.on_hover_text("Click to add the Subscribe title at playhead").clicked() {
+                            let at = self.playhead;
+                            self.add_title_at("subscribe", at);
+                        }
+                    }
+                    // 3. FX Adjustment Layer
+                    {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
+                        p.rect_filled(thumb, 4.0, fx_ui::FX_LAYER.linear_multiply(0.32));
+                        p.text(thumb.center(), Align2::CENTER_CENTER, "FX", FontId::proportional(18.0), fx_ui::FX_LAYER.linear_multiply(1.4));
+                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "FX Layer", FontId::proportional(10.5), TEXT);
+                        if resp.on_hover_text("Click to add an FX Adjustment Layer on V2 at playhead").clicked() {
+                            let at = self.playhead;
+                            let id = self.add_fx_layer_media();
+                            self.connect_media_at(id, at, 1);
+                        }
+                    }
+                });
+
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("Crumpled Paper Stills (1–8)").color(TEXT).strong());
                 ui.add_space(4.0);
@@ -1912,23 +1958,55 @@ impl App {
                 for n in 1..=8u8 {
                     papers.push(retrocut_media::background::Background::CrumpledPaperFrame(n));
                 }
+                for &bg in &papers {
+                    self.ask_preview(bg, ctx);
+                }
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
                     for bg in papers {
-                        let label = bg.name();
-                        if ui.button(label).on_hover_text("Click to add onto the timeline").clicked() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
+                        p.rect_filled(thumb, 4.0, BG2);
+                        if let Some(tex) = self.bg.previews.get(&bg.path()) {
+                            p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if bg.animated() {
+                            p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(4.0, 4.0), Vec2::new(34.0, 14.0)), 2.0, Color32::from_black_alpha(170));
+                            p.text(thumb.left_top() + Vec2::new(21.0, 11.0), Align2::CENTER_CENTER, "ANIM", FontId::proportional(8.5), Color32::WHITE);
+                        }
+                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, bg.name(), FontId::proportional(10.5), TEXT);
+                        if resp.on_hover_text("Click to add onto the timeline at playhead").clicked() {
                             let id = self.add_background(bg);
                             self.connect_media_at(id, self.playhead, 1);
                         }
                     }
                 });
+
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("Retro SFX & Startup Chime").color(TEXT).strong());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
                     for &(kind, label) in retrocut_playback::audio::RETRO_SFX {
-                        if ui.button(label).on_hover_text("Add SFX to A2 at the playhead").clicked() {
+                        let sfx_h = 48.0;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sfx_h), Sense::click());
+                        let p = ui.painter();
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, 28.0));
+                        p.rect_filled(thumb, 4.0, CLIP_AUDIO.linear_multiply(0.28));
+                        // Decorative mini waveform bars
+                        let bars = 12;
+                        let bw = (thumb.width() - 16.0) / bars as f32;
+                        for i in 0..bars {
+                            let frac = ((i as f32 * 1.7 + kind.len() as f32).sin().abs() * 0.65 + 0.25).min(0.95);
+                            let bh = thumb.height() * 0.65 * frac;
+                            let bx = thumb.left() + 8.0 + i as f32 * bw;
+                            p.rect_filled(Rect::from_center_size(Pos2::new(bx + bw * 0.35, thumb.center().y), Vec2::new((bw * 0.55).max(2.0), bh)), 1.0, CLIP_AUDIO.linear_multiply(1.3));
+                        }
+                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, label, FontId::proportional(10.5), TEXT);
+                        if resp.on_hover_text("Click to add SFX to A2 at playhead").clicked() {
                             let wav_path = std::env::temp_dir().join("antoncut_sfx").join(format!("{kind}.wav"));
                             if let Some(id) = self.project.media.iter().find(|m| m.path == wav_path).map(|m| m.id) {
                                 if !wav_path.exists() {

@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 /// side (V9 and A9). Rows that clips already sit on always show.
 pub const CAP: i32 = 8;
 
-/// Row heights: the storyline's picture is tallest so its thumbnails read.
-const V1_HEIGHT: f32 = 46.0;
+/// Row heights: uniform height across all video and audio tracks.
+const V1_HEIGHT: f32 = 40.0;
 const A1_HEIGHT: f32 = 40.0;
-const CONNECTED_HEIGHT: f32 = 32.0;
+const CONNECTED_HEIGHT: f32 = 40.0;
 
 /// One row of the timeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1210,57 +1210,57 @@ mod tests {
     #[test]
     fn row_at_finds_the_row_under_the_pointer() {
         let l = layout([1, -1], 0, 0);
-        // V3 and V2 are 32 px each, then V1 46, A1 40.
+        // All 6 rows (V3, V2, V1, A1, A2, A3) are 40 px each.
         assert_eq!(l.row_at(-1.0), None);
         assert_eq!(l.row_at(0.0), Some(0));
-        assert_eq!(l.row_at(31.9), Some(0));
-        assert_eq!(l.row_at(32.0), Some(1));
-        assert_eq!(l.row_at(64.0 + 45.0), Some(2));
-        assert_eq!(l.row_at(64.0 + 46.0), Some(3));
+        assert_eq!(l.row_at(39.9), Some(0));
+        assert_eq!(l.row_at(40.0), Some(1));
+        assert_eq!(l.row_at(80.0 + 39.0), Some(2));
+        assert_eq!(l.row_at(80.0 + 40.0), Some(3));
         assert_eq!(l.row_at(l.height() - 0.1), Some(l.rows() - 1));
         assert_eq!(l.row_at(l.height()), None);
-        assert_eq!(l.height(), 32.0 * 4.0 + 46.0 + 40.0);
+        assert_eq!(l.height(), 40.0 * 6.0);
     }
 
     #[test]
     fn span_puts_each_track_below_the_one_above_it() {
         let l = layout([1, -1], 0, 0);
-        assert_eq!(l.span(Track::Connected(2), 100.0), Some((100.0, 32.0)));
-        assert_eq!(l.span(Track::V1, 100.0), Some((164.0, 46.0)));
-        assert_eq!(l.span(Track::A1, 100.0), Some((210.0, 40.0)));
-        assert_eq!(l.span(Track::Connected(-2), 100.0), Some((282.0, 32.0)));
+        assert_eq!(l.span(Track::Connected(2), 100.0), Some((100.0, 40.0)));
+        assert_eq!(l.span(Track::V1, 100.0), Some((180.0, 40.0)));
+        assert_eq!(l.span(Track::A1, 100.0), Some((220.0, 40.0)));
+        assert_eq!(l.span(Track::Connected(-2), 100.0), Some((300.0, 40.0)));
     }
 
     #[test]
     fn open_sub_layers_push_the_tracks_below_them_down() {
-        // V3 32, V2 32 + two sub rows, V1 46, A1 40 + one sub row, A2, A3.
+        // V3 40, V2 40 + two sub rows, V1 40, A1 40 + one sub row, A2 40, A3 40.
         let l = layout([1, -1], 0, 0).with_subs(Track::Connected(1), 2).with_subs(Track::A1, 1);
         assert_eq!(l.subs(Track::Connected(1)), 2);
         assert_eq!(l.subs(Track::V1), 0);
-        assert_eq!(l.span(Track::Connected(1), 0.0), Some((32.0, 32.0)));
-        assert_eq!(l.sub_span(Track::Connected(1), 0, 0.0), Some((64.0, SUB_HEIGHT)));
-        assert_eq!(l.sub_span(Track::Connected(1), 1, 0.0), Some((64.0 + SUB_HEIGHT, SUB_HEIGHT)));
+        assert_eq!(l.span(Track::Connected(1), 0.0), Some((40.0, 40.0)));
+        assert_eq!(l.sub_span(Track::Connected(1), 0, 0.0), Some((80.0, SUB_HEIGHT)));
+        assert_eq!(l.sub_span(Track::Connected(1), 1, 0.0), Some((80.0 + SUB_HEIGHT, SUB_HEIGHT)));
         assert_eq!(l.sub_span(Track::Connected(1), 2, 0.0), None);
-        let v1 = 64.0 + 2.0 * SUB_HEIGHT;
-        assert_eq!(l.span(Track::V1, 0.0), Some((v1, 46.0)));
-        assert_eq!(l.block_span(Track::Connected(1), 0.0), Some((32.0, 32.0 + 2.0 * SUB_HEIGHT)));
-        assert_eq!(l.span(Track::Connected(-1), 0.0), Some((v1 + 46.0 + 40.0 + SUB_HEIGHT, 32.0)));
-        assert_eq!(l.height(), 32.0 * 4.0 + 46.0 + 40.0 + 3.0 * SUB_HEIGHT);
+        let v1 = 80.0 + 2.0 * SUB_HEIGHT;
+        assert_eq!(l.span(Track::V1, 0.0), Some((v1, 40.0)));
+        assert_eq!(l.block_span(Track::Connected(1), 0.0), Some((40.0, 40.0 + 2.0 * SUB_HEIGHT)));
+        assert_eq!(l.span(Track::Connected(-1), 0.0), Some((v1 + 40.0 + 40.0 + SUB_HEIGHT, 40.0)));
+        assert_eq!(l.height(), 40.0 * 6.0 + 3.0 * SUB_HEIGHT);
     }
 
     #[test]
     fn the_pointer_over_a_sub_layer_finds_it_and_no_track() {
         let l = layout([1, -1], 0, 0).with_subs(Track::Connected(1), 2);
         // Over V2 itself, then its two sub rows, then V1.
-        assert_eq!(l.row_at(40.0).and_then(|r| l.track(r)), Some(Track::Connected(1)));
-        assert_eq!(l.row_at(70.0), None);
-        assert_eq!(l.sub_at(70.0), Some((Track::Connected(1), 0)));
-        assert_eq!(l.sub_at(64.0 + SUB_HEIGHT + 1.0), Some((Track::Connected(1), 1)));
-        assert_eq!(l.sub_at(40.0), None);
-        let v1 = 64.0 + 2.0 * SUB_HEIGHT;
+        assert_eq!(l.row_at(45.0).and_then(|r| l.track(r)), Some(Track::Connected(1)));
+        assert_eq!(l.row_at(85.0), None);
+        assert_eq!(l.sub_at(85.0), Some((Track::Connected(1), 0)));
+        assert_eq!(l.sub_at(80.0 + SUB_HEIGHT + 1.0), Some((Track::Connected(1), 1)));
+        assert_eq!(l.sub_at(45.0), None);
+        let v1 = 80.0 + 2.0 * SUB_HEIGHT;
         assert_eq!(l.row_at(v1 + 1.0).and_then(|r| l.track(r)), Some(Track::V1));
         // Dropping a clip on a sub row doesn't move it to another lane.
-        assert_eq!(drop_lane(l, 70.0, 1, true), None);
+        assert_eq!(drop_lane(l, 85.0, 1, true), None);
     }
 
     #[test]

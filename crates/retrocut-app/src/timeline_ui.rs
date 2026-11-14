@@ -202,7 +202,7 @@ impl App {
     pub(crate) fn timeline(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         self.timeline_tools(ui);
-        const HEAD: f32 = 160.0;
+        const HEAD: f32 = 184.0;
         const RULER: f32 = 28.0;
         const SECT: f32 = 20.0;
         let (title_rows, _) = self.title_lane_layout();

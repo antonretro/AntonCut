@@ -38,7 +38,7 @@ const PLACES: [(u8, f32, f32); 9] = [
 
 /// Lays out and draws one title over `canvas`. Returns the text block's
 /// rectangle. `local` is seconds since the title started.
-fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, local: f64, duration: f64) -> Rect {
+pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, local: f64, duration: f64) -> Rect {
     let letters = text.chars().filter(|c| *c != '\n').count();
     let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
     // Keyframed zoom / fade / move (Resolve transitions on the title's edges).
