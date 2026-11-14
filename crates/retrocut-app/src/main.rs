@@ -849,6 +849,227 @@ impl App {
         }
     }
 
+    pub(crate) fn freeze_frame_at_playhead(&mut self, hold_secs: f64) {
+        self.freeze_frame_for_clip(self.selected, self.playhead, hold_secs);
+    }
+
+    pub(crate) fn freeze_frame_for_clip(&mut self, preferred: Option<ClipId>, at: Time, hold_secs: f64) {
+        let hold_secs = hold_secs.max(0.2);
+        let hold_dur = Time::from_secs(hold_secs);
+        let has_video = |m| self.project.media(m).is_some_and(|x| x.has_video);
+        let tl = &self.project.timeline;
+
+        // Resolve target video clip `(id, is_storyline, media_id, clip_name, tl_start, source_in, duration)`.
+        let mut target: Option<(ClipId, bool, MediaId, String, Time, Time, Time)> = None;
+        if let Some(id) = preferred {
+            if let Some(c) = tl.connected.iter().find(|c| c.id == id && c.lane > 0 && has_video(c.media)) {
+                if let Some(s) = tl.connected_start(c).filter(|&s| s <= at && at <= s + c.duration) {
+                    target = Some((c.id, false, c.media, c.name.clone(), s, c.source_in, c.duration));
+                }
+            }
+            if target.is_none() {
+                if let Ok(sp) = tl.span_of(id) {
+                    if let Some(c) = tl.clip(id).filter(|c| has_video(c.media)) {
+                        if sp.start <= at && at <= sp.end {
+                            target = Some((c.id, true, c.media, c.name.clone(), sp.start, c.source_in, c.duration));
+                        }
+                    }
+                }
+            }
+        }
+        if target.is_none() {
+            let v1_is_bg_or_still = tl
+                .span_at(at)
+                .and_then(|s| tl.clip(s.id))
+                .and_then(|c| self.project.media(c.media))
+                .is_some_and(|m| m.still || retrocut_media::background::is_generated(&m.path));
+            let top_conn = tl
+                .connected
+                .iter()
+                .filter(|c| c.lane > 0 && has_video(c.media) && !self.track_hidden(tracks::Track::Connected(c.lane)))
+                .filter_map(|c| {
+                    tl.connected_start(c)
+                        .filter(|&s| s <= at && at <= s + c.duration)
+                        .map(|s| (c, s))
+                })
+                .max_by_key(|(c, _)| c.lane);
+            if let Some((c, s)) = top_conn.filter(|_| v1_is_bg_or_still || tl.span_at(at).is_none()) {
+                target = Some((c.id, false, c.media, c.name.clone(), s, c.source_in, c.duration));
+            }
+        }
+        if target.is_none() {
+            let probe_t = if tl.duration() > Time::ZERO {
+                at.min(tl.duration() - Time::from_frames(1, 600, 1))
+            } else {
+                at
+            };
+            if let Some(sp) = tl.span_at(probe_t) {
+                if let Some(c) = tl.clip(sp.id).filter(|c| has_video(c.media)) {
+                    target = Some((c.id, true, c.media, c.name.clone(), sp.start, c.source_in, c.duration));
+                }
+            }
+        }
+
+        let Some((target_id, is_story, orig_media_id, orig_name, tl_start, source_in, clip_dur)) = target else {
+            self.status = "Put the playhead over a video clip to freeze a frame (F).".into();
+            return;
+        };
+        let Some(media) = self.project.media(orig_media_id).cloned() else { return };
+        let local_t = (at - tl_start).clamp(Time::ZERO, clip_dur);
+        let src_time = source_in + local_t;
+
+        let freeze_media_id = if media.still && !retrocut_media::background::is_generated(&media.path) {
+            media.id
+        } else {
+            let dir = std::env::temp_dir().join("AntonCut-freezes");
+            let _ = std::fs::create_dir_all(&dir);
+            let out_path = dir.join(format!(
+                "freeze_{}_{}_{}.png",
+                target_id,
+                (src_time.secs() * 1000.0).round() as u64,
+                self.project.media.len() + 1
+            ));
+            let fmt = self.project.format().clone();
+            let fps = (fmt.fps_num.max(1), fmt.fps_den.max(1));
+            let mut cmd = retrocut_media::command("ffmpeg");
+            cmd.args(["-y", "-v", "error", "-nostdin"]);
+            if let Some(bg) = retrocut_media::background::parse(&media.path) {
+                cmd.args(retrocut_media::background::input_args_with_speed(
+                    bg,
+                    (fmt.width, fmt.height),
+                    fps,
+                    0.2,
+                    src_time.secs(),
+                    1.0,
+                ));
+            } else {
+                cmd.args([
+                    "-ss".to_string(),
+                    format!("{:.4}", src_time.secs().max(0.0)),
+                    "-i".to_string(),
+                    media.path.to_string_lossy().into_owned(),
+                ]);
+            }
+            cmd.args(["-frames:v", "1"]).arg(&out_path);
+            let ok = cmd
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success() && out_path.is_file());
+            if !ok {
+                self.status = "Could not capture the freeze frame with ffmpeg.".into();
+                return;
+            }
+            let stem = std::path::Path::new(&orig_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&orig_name);
+            let mid = self.project.add_media(MediaItem {
+                id: 0,
+                path: out_path,
+                name: format!("❄ {stem} ({:.1}s)", src_time.secs()),
+                duration: hold_dur,
+                width: if media.width > 0 { media.width } else { fmt.width.max(1280) },
+                height: if media.height > 0 { media.height } else { fmt.height.max(720) },
+                fps: if media.fps > 0.0 { media.fps } else { 30.0 },
+                has_video: true,
+                has_audio: false,
+                vfr: false,
+                still: true,
+                codec: "png".into(),
+            });
+            self.queue_assets(mid);
+            mid
+        };
+
+        let freeze_label = format!("❄ {orig_name} (Freeze)");
+        let created = self.edit(&format!("Freeze frame ({hold_secs:.1}s)"), |t| {
+            let grade = t.grade(target_id).cloned().unwrap_or_default();
+            let raw_motion = t.motion(target_id).cloned().unwrap_or_default();
+            let motion = if !raw_motion.keys.is_empty() {
+                retrocut_core::Motion { base: raw_motion.at(local_t.secs()), keys: Vec::new() }
+            } else {
+                raw_motion
+            };
+            let mut effects = t.effects(target_id).cloned().unwrap_or_default();
+            effects.retain(|e| e.kind != "speed");
+
+            if is_story {
+                let sp = t.span_of(target_id)?;
+                let eps = Time::from_secs(0.04);
+                let ins_idx = if at > sp.start + eps && at < sp.end - eps {
+                    let (left_id, _) = t.split_at(at)?;
+                    t.index_of(left_id)? + 1
+                } else if (at - sp.start).secs().abs() <= 0.04 {
+                    sp.index
+                } else {
+                    sp.index + 1
+                };
+                let fid = t.insert(
+                    ins_idx,
+                    freeze_media_id,
+                    &freeze_label,
+                    Time::ZERO,
+                    hold_dur,
+                    Time::from_secs(3600.0),
+                )?;
+                if let Some(fc) = t.clips.get_mut(ins_idx) {
+                    fc.grade = grade;
+                    fc.motion = motion;
+                    fc.effects = effects;
+                }
+                Ok(fid)
+            } else {
+                let (c_lane, c_anchor, c_dur) = t
+                    .connected
+                    .iter()
+                    .find(|c| c.id == target_id)
+                    .map(|c| (c.lane, c.anchor, c.duration))
+                    .ok_or(EditError::NoSuchClip(target_id))?;
+                let eps = Time::from_secs(0.04);
+                let c_start = tl_start;
+                if at > c_start + eps && at < c_start + c_dur - eps {
+                    let _ = t.split_connected_at(target_id, at)?;
+                }
+                // Push overlay clips at or after `at` on the same lane right by `hold_dur` so the freeze slots in cleanly.
+                let push_ids: Vec<ClipId> = t
+                    .connected
+                    .iter()
+                    .filter(|c| c.lane == c_lane)
+                    .filter_map(|c| t.connected_start(c).filter(|&s| s >= at - eps).map(|_| c.id))
+                    .collect();
+                for pid in push_ids {
+                    if let Some(pc) = t.connected.iter_mut().find(|x| x.id == pid) {
+                        pc.offset += hold_dur;
+                    }
+                }
+                let spans = t.spans();
+                let (anchor, offset) = spans
+                    .iter()
+                    .find(|s| at >= s.start && at < s.end)
+                    .map(|s| (s.id, (at - s.start).max(Time::ZERO)))
+                    .unwrap_or_else(|| {
+                        let a_start = t.span_of(c_anchor).map_or(Time::ZERO, |s| s.start);
+                        (c_anchor, (at - a_start).max(Time::ZERO))
+                    });
+                let fid = t.connect(anchor, offset, freeze_media_id, &freeze_label, Time::ZERO, hold_dur, c_lane)?;
+                if let Some(fc) = t.connected.iter_mut().find(|x| x.id == fid) {
+                    fc.grade = grade;
+                    fc.motion = motion;
+                    fc.effects = effects;
+                }
+                Ok(fid)
+            }
+        });
+        if let Some(fid) = created {
+            self.selected = Some(fid);
+            self.tracks.multi = vec![fid];
+            self.t.selected = None;
+            self.ti.selected = None;
+            self.status = format!("Inserted {hold_secs:.1}s freeze frame at {}", at.timecode());
+        }
+    }
+
     fn delete_range(&mut self, a: Time, b: Time) {
         if b <= a {
             return;
@@ -1243,7 +1464,7 @@ impl App {
         }
         // DaVinci Resolve compatible shortcuts: A/T tools, J/K/L shuttle, I/O marks, M marker,
         // Ctrl+Shift+[/] ripple trim, Shift+V select at playhead, Alt+Y select forward, Arrow stepping.
-        let (tool_a, tool_t, tool_r, tool_p, alt_g, key_j, key_k, key_l, key_i, key_o, clear_io, key_m, trim_s, trim_e, sel_v, sel_y, step_l, step_r, step_fl, step_fr) = ctx.input(|i| {
+        let (tool_a, tool_t, tool_r, tool_p, key_f, alt_g, key_j, key_k, key_l, key_i, key_o, clear_io, key_m, trim_s, trim_e, sel_v, sel_y, step_l, step_r, step_fl, step_fr) = ctx.input(|i| {
             let m = i.modifiers;
             let bare = !m.command && !m.alt && !m.shift;
             (
@@ -1251,6 +1472,7 @@ impl App {
                 bare && i.key_pressed(Key::T),
                 bare && i.key_pressed(Key::R),
                 bare && i.key_pressed(Key::P),
+                bare && i.key_pressed(Key::F),
                 m.alt && !m.command && i.key_pressed(Key::G),
                 bare && i.key_pressed(Key::J),
                 bare && i.key_pressed(Key::K),
@@ -1284,6 +1506,9 @@ impl App {
         if tool_p {
             self.tool = edit_tools::EditTool::Position;
             self.status = "Position mode (P) — drag storyline clips to any time leaving Gap Clips behind".into();
+        }
+        if key_f {
+            self.freeze_frame_at_playhead(2.0);
         }
         if alt_g {
             self.compound_selection();

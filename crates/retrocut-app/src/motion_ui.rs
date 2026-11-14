@@ -101,8 +101,19 @@ impl App {
         if self.mo.before.is_none() {
             self.mo.before = Some(self.project.timeline.clone());
         }
-        if let Some(slot) = self.project.timeline.motion_mut(id) {
-            *slot = m;
+        let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            self.tracks.multi.clone()
+        } else {
+            vec![id]
+        };
+        let mut changed = false;
+        for cid in batch_ids {
+            if let Some(slot) = self.project.timeline.motion_mut(cid) {
+                *slot = m.clone();
+                changed = true;
+            }
+        }
+        if changed {
             self.rev += 1;
             self.dirty = true;
         }
@@ -250,6 +261,10 @@ impl App {
     /// the Motion page. Changes are made at the playhead.
     pub(crate) fn motion_sections(&mut self, ui: &mut egui::Ui, id: ClipId, on_page: bool) {
         let (Some((start, len)), Some(old)) = (self.clip_span(id), self.project.timeline.motion(id).cloned()) else { return };
+        if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            ui.label(egui::RichText::new(format!("📐 Transforming {} selected clips together", self.tracks.multi.len())).small().color(accent()));
+            ui.add_space(4.0);
+        }
         let local = (self.playhead - start).max(Time::ZERO).min(len);
         let scope = if on_page { "motion-page" } else { "inspector-video" };
         let mut m = old.clone();
@@ -395,6 +410,16 @@ impl App {
                     }
                     if ui.small_button("×2").on_hover_text("Double clip duration (0.5× slower pacing)").clicked() {
                         dur_scale = Some(2.0);
+                    }
+                });
+            });
+            crate::theme::prop_row(ui, "Freeze hold", false, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for secs in [1.0_f64, 2.0, 4.0] {
+                        let label = if (secs - 2.0).abs() < 0.01 { "❄ 2s (F)".to_string() } else { format!("❄ {secs:.0}s") };
+                        if ui.small_button(label).on_hover_text("Freeze the current playhead frame and insert a hold clip into the timeline").clicked() {
+                            self.freeze_frame_for_clip(Some(id), self.playhead, secs);
+                        }
                     }
                 });
             });

@@ -14,7 +14,7 @@ use crate::inspector_ui::{self, Kind, Tab};
 use crate::{App, accent, BG2, DIM, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::effects::{self, Effect, EFFECTS, GROUPS};
-use retrocut_core::{ClipId, EditError, MediaId, MediaItem, Time, Timeline};
+use retrocut_core::{ClipId, MediaId, MediaItem, Time, Timeline};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -145,17 +145,34 @@ impl App {
         found.is_some_and(|(media, lane)| lane && self.project.media(media).is_some_and(|m| m.has_video))
     }
 
-    /// Add an effect to the end of a clip's list, as one undo step, and show
-    /// the clip's effects in the Inspector.
+    /// Add an effect to the end of a clip's list (or all multi-selected
+    /// picture clips), as one undo step, and show the effects in the Inspector.
     pub(crate) fn add_effect(&mut self, clip: ClipId, kind: &str, ctx: &egui::Context) {
-        if !self.shows_picture(clip) {
+        let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&clip) {
+            self.tracks.multi.iter().copied().filter(|&cid| self.shows_picture(cid)).collect()
+        } else if self.shows_picture(clip) {
+            vec![clip]
+        } else {
+            Vec::new()
+        };
+        if batch_ids.is_empty() {
             self.status = "Effects go on clips with a picture. Drop it on a video clip, picture or background.".into();
             return;
         }
         let fx = Effect::new(kind);
-        let name = fx.name();
-        let added = self.edit(&format!("Added {name}"), |t| {
-            t.effects_mut(clip).ok_or(EditError::NoSuchClip(clip))?.push(fx);
+        let name = fx.name().to_string();
+        let count = batch_ids.len();
+        let label = if count > 1 {
+            format!("Added {name} to {count} clips")
+        } else {
+            format!("Added {name}")
+        };
+        let added = self.edit(&label, |t| {
+            for &cid in &batch_ids {
+                if let Some(list) = t.effects_mut(cid) {
+                    list.push(fx.clone());
+                }
+            }
             Ok(())
         });
         if added.is_some() {
@@ -318,6 +335,15 @@ impl App {
     /// remove it, then a menu to add another.
     pub(crate) fn effects_sections(&mut self, ui: &mut egui::Ui, id: ClipId) {
         let Some(list) = self.project.timeline.effects(id).cloned() else { return };
+        let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            self.tracks.multi.iter().copied().filter(|&cid| self.shows_picture(cid)).collect()
+        } else {
+            vec![id]
+        };
+        if batch_ids.len() > 1 {
+            ui.label(egui::RichText::new(format!("✨ Editing FX across {} selected clips", batch_ids.len())).small().color(accent()));
+            ui.add_space(4.0);
+        }
         let mut act: Option<Act> = None;
         let mut slid: Option<(usize, Effect)> = None;
         let reset = inspector_ui::section(ui, "inspector-fx", "Effects", true, Some(!list.is_empty()), |ui| {
@@ -403,13 +429,34 @@ impl App {
         if let Some((i, edited)) = slid {
             self.tweak_effects(id, |l| {
                 if let Some(e) = l.get_mut(i) {
-                    *e = edited;
+                    *e = edited.clone();
                 }
             });
+            for &cid in &batch_ids {
+                if cid == id {
+                    continue;
+                }
+                self.tweak_effects(cid, |l| {
+                    if let Some(e) = l.iter_mut().find(|e| e.kind == edited.kind) {
+                        *e = edited.clone();
+                    } else {
+                        l.push(edited.clone());
+                    }
+                });
+            }
         }
         if reset {
-            self.edit("Removed the clip's effects", |t| {
-                t.effects_mut(id).ok_or(EditError::NoSuchClip(id))?.clear();
+            let label = if batch_ids.len() > 1 {
+                format!("Removed effects from {} clips", batch_ids.len())
+            } else {
+                "Removed the clip's effects".into()
+            };
+            self.edit(&label, |t| {
+                for &cid in &batch_ids {
+                    if let Some(l) = t.effects_mut(cid) {
+                        l.clear();
+                    }
+                }
                 Ok(())
             });
         }
@@ -421,9 +468,35 @@ impl App {
             Act::Remove(i) => format!("Removed {}", name(*i)),
             Act::Add(kind) => format!("Added {}", effects::name(kind)),
         };
+        let target_kind = match &act {
+            Act::Toggle(i) | Act::Remove(i) => list.get(*i).map(|e| e.kind.clone()),
+            _ => None,
+        };
+        let new_on = matches!(act, Act::Toggle(i) if !list.get(i).is_some_and(|e| e.on));
         self.edit(&what, |t| {
-            let l = t.effects_mut(id).ok_or(EditError::NoSuchClip(id))?;
-            apply(l, &act);
+            for &cid in &batch_ids {
+                let Some(l) = t.effects_mut(cid) else { continue };
+                if cid == id {
+                    apply(l, &act);
+                } else {
+                    match &act {
+                        Act::Add(_) => apply(l, &act),
+                        Act::Toggle(_) => {
+                            if let Some(ref k) = target_kind {
+                                if let Some(e) = l.iter_mut().find(|e| e.kind == *k) {
+                                    e.on = new_on;
+                                }
+                            }
+                        }
+                        Act::Remove(_) => {
+                            if let Some(ref k) = target_kind {
+                                l.retain(|e| e.kind != *k);
+                            }
+                        }
+                        Act::Up(_) | Act::Down(_) => apply(l, &act),
+                    }
+                }
+            }
             Ok(())
         });
     }

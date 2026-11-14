@@ -398,8 +398,19 @@ impl App {
         if self.lk.before.is_none() {
             self.lk.before = Some(self.project.timeline.clone());
         }
-        if let Some(slot) = self.project.timeline.grade_mut(id) {
-            *slot = g;
+        let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            self.tracks.multi.clone()
+        } else {
+            vec![id]
+        };
+        let mut changed = false;
+        for cid in batch_ids {
+            if let Some(slot) = self.project.timeline.grade_mut(cid) {
+                *slot = g.clone();
+                changed = true;
+            }
+        }
+        if changed {
             self.dirty = true;
             if self.lk.compare {
                 self.lk.compare = false;
@@ -565,6 +576,10 @@ fn paint_rgb_parade(ui: &mut egui::Ui, scope: Option<&ScopeData>) {
     /// A clip's grade as folding sections, for the Inspector's Colour tab
     /// and the Look page.
     pub(crate) fn look_sections(&mut self, ui: &mut egui::Ui, id: ClipId, on_page: bool) {
+        if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            ui.label(egui::RichText::new(format!("🎨 Grading {} selected clips together", self.tracks.multi.len())).small().color(accent()));
+            ui.add_space(4.0);
+        }
         let old = self.project.timeline.grade(id).cloned().unwrap_or_default();
         let mut g = old.clone();
         ui.horizontal(|ui| {

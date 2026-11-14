@@ -586,6 +586,10 @@ impl App {
                     self.split();
                     done = true;
                 }
+                if ui.button("❄ Freeze frame at playhead (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                    self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
+                    done = true;
+                }
                 if ui.button("Delete   Del").clicked() {
                     self.delete_selected();
                     done = true;
@@ -656,6 +660,10 @@ impl App {
                     .clicked()
                 {
                     self.split_clip_or_playhead(Some(id), self.playhead);
+                    done = true;
+                }
+                if ui.button("❄ Freeze frame at playhead (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                    self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
                 if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {

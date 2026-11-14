@@ -85,6 +85,12 @@ impl App {
                 if icon_btn(ui, Icon::Blade, "Split at the playhead (B)", true, false) {
                     self.split();
                 }
+                if tool_text(ui, "❄ Freeze (F)", false)
+                    .on_hover_text("Freeze the frame at the playhead for 2 seconds (F) — splits the clip and inserts a 2s still hold you can trim to any length")
+                    .clicked()
+                {
+                    self.freeze_frame_at_playhead(2.0);
+                }
                 let sel = self.selected.is_some();
                 if icon_btn(ui, Icon::Trash, "Delete the selected clip (Del). Later clips close the space", sel, false) {
                     self.delete_selected();
@@ -549,6 +555,55 @@ impl App {
                             p.text(tag.center(), Align2::CENTER_CENTER, "fx", FontId::proportional(9.5), if on { Color32::WHITE } else { Color32::from_gray(130) });
                         }
                     };
+                    // Visual overlay for freeze-frame hold areas: icy frost tint,
+                    // diagonal hatch pattern, cyan border, and a "❄ FREEZE · X.Xs" pill.
+                    let paint_freeze_area = |r: Rect, dur_secs: f64, selected: bool| {
+                        let inner = r.shrink2(Vec2::new(0.5, 2.0));
+                        let body = clip_body(r);
+                        if body.width() > 2.0 && body.height() > 2.0 {
+                            let vis_body = body.intersect(view);
+                            if vis_body.width() > 0.0 {
+                                let hp = p.with_clip_rect(vis_body);
+                                hp.rect_filled(vis_body, 2.0, Color32::from_rgba_unmultiplied(56, 189, 248, 44));
+                                let step = 12.0_f32;
+                                let h = body.height();
+                                let mut x = ((vis_body.left() - h - body.left()) / step).floor() * step + body.left();
+                                let end_x = vis_body.right();
+                                while x < end_x {
+                                    hp.line_segment(
+                                        [Pos2::new(x, body.bottom()), Pos2::new(x + h, body.top())],
+                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(125, 211, 252, 70)),
+                                    );
+                                    x += step;
+                                }
+                            }
+                        }
+                        if !selected {
+                            p.rect_stroke(inner, 3.0, Stroke::new(1.5_f32, Color32::from_rgb(56, 189, 248)), StrokeKind::Inside);
+                        }
+                        if inner.width() >= 24.0 && body.height() >= 14.0 {
+                            let (badge_w, label): (f32, String) = if inner.width() >= 104.0 {
+                                (90.0_f32, format!("❄ FREEZE · {dur_secs:.1}s"))
+                            } else if inner.width() >= 66.0 {
+                                (58.0_f32, "❄ FREEZE".to_string())
+                            } else {
+                                (18.0_f32, "❄".to_string())
+                            };
+                            let pill = Rect::from_center_size(
+                                Pos2::new(inner.center().x, body.center().y.max(inner.top() + 18.0)),
+                                Vec2::new(badge_w.min(inner.width() - 6.0), 14.0),
+                            );
+                            p.rect_filled(pill, 4.0, Color32::from_rgba_unmultiplied(12, 38, 62, 228));
+                            p.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)), StrokeKind::Inside);
+                            p.with_clip_rect(pill).text(
+                                pill.center(),
+                                Align2::CENTER_CENTER,
+                                label,
+                                FontId::proportional(9.5),
+                                Color32::from_rgb(186, 230, 253),
+                            );
+                        }
+                    };
                     // What is under the pointer, for right-click menus and
                     // dragging connected clips between rows.
                     let mut story_rects: Vec<(ClipId, Rect)> = Vec::new();
@@ -564,7 +619,16 @@ impl App {
                         };
                         let on = sel.contains(&c.id);
                         let layer = self.project.media(c.media).is_some_and(|m| retrocut_core::effects::is_layer(&m.path));
-                        let picture_fill = if layer { fx_ui::FX_LAYER } else if still { CLIP_STILL } else { CLIP_VIDEO };
+                        let is_freeze = c.name.starts_with('❄') || c.name.contains("(Freeze)");
+                        let picture_fill = if is_freeze {
+                            Color32::from_rgb(28, 92, 138)
+                        } else if layer {
+                            fx_ui::FX_LAYER
+                        } else if still {
+                            CLIP_STILL
+                        } else {
+                            CLIP_VIDEO
+                        };
                         for (track, show, fill) in [(tracks::Track::V1, video, picture_fill), (tracks::Track::A1, audio && !c.audio_detached, CLIP_AUDIO)] {
                             if show {
                                 let picture = track == tracks::Track::V1;
@@ -591,6 +655,9 @@ impl App {
                                 if picture {
                                     if let Some(strip) = self.strips.get(&c.media) {
                                         paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                                    }
+                                    if is_freeze {
+                                        paint_freeze_area(rect, c.duration.secs(), on);
                                     }
                                 } else if let Some(peaks) = self.waves.get(&c.media) {
                                     paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
@@ -631,8 +698,10 @@ impl App {
                         let video = m.is_some_and(|m| m.has_video) && c.lane >= 0;
                         let lane = tracks::shown_lane(c.lane, video);
                         let above = lane > 0;
+                        let is_freeze = above && (c.name.starts_with('❄') || c.name.contains("(Freeze)"));
                         let fill = match m {
                             _ if !above => CLIP_AUDIO,
+                            _ if is_freeze => Color32::from_rgb(28, 92, 138),
                             Some(m) if retrocut_core::effects::is_layer(&m.path) => fx_ui::FX_LAYER,
                             Some(m) if m.still => CLIP_STILL,
                             _ => CLIP_VIDEO,
@@ -669,6 +738,9 @@ impl App {
                             if let Some(strip) = self.strips.get(&c.media) {
                                 let secs = m.map_or(0.0, |m| m.duration.secs());
                                 paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                            }
+                            if is_freeze {
+                                paint_freeze_area(rect, c.duration.secs(), on);
                             }
                         } else if let Some(peaks) = self.waves.get(&c.media) {
                             paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
