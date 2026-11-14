@@ -941,8 +941,12 @@ impl App {
                                 }
                                 Some(tracks::Track::V1) => {
                                     let (_, drop_x) = insert_spot(pos.x);
+                                    let dx = drop_x.max(o.x + 3.0);
                                     let (top, h) = row_span(tracks::Track::V1);
-                                    self.paint_drop_target(&p, drop_x, top, top + h);
+                                    self.paint_drop_target(&p, dx, top, top + h);
+                                    let pill = Rect::from_min_size(Pos2::new(dx + 4.0, top + 3.0), Vec2::new(56.0, 15.0));
+                                    p.rect_filled(pill, 3.0, accent());
+                                    p.text(pill.center(), Align2::CENTER_CENTER, "+ INSERT", FontId::proportional(9.5), Color32::WHITE);
                                 }
                                 Some(tracks::Track::Connected(l)) => {
                                     let lane = if m.has_video { l.max(1) } else { l.min(-1) };
@@ -957,8 +961,12 @@ impl App {
                                 }
                                 _ => {
                                     let (_, drop_x) = insert_spot(pos.x);
+                                    let dx = drop_x.max(o.x + 3.0);
                                     let (top, h) = row_span(tracks::Track::V1);
-                                    self.paint_drop_target(&p, drop_x, top, top + h);
+                                    self.paint_drop_target(&p, dx, top, top + h);
+                                    let pill = Rect::from_min_size(Pos2::new(dx + 4.0, top + 3.0), Vec2::new(56.0, 15.0));
+                                    p.rect_filled(pill, 3.0, accent());
+                                    p.text(pill.center(), Align2::CENTER_CENTER, "+ INSERT", FontId::proportional(9.5), Color32::WHITE);
                                 }
                             }
                         }
@@ -1377,9 +1385,7 @@ impl App {
                         };
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
-                            let min_keep = if multi_story.len() > 1 { multi_story.len() } else { 1 };
-                            let can_lift = spans_now.len() > min_keep
-                                && self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
+                            let can_lift = self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
                             if let Some(tracks::Track::Connected(lane)) = track.filter(|_| can_lift) {
                                 let lane = lane.max(1);
                                 let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
@@ -1436,8 +1442,31 @@ impl App {
                         if !resp.dragged() {
                             self.tracks.story_drag = None;
                             if let Some((lane, at)) = drag.target_lane {
-                                if multi_story.len() > 1 && self.project.timeline.clips.len() > multi_story.len() {
-                                    let base_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
+                                let base_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
+                                let delta_s = at.secs() - base_start.secs();
+                                // Also move any selected/linked connected clips up a lane together!
+                                let mut companion_conn: Vec<(ClipId, Time, i32)> = Vec::new();
+                                let mut peers = self.project.timeline.link_peers(drag.id);
+                                if self.tracks.multi.contains(&drag.id) {
+                                    for &id in &self.tracks.multi {
+                                        if !peers.contains(&id) {
+                                            peers.push(id);
+                                        }
+                                    }
+                                }
+                                for cid in peers {
+                                    if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
+                                        if let Some(os) = self.project.timeline.connected_start(c) {
+                                            let new_t = Time::from_secs((os.secs() + delta_s).max(0.0));
+                                            let new_lane = if c.lane >= lane { c.lane + 1 } else { c.lane };
+                                            companion_conn.push((cid, new_t, new_lane));
+                                        }
+                                    }
+                                }
+                                let min_keep = if multi_story.len() > 1 { multi_story.len() } else { 1 };
+                                let needs_gap = self.project.timeline.clips.len() <= min_keep;
+                                let gap_media = needs_gap.then(|| self.add_background(retrocut_media::background::Background::Color([0, 0, 0])));
+                                if multi_story.len() > 1 {
                                     let mut moves: Vec<(ClipId, Time)> = Vec::new();
                                     for &cid in &multi_story {
                                         if let Ok(sp) = self.project.timeline.span_of(cid) {
@@ -1446,16 +1475,33 @@ impl App {
                                         }
                                     }
                                     if !moves.is_empty() {
-                                        let count = moves.len();
+                                        let count = moves.len() + companion_conn.len();
                                         self.edit(&format!("Moved {count} clips to overlay track"), |t| {
+                                            if let Some(gm) = gap_media {
+                                                let dur = drag.duration.max(Time::from_secs(1.0));
+                                                let _ = t.append(gm, "Gap", Time::ZERO, dur, dur);
+                                            }
                                             for &(cid, new_at) in &moves {
                                                 let _ = t.move_storyline_to_connected(cid, new_at, lane);
+                                            }
+                                            for &(cid, nt, nl) in &companion_conn {
+                                                let _ = t.move_connected(cid, nt, Some(nl));
                                             }
                                             Ok(())
                                         });
                                     }
                                 } else {
-                                    self.edit("Moved to overlay track", |t| t.move_storyline_to_connected(drag.id, at, lane));
+                                    self.edit("Moved to overlay track", |t| {
+                                        if let Some(gm) = gap_media {
+                                            let dur = drag.duration.max(Time::from_secs(1.0));
+                                            let _ = t.append(gm, "Gap", Time::ZERO, dur, dur);
+                                        }
+                                        t.move_storyline_to_connected(drag.id, at, lane)?;
+                                        for &(cid, nt, nl) in &companion_conn {
+                                            let _ = t.move_connected(cid, nt, Some(nl));
+                                        }
+                                        Ok(())
+                                    });
                                 }
                             } else if let Some(at) = drag.target_pos_time {
                                 let orig_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
