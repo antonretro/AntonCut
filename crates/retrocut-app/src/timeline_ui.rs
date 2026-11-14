@@ -275,10 +275,21 @@ impl App {
                 hp.text(sect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(10.5), DIM);
                 let trow = Rect::from_min_size(Pos2::new(h.left(), band_top + RULER + SECT), Vec2::new(HEAD, TITLES));
                 hp.rect_filled(trow, 0.0, Color32::from_rgb(22, 20, 26));
-                let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, trow.center().y), Vec2::new(26.0, 17.0));
-                hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
-                hp.text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(10.5), Color32::WHITE);
-                hp.text(Pos2::new(trow.left() + 40.0, trow.center().y), Align2::LEFT_CENTER, "Titles", FontId::proportional(11.0), TEXT);
+                if title_rows <= 1 {
+                    let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, trow.center().y), Vec2::new(26.0, 17.0));
+                    hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
+                    hp.text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(10.5), Color32::WHITE);
+                    hp.text(Pos2::new(trow.left() + 40.0, trow.center().y), Align2::LEFT_CENTER, "Title 1", FontId::proportional(11.0), TEXT);
+                } else {
+                    let row_h_t = TITLES / title_rows as f32;
+                    for ti in 0..title_rows {
+                        let y_mid = trow.top() + (ti as f32 + 0.5) * row_h_t;
+                        let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, y_mid), Vec2::new(26.0, 15.0));
+                        hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
+                        hp.text(badge.center(), Align2::CENTER_CENTER, format!("T{}", ti + 1), FontId::proportional(9.5), Color32::WHITE);
+                        hp.text(Pos2::new(trow.left() + 40.0, y_mid), Align2::LEFT_CENTER, format!("Title {}", ti + 1), FontId::proportional(10.5), TEXT);
+                    }
+                }
                 if band_top > h.top() {
                     // A soft shadow under the pinned rows, so it reads that the tracks go under them.
                     let y = band_top + BANDS;
@@ -873,7 +884,8 @@ impl App {
                     let right = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
                     let rows = [row_span(tracks::Track::V1), row_span(tracks::Track::A1)];
                     let transition_hit = self.paint_transitions(&p, rows, x_of, row_click.filter(|_| resp.clicked()).or(right.filter(over_rows)));
-                    let title_hit = self.paint_title_row(&full, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
+                    let mut title_rects: Vec<(retrocut_core::titles::TitleId, Rect)> = Vec::new();
+                    let title_hit = self.paint_title_row(&full, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()), &mut title_rects);
                     // A transition or media clip dragged from the browser lands on the timeline.
                     let time_at = |x: f32| Time::from_secs(((x - o.x) / pps).max(0.0) as f64);
                     let insert_spot = |x: f32| -> (usize, f32) {
@@ -984,7 +996,15 @@ impl App {
                                 self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
                             }
                             let from = from.filter(|_| !locked);
-                            if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
+                            if let Some(&(tid, _)) = from.and_then(|pos| title_rects.iter().rev().find(|r| r.1.contains(pos))) {
+                                if let Some(orig_start) = self.project.timeline.title(tid).and_then(|t| self.project.timeline.title_start(t)) {
+                                    self.tracks.title_drag = Some((tid, from.map_or(0.0, |p| p.x), orig_start, orig_start));
+                                    self.ti.selected = Some(tid);
+                                    if !self.tracks.multi.contains(&tid) {
+                                        self.tracks.multi.push(tid);
+                                    }
+                                }
+                            } else if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
                                 if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
                                     if let Some(orig_start) = self.project.timeline.connected_start(c) {
                                         self.tracks.drag = Some(tracks::LaneDrag {
@@ -1108,6 +1128,11 @@ impl App {
                                 picked.push(id);
                             }
                         }
+                        for &(tid, r) in &title_rects {
+                            if r.intersects(box_rect) && !picked.contains(&tid) {
+                                picked.push(tid);
+                            }
+                        }
                         self.tracks.multi = picked;
                         self.selected = self.tracks.multi.first().copied();
                         // Paint crisp marquee selection rectangle + live counter badge on top of clips
@@ -1192,12 +1217,19 @@ impl App {
                         p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
                         p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
                         let delta_secs = drag.target_time.secs() - drag.orig_start.secs();
-                        let multi_conn = self.tracks.multi.len() > 1
-                            && self.tracks.multi.contains(&drag.id)
-                            && !drag.from_a1
-                            && !drag.sound_part;
+                        let mut group_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&drag.id) {
+                            self.tracks.multi.clone()
+                        } else {
+                            vec![drag.id]
+                        };
+                        for peer in self.project.timeline.link_peers(drag.id) {
+                            if !group_ids.contains(&peer) {
+                                group_ids.push(peer);
+                            }
+                        }
+                        let multi_conn = group_ids.len() > 1 && !drag.from_a1 && !drag.sound_part;
                         if multi_conn {
-                            for &cid in &self.tracks.multi {
+                            for &cid in &group_ids {
                                 if cid == drag.id {
                                     continue;
                                 }
@@ -1212,6 +1244,16 @@ impl App {
                                             Pos2::new(x_of(shifted + c.duration), m_top + m_h),
                                         ).shrink2(Vec2::new(0.5, 2.0));
                                         p.rect_filled(m_ghost, 3.0, accent().linear_multiply(0.15));
+                                        p.rect_stroke(m_ghost, 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
+                                    }
+                                } else if let Some(ti) = self.project.timeline.title(cid) {
+                                    if let Some(orig_s) = self.project.timeline.title_start(ti) {
+                                        let shifted = Time::from_secs((orig_s.secs() + delta_secs).max(0.0));
+                                        let m_ghost = Rect::from_min_max(
+                                            Pos2::new(x_of(shifted), title_row.top() + 2.0),
+                                            Pos2::new(x_of(shifted + ti.duration), title_row.bottom() - 2.0),
+                                        );
+                                        p.rect_filled(m_ghost, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.25));
                                         p.rect_stroke(m_ghost, 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
                                     }
                                 }
@@ -1236,21 +1278,28 @@ impl App {
                                     self.detach_connected_audio(drag.id, drag.to, Some(drag.target_time));
                                 }
                             } else if multi_conn && delta_secs.abs() > 0.01 {
-                                let mut moves: Vec<(ClipId, Time)> = Vec::new();
-                                for &cid in &self.tracks.multi {
+                                let mut conn_moves: Vec<(ClipId, Time)> = Vec::new();
+                                let mut title_moves: Vec<(retrocut_core::titles::TitleId, Time)> = Vec::new();
+                                for &cid in &group_ids {
                                     if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
                                         if let Some(orig_s) = self.project.timeline.connected_start(c) {
-                                            let new_s = Time::from_secs((orig_s.secs() + delta_secs).max(0.0));
-                                            moves.push((cid, new_s));
+                                            conn_moves.push((cid, Time::from_secs((orig_s.secs() + delta_secs).max(0.0))));
+                                        }
+                                    } else if let Some(ti) = self.project.timeline.title(cid) {
+                                        if let Some(orig_s) = self.project.timeline.title_start(ti) {
+                                            title_moves.push((cid, Time::from_secs((orig_s.secs() + delta_secs).max(0.0))));
                                         }
                                     }
                                 }
-                                if !moves.is_empty() {
-                                    let count = moves.len();
+                                let count = conn_moves.len() + title_moves.len();
+                                if count > 0 {
                                     self.edit(&format!("Moved {count} clips"), |t| {
-                                        for &(cid, new_t) in &moves {
+                                        for &(cid, new_t) in &conn_moves {
                                             let lane_to = if cid == drag.id { drag.to } else { None };
                                             let _ = t.move_connected(cid, new_t, lane_to);
+                                        }
+                                        for &(tid, new_t) in &title_moves {
+                                            let _ = t.move_title(tid, new_t);
                                         }
                                         Ok(())
                                     });
@@ -1260,6 +1309,60 @@ impl App {
                                 if time_changed || drag.to.is_some() {
                                     self.edit("Moved clip", |t| t.move_connected(drag.id, drag.target_time, drag.to));
                                 }
+                            }
+                        }
+                    }
+                    if let Some((tid, start_x, orig_start, mut target_time)) = self.tracks.title_drag {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let dt = ((pos.x - start_x) / pps) as f64;
+                            target_time = Time::from_secs((orig_start.secs() + dt).max(0.0));
+                            self.tracks.title_drag = Some((tid, start_x, orig_start, target_time));
+                        }
+                        if let Some(ti) = self.project.timeline.title(tid) {
+                            let ghost = Rect::from_min_max(
+                                Pos2::new(x_of(target_time), title_row.top() + 2.0),
+                                Pos2::new(x_of(target_time + ti.duration), title_row.bottom() - 2.0),
+                            );
+                            p.rect_filled(ghost, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.35));
+                            p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                        }
+                        if !resp.dragged() {
+                            self.tracks.title_drag = None;
+                            let delta_secs = target_time.secs() - orig_start.secs();
+                            if delta_secs.abs() > 0.01 {
+                                let mut peers = self.project.timeline.link_peers(tid);
+                                if self.tracks.multi.contains(&tid) {
+                                    for &id in &self.tracks.multi {
+                                        if id != tid && !peers.contains(&id) {
+                                            peers.push(id);
+                                        }
+                                    }
+                                }
+                                let mut conn_moves = Vec::new();
+                                let mut title_moves = vec![(tid, target_time)];
+                                for cid in peers {
+                                    if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
+                                        if let Some(os) = self.project.timeline.connected_start(c) {
+                                            conn_moves.push((cid, Time::from_secs((os.secs() + delta_secs).max(0.0))));
+                                        }
+                                    } else if let Some(ti) = self.project.timeline.title(cid) {
+                                        if let Some(os) = self.project.timeline.title_start(ti) {
+                                            title_moves.push((cid, Time::from_secs((os.secs() + delta_secs).max(0.0))));
+                                        }
+                                    }
+                                }
+                                let count = conn_moves.len() + title_moves.len();
+                                let label = if count > 1 { format!("Moved {count} clips") } else { "Moved title".into() };
+                                self.edit(&label, |t| {
+                                    for &(cid, nt) in &conn_moves {
+                                        let _ = t.move_connected(cid, nt, None);
+                                    }
+                                    for &(t_id, nt) in &title_moves {
+                                        let _ = t.move_title(t_id, nt);
+                                    }
+                                    Ok(())
+                                });
                             }
                         }
                     }

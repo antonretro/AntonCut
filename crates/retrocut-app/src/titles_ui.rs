@@ -230,7 +230,7 @@ impl App {
 
     /// Titles in their row(s) above the tracks. Overlapping titles stack onto
     /// extra rows automatically so multiple title layers stay visible.
-    pub(crate) fn paint_title_row(&self, p: &egui::Painter, row: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>) -> Option<TitleId> {
+    pub(crate) fn paint_title_row(&self, p: &egui::Painter, row: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>, rects: &mut Vec<(TitleId, Rect)>) -> Option<TitleId> {
         p.rect_filled(row, 0.0, Color32::from_rgb(22, 20, 26));
         let tl = &self.project.timeline;
         let (rows, placed) = self.title_lane_layout();
@@ -243,10 +243,13 @@ impl App {
             let Some(start) = tl.title_start(t) else { continue };
             let top = row.top() + lane as f32 * lane_h;
             let r = Rect::from_min_max(Pos2::new(x_of(start), top + 2.0), Pos2::new(x_of(start + t.duration), top + lane_h - 2.0));
-            let on = self.ti.selected == Some(t.id);
+            rects.push((t.id, r));
+            let on = self.ti.selected == Some(t.id) || self.tracks.multi.contains(&t.id);
+            let linked = !tl.link_peers(t.id).is_empty();
             p.rect_filled(r, 3.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
             p.rect_stroke(r, 3.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
-            let label = format!("T  {}", t.text.replace('\n', " / "));
+            let prefix = if linked { "🔗 T  " } else { "T  " };
+            let label = format!("{prefix}{}", t.text.replace('\n', " / "));
             p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(r.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(10.5), Color32::WHITE);
             if click.is_some_and(|pos| r.contains(pos)) {
                 hit = Some(t.id);

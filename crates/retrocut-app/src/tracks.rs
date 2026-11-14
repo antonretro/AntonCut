@@ -434,6 +434,8 @@ pub struct State {
     pub layer_props: Option<Track>,
     /// A caption being retyped on the Captions sub-layer: (its line, text so far).
     pub caption_edit: Option<(retrocut_core::captions::Line, String)>,
+    /// A title pill being dragged horizontally on the Titles row: (id, start_x, orig_start, target_time).
+    pub title_drag: Option<(u64, f32, Time, Time)>,
 }
 
 impl Default for State {
@@ -458,6 +460,7 @@ impl Default for State {
             integrated_audio: true,
             layer_props: None,
             caption_edit: None,
+            title_drag: None,
         }
     }
 }
@@ -648,6 +651,37 @@ impl App {
                     self.delete_selected();
                     done = true;
                 }
+                let sel_count = self.tracks.multi.len();
+                let in_link = !self.project.timeline.link_peers(id).is_empty()
+                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                ui.separator();
+                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
+                    .on_disabled_hover_text("Select 2 or more clips (Box select or Shift+Click) to glue them together")
+                    .clicked()
+                {
+                    let ids = self.tracks.multi.clone();
+                    self.edit("Linked selected clips", |t| {
+                        t.link_selection(&ids);
+                        Ok(())
+                    });
+                    self.status = format!("Linked {} clips — moving any of them moves them together", ids.len());
+                    done = true;
+                }
+                if in_link && ui.button("Unlink / Unglue").clicked() {
+                    let mut ids = self.tracks.multi.clone();
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    self.edit("Unlinked clips", |t| {
+                        t.unlink_selection(&ids);
+                        Ok(())
+                    });
+                    done = true;
+                }
+                if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
+                    self.compound_selection();
+                    done = true;
+                }
                 let can_detach = self
                     .project
                     .timeline
@@ -800,6 +834,37 @@ impl App {
                 }
                 if ui.button("Delete   Del").clicked() {
                     self.delete_selected();
+                    done = true;
+                }
+                let sel_count = self.tracks.multi.len();
+                let in_link = !self.project.timeline.link_peers(id).is_empty()
+                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                ui.separator();
+                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
+                    .on_disabled_hover_text("Select 2 or more clips (Box select or Shift+Click) to glue them together")
+                    .clicked()
+                {
+                    let ids = self.tracks.multi.clone();
+                    self.edit("Linked selected clips", |t| {
+                        t.link_selection(&ids);
+                        Ok(())
+                    });
+                    self.status = format!("Linked {} clips — moving any of them moves them together", ids.len());
+                    done = true;
+                }
+                if in_link && ui.button("Unlink / Unglue").clicked() {
+                    let mut ids = self.tracks.multi.clone();
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    self.edit("Unlinked clips", |t| {
+                        t.unlink_selection(&ids);
+                        Ok(())
+                    });
+                    done = true;
+                }
+                if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
+                    self.compound_selection();
                     done = true;
                 }
                 let can_detach_conn = self

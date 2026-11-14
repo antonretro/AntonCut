@@ -163,6 +163,9 @@ pub struct Timeline {
     /// the timeline as scratchpad/boneyard but are omitted from export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_end: Option<Time>,
+    /// User-linked / glued clip groups (can mix storyline, connected, and titles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_groups: Vec<Vec<u64>>,
     next_id: ClipId,
 }
 
@@ -288,6 +291,59 @@ impl Timeline {
         tail.duration = loop_t;
         self.clips.push(tail);
         Ok(())
+    }
+
+    /// Link / glue any mix of clips (V1, V2+, A2+, Titles) so moving one moves
+    /// all of them together.
+    pub fn link_selection(&mut self, ids: &[u64]) {
+        if ids.len() < 2 {
+            return;
+        }
+        // Remove these ids from any older groups first, then form one group.
+        for g in &mut self.link_groups {
+            g.retain(|x| !ids.contains(x));
+        }
+        self.link_groups.retain(|g| g.len() >= 2);
+        let mut group = Vec::new();
+        for &id in ids {
+            if !group.contains(&id) {
+                group.push(id);
+            }
+            if let Some(c) = self.connected.iter_mut().find(|c| c.id == id) {
+                c.linked = true;
+            }
+        }
+        if group.len() >= 2 {
+            self.link_groups.push(group);
+        }
+    }
+
+    /// Unlink / unglue the given clips from their link group.
+    pub fn unlink_selection(&mut self, ids: &[u64]) {
+        for g in &mut self.link_groups {
+            g.retain(|x| !ids.contains(x));
+        }
+        self.link_groups.retain(|g| g.len() >= 2);
+        for &id in ids {
+            if let Some(c) = self.connected.iter_mut().find(|c| c.id == id) {
+                c.linked = false;
+            }
+        }
+    }
+
+    /// All clip/title IDs glued together with `id` (excluding `id` itself).
+    pub fn link_peers(&self, id: u64) -> Vec<u64> {
+        let mut peers = Vec::new();
+        for g in &self.link_groups {
+            if g.contains(&id) {
+                for &x in g {
+                    if x != id && !peers.contains(&x) {
+                        peers.push(x);
+                    }
+                }
+            }
+        }
+        peers
     }
 
     pub fn index_of(&self, id: ClipId) -> Result<usize, EditError> {
