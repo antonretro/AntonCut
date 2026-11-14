@@ -251,6 +251,37 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).id_salt(("inspector-scroll", kind)).show(ui, |ui| {
             egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                if let Selected::Clip(id) = sel {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .small_button("Copy Attributes")
+                            .on_hover_text("Copy Motion, Colour Look, FX and Audio from this clip (Ctrl+Alt+C)")
+                            .clicked()
+                        {
+                            self.copy_attributes(id);
+                        }
+                        let has_copied = self.lk.copied_attrs.is_some();
+                        let paste_tip = match &self.lk.copied_attrs {
+                            Some(a) => format!("Paste attributes from \"{}\" onto selected clip(s) (Ctrl+Alt+V)", a.from_name),
+                            None => "Copy a clip's attributes first (Ctrl+Alt+C)".into(),
+                        };
+                        if ui
+                            .add_enabled(has_copied, egui::Button::new("Paste Attributes").small())
+                            .on_hover_text(paste_tip)
+                            .clicked()
+                        {
+                            self.paste_attributes(Some(id));
+                        }
+                        for (i, label) in ["Motion", "Colour", "FX", "Audio"].into_iter().enumerate() {
+                            let mut on = self.lk.paste_flags[i];
+                            if ui.selectable_label(on, egui::RichText::new(label).small()).on_hover_text(format!("Include {label} when pasting attributes")).clicked() {
+                                on = !on;
+                                self.lk.paste_flags[i] = on;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
                 match (sel, tab) {
                     (Selected::Clip(id), Some(Tab::Video)) => self.motion_sections(ui, id, false),
                     (Selected::Clip(id), Some(Tab::Colour)) => self.look_sections(ui, id, false),

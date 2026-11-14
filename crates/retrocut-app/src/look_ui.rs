@@ -20,10 +20,6 @@ pub struct ScopeData {
 }
 
 impl ScopeData {
-    pub fn from_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<Self> {
-        Self::from_rgba_params(w, h, rgba, None)
-    }
-
     pub fn from_rgba_params(w: u32, h: u32, rgba: &[u8], params: Option<&crate::gpu_grade::Params>) -> Option<Self> {
         if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
             return None;
@@ -70,12 +66,24 @@ impl ScopeData {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone)]
+pub struct CopiedAttributes {
+    pub from_name: String,
+    pub motion: retrocut_core::Motion,
+    pub grade: Grade,
+    pub effects: Vec<retrocut_core::Effect>,
+    pub sound: retrocut_core::Sound,
+}
+
 pub struct State {
     /// The timeline before a run of slider drags, recorded as one undo step.
     before: Option<Timeline>,
     /// Copied grade, for Paste.
     copied: Option<Grade>,
+    /// Full copied clip attributes (Motion + Colour Look + FX + Sound).
+    pub copied_attrs: Option<CopiedAttributes>,
+    /// Which attribute groups to paste: `[motion, grade, effects, sound]`.
+    pub paste_flags: [bool; 4],
     /// Show the clips without their grades (before / after).
     pub compare: bool,
     /// Curve being edited: 0 master, 1 red, 2 green, 3 blue.
@@ -94,6 +102,26 @@ pub struct State {
     pub live_target: Option<(ClipId, retrocut_core::Time, retrocut_core::Time)>,
     /// (rev, clip, page-ok) the target was worked out for.
     live_key: Option<(u64, ClipId)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            before: None,
+            copied: None,
+            copied_attrs: None,
+            paste_flags: [true, true, true, true],
+            compare: false,
+            curve_ch: 0,
+            curve_drag: None,
+            range: 0,
+            picture: None,
+            scope: None,
+            live: Default::default(),
+            live_target: None,
+            live_key: None,
+        }
+    }
 }
 
 const CURVE_NAMES: [(&str, Color32); 4] = [
@@ -296,6 +324,73 @@ impl App {
     fn clip_name(&self, id: ClipId) -> String {
         let tl = &self.project.timeline;
         tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())).unwrap_or_default()
+    }
+
+    /// Copy all styling attributes (Motion, Colour Look, FX, Sound) from clip `id`.
+    pub(crate) fn copy_attributes(&mut self, id: ClipId) {
+        let tl = &self.project.timeline;
+        let from_name = self.clip_name(id);
+        let motion = tl.motion(id).cloned().unwrap_or_default();
+        let grade = tl.grade(id).cloned().unwrap_or_default();
+        let effects = tl.effects(id).cloned().unwrap_or_default();
+        let sound = tl.sound(id).cloned().unwrap_or_default();
+        self.lk.copied = Some(grade.clone());
+        self.lk.copied_attrs = Some(CopiedAttributes {
+            from_name: from_name.clone(),
+            motion,
+            grade,
+            effects,
+            sound,
+        });
+        self.status = format!("Copied attributes from \"{from_name}\" (Ctrl+Alt+V to paste)");
+    }
+
+    /// Paste the copied attributes onto all currently selected clips (or `fallback` if none).
+    pub(crate) fn paste_attributes(&mut self, fallback: Option<ClipId>) {
+        let Some(attrs) = self.lk.copied_attrs.clone() else {
+            self.status = "Copy a clip's attributes first (Ctrl+Alt+C)".into();
+            return;
+        };
+        let mut targets = self.selection();
+        if targets.is_empty() {
+            if let Some(id) = fallback.or_else(|| self.look_target()) {
+                targets.push(id);
+            }
+        }
+        if targets.is_empty() {
+            self.status = "Select one or more clips to paste attributes onto.".into();
+            return;
+        }
+        let [do_motion, do_grade, do_fx, do_sound] = self.lk.paste_flags;
+        let count = targets.len();
+        self.edit(
+            &format!("Pasted attributes to {} clip{}", count, if count == 1 { "" } else { "s" }),
+            |t| {
+                for &id in &targets {
+                    if do_motion {
+                        if let Some(m) = t.motion_mut(id) {
+                            *m = attrs.motion.clone();
+                        }
+                    }
+                    if do_grade {
+                        if let Some(g) = t.grade_mut(id) {
+                            *g = attrs.grade.clone();
+                        }
+                    }
+                    if do_fx {
+                        if let Some(fx) = t.effects_mut(id) {
+                            *fx = attrs.effects.clone();
+                        }
+                    }
+                    if do_sound {
+                        if let Some(s) = t.sound_mut(id) {
+                            *s = attrs.sound.clone();
+                        }
+                    }
+                }
+                Ok(())
+            },
+        );
     }
 
     /// A small change to a grade; a run of them is one undo step.

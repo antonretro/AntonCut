@@ -619,6 +619,17 @@ impl App {
                     self.group_selection();
                     done = true;
                 }
+                if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {
+                    self.copy_attributes(id);
+                    done = true;
+                }
+                if ui
+                    .add_enabled(self.lk.copied_attrs.is_some(), egui::Button::new("Paste Attributes   Ctrl+Alt+V"))
+                    .clicked()
+                {
+                    self.paste_attributes(Some(id));
+                    done = true;
+                }
                 if ui.button("Show in the Inspector").clicked() {
                     self.click_clip(Some(id), false);
                     self.t.selected = None;
@@ -645,6 +656,17 @@ impl App {
                     .clicked()
                 {
                     self.split_clip_or_playhead(Some(id), self.playhead);
+                    done = true;
+                }
+                if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {
+                    self.copy_attributes(id);
+                    done = true;
+                }
+                if ui
+                    .add_enabled(self.lk.copied_attrs.is_some(), egui::Button::new("Paste Attributes   Ctrl+Alt+V"))
+                    .clicked()
+                {
+                    self.paste_attributes(Some(id));
                     done = true;
                 }
                 if ui.button("Delete   Del").clicked() {

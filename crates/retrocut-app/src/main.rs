@@ -1147,15 +1147,25 @@ impl App {
             self.lk.compare = !self.lk.compare;
             self.rev += 1;
         }
-        let (group, link, fit, transition) = ctx.input(|i| {
+        let (group, link, fit, transition, copy_attrs, paste_attrs) = ctx.input(|i| {
             let m = i.modifiers;
             (
                 !m.command && !m.alt && i.key_pressed(Key::G),
                 m.command && m.alt && i.key_pressed(Key::L),
                 m.shift && !m.command && i.key_pressed(Key::Z),
                 m.command && !m.shift && i.key_pressed(Key::T),
+                m.command && m.alt && i.key_pressed(Key::C),
+                m.command && m.alt && i.key_pressed(Key::V),
             )
         });
+        if copy_attrs {
+            if let Some(id) = self.selected.or_else(|| self.look_target()) {
+                self.copy_attributes(id);
+            }
+        }
+        if paste_attrs {
+            self.paste_attributes(self.selected);
+        }
         if transition {
             self.add_default_transition();
         }
