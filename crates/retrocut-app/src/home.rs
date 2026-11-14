@@ -481,16 +481,26 @@ impl App {
             .fixed_pos(offset.to_pos2())
             .show(ctx, |ui| {
                 egui::Frame::new().fill(BG1).stroke(Stroke::new(1.5_f32, accent())).corner_radius(8.0).inner_margin(16.0).show(ui, |ui| {
-                    ui.set_width(320.0);
-                    ui.label(egui::RichText::new(format!("{} of {}", step + 1, TOUR.len())).small().color(DIM));
-                    ui.label(egui::RichText::new(title).size(16.0).strong().color(Color32::WHITE));
-                    ui.add_space(4.0);
-                    ui.label(text);
+                    ui.set_width(350.0);
+                    ui.horizontal(|ui| {
+                        if !self.x.settings.hide_retro_buddy {
+                            self.paint_retro_buddy(ui, ctx, 64.0);
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("{} of {}", step + 1, TOUR.len())).small().color(DIM));
+                            ui.label(egui::RichText::new(title).size(16.0).strong().color(Color32::WHITE));
+                            ui.add_space(4.0);
+                            ui.label(text);
+                        });
+                    });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let last = step + 1 == TOUR.len();
                         if ui.add(egui::Button::new(egui::RichText::new(if last { "Done" } else { "Next" }).color(Color32::WHITE)).fill(accent().linear_multiply(0.85))).clicked() {
                             next = if last { None } else { Some(step + 1) };
+                            if !self.x.settings.hide_retro_buddy {
+                                retrocut_playback::audio::play_retro_chime("joycon", self.monitor_vol);
+                            }
                         }
                         if step > 0 && ui.button("Back").clicked() {
                             next = Some(step - 1);
@@ -511,9 +521,16 @@ impl App {
 
     pub(crate) fn help_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Help", |ui| {
+            if ui.button("📘 Learn & Interactive Docs   F1").clicked() {
+                ui.close_menu();
+                self.learn.open = true;
+            }
             if ui.button("Getting started tour").clicked() {
                 ui.close_menu();
                 self.start_tour();
+                if !self.x.settings.hide_retro_buddy {
+                    retrocut_playback::audio::play_retro_chime("xp_ding", self.monitor_vol);
+                }
             }
             if ui.button("Keyboard shortcuts").clicked() {
                 ui.close_menu();

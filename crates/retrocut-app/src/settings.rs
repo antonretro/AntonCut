@@ -35,6 +35,14 @@ pub struct Settings {
     pub accent: Option<[u8; 3]>,
     /// The folder the last video was exported to; the Ship page starts there.
     pub export_dir: Option<PathBuf>,
+    /// UI animation speed multiplier (None = 1.0 smooth, Some(0.0) = instant).
+    pub ui_animation_scale: Option<f32>,
+    /// Hide the low-poly Retro Buddy assistant during tours/docs.
+    pub hide_retro_buddy: bool,
+    /// Default viewer preview quality: 0 = Fast (540p), 1 = High (720p), 2 = Full (Native).
+    pub default_preview_quality: u8,
+    /// Cross-track vertical drag lock deadzone in pixels (None = 32 px).
+    pub default_cross_track_lock_px: Option<f32>,
 }
 
 fn home(var: &str) -> Option<PathBuf> {

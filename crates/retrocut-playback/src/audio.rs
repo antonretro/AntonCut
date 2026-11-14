@@ -554,3 +554,55 @@ pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
     let samples = synth_y2k_startup_song(rate);
     write_stereo_wav(path, rate, &samples)
 }
+
+/// Non-blocking one-shot retro UI/assistant chime using `cpal` on a background thread.
+pub fn play_retro_chime(kind: &str, volume: f32) {
+    let kind = kind.to_string();
+    let vol = volume.clamp(0.0, 1.0) * 0.35;
+    if vol <= 0.001 {
+        return;
+    }
+    std::thread::spawn(move || {
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        let host = cpal::default_host();
+        let Some(dev) = host.default_output_device() else { return };
+        let Ok(cfg) = dev.default_output_config() else { return };
+        let rate = cfg.sample_rate().0;
+        let channels = cfg.channels() as usize;
+        let samples = synth_retro_sfx(&kind, rate);
+        let frames = samples.len() / 2;
+        let mut cursor = 0usize;
+        let stream = dev.build_output_stream(
+            &cfg.into(),
+            move |data: &mut [f32], _| {
+                for frame in data.chunks_mut(channels) {
+                    if cursor < frames {
+                        let l = samples[cursor * 2] * vol;
+                        let r = samples[cursor * 2 + 1] * vol;
+                        if channels >= 2 {
+                            frame[0] = l;
+                            frame[1] = r;
+                            for ch in &mut frame[2..] {
+                                *ch = (l + r) * 0.5;
+                            }
+                        } else if channels == 1 {
+                            frame[0] = (l + r) * 0.5;
+                        }
+                        cursor += 1;
+                    } else {
+                        for ch in frame {
+                            *ch = 0.0;
+                        }
+                    }
+                }
+            },
+            |_| {},
+            None,
+        );
+        if let Ok(stream) = stream {
+            let _ = stream.play();
+            let ms = ((frames as f64 / rate as f64) * 1000.0) as u64 + 80;
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    });
+}

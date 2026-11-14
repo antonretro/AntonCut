@@ -7,6 +7,8 @@
 
 mod autosave;
 mod backgrounds_ui;
+mod learn_ui;
+mod presets_ui;
 mod captions_ui;
 mod capture_ui;
 mod check_ui;
@@ -112,6 +114,45 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum PreviewQuality {
+    #[default]
+    Fast,
+    High,
+    Full,
+}
+
+impl PreviewQuality {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::High => "720p",
+            Self::Full => "Full",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ViewerScale {
+    Fit,
+    Percent(f32),
+}
+
+impl Default for ViewerScale {
+    fn default() -> Self {
+        Self::Fit
+    }
+}
+
+impl ViewerScale {
+    fn label(self) -> String {
+        match self {
+            Self::Fit => "Fit".into(),
+            Self::Percent(p) => format!("{:.0}%", p * 100.0),
+        }
+    }
+}
+
 type Probed = Result<MediaItem, (PathBuf, String)>;
 
 struct App {
@@ -178,6 +219,15 @@ struct App {
     ti: titles_ui::State,
     /// Backgrounds tab (see `backgrounds_ui.rs`).
     bg: backgrounds_ui::State,
+    /// Saved Element Presets and Isolated Preset Editor (see `presets_ui.rs`).
+    presets: presets_ui::State,
+    /// Interactive Learn & Documentation Hub + Retro Buddy (see `learn_ui.rs`).
+    learn: learn_ui::State,
+    preview_quality: PreviewQuality,
+    viewer_scale: ViewerScale,
+    viewer_fullscreen: bool,
+    confirm_close: bool,
+    allow_close: bool,
     /// FX tab and effect edits (see `fx_ui.rs`).
     fx: fx_ui::State,
     /// The Look page: grades (see `look_ui.rs`).
@@ -335,6 +385,13 @@ fn main() -> eframe::Result {
                 h: Default::default(),
                 ti: Default::default(),
                 bg: Default::default(),
+            presets: Default::default(),
+            learn: Default::default(),
+            preview_quality: PreviewQuality::Fast,
+            viewer_scale: ViewerScale::Fit,
+            viewer_fullscreen: false,
+            confirm_close: false,
+            allow_close: false,
                 fx: Default::default(),
                 lk: Default::default(),
                 sd: Default::default(),
@@ -1266,9 +1323,16 @@ impl App {
     /// before / after is showing the original.
     fn view_plan(&self) -> retrocut_playback::Plan {
         let mut plan = retrocut_playback::plan(&self.project);
+        let fmt = self.project.format();
+        plan.size = match self.preview_quality {
+            PreviewQuality::Fast => plan.size,
+            PreviewQuality::High => retrocut_playback::decode::fit_inside(fmt.width, fmt.height, (1280, 720)),
+            PreviewQuality::Full => (fmt.width.max(16), fmt.height.max(16)),
+        };
+        let use_proxy = self.preview_quality == PreviewQuality::Fast;
         let live_span = self.lk.live_target.map(|(_, a, b)| (a, b));
         let swap_proxy = |s: &mut retrocut_playback::VideoSource| {
-            if !s.still {
+            if use_proxy && !s.still {
                 if let Some(proxy) = retrocut_media::cache::existing_proxy(&s.path) {
                     s.path = proxy;
                 }
@@ -1776,6 +1840,9 @@ impl App {
             ui.horizontal(|ui| {
                 self.file_menu(ui, ctx);
                 self.help_menu(ui);
+                if ui.button("📘 Learn").on_hover_text("Open Interactive Documentation & Guided Tours (F1)").clicked() {
+                    self.learn.open = true;
+                }
                 let (search, _) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::hover());
                 if icon_at(ui, search, "command-search", Icon::Search, &format!("Search every command   {}", commands::SEARCH_KEYS), true, self.cmds.open) {
                     self.cmds.show();
@@ -1873,22 +1940,29 @@ impl App {
                     Color32::from_gray(90),
                 );
             }
+            let active_idx = Page::ALL.iter().position(|(p, _, _)| *p == self.page).unwrap_or(0) as f32;
+            let anim_idx = ctx.animate_value_with_time(ui.id().with("page_slide_idx"), active_idx, 0.18);
+            let slide_tile = Rect::from_min_size(
+                Pos2::new(x0 + anim_idx * tab, bar.top()),
+                Vec2::new(tab, bar.height()),
+            ).shrink2(Vec2::new(3.0, 0.0));
+            p.rect_filled(slide_tile, 3.0, accent().linear_multiply(0.11));
+            p.rect_filled(Rect::from_min_size(slide_tile.min, Vec2::new(slide_tile.width(), 2.5)), 1.0, accent());
+
             for (i, (page, name, _)) in Page::ALL.into_iter().enumerate() {
                 let rect = Rect::from_min_size(Pos2::new(x0 + i as f32 * tab, bar.top()), Vec2::new(tab, bar.height()));
                 let resp = ui.interact(rect, ui.id().with(("page", i)), Sense::click());
                 let on = self.page == page;
-                let colour = if on { Color32::WHITE } else if resp.hovered() { TEXT } else { DIM };
-                if on {
-                    // A faint accent wash under a solid accent bar, so the
-                    // current page reads at a glance.
-                    let tile = rect.shrink2(Vec2::new(3.0, 0.0));
-                    p.rect_filled(tile, 0.0, accent().linear_multiply(0.10));
-                    p.rect_filled(Rect::from_min_size(tile.min, Vec2::new(tile.width(), 2.5)), 0.0, accent());
-                } else if resp.hovered() {
-                    p.rect_filled(rect.shrink2(Vec2::new(3.0, 0.0)), 0.0, theme::HOVER);
+                let active_t = ctx.animate_bool_with_time(ui.id().with(("page_on", i)), on, 0.16);
+                let hover_t = ctx.animate_bool_with_time(ui.id().with(("page_hov", i)), resp.hovered() && !on, 0.14);
+                if hover_t > 0.01 {
+                    p.rect_filled(rect.shrink2(Vec2::new(3.0, 0.0)), 3.0, theme::HOVER.linear_multiply(hover_t));
                 }
+                let base_col = DIM.lerp_to_gamma(TEXT, hover_t);
+                let colour = base_col.lerp_to_gamma(Color32::WHITE, active_t);
+                let icon_col = base_col.lerp_to_gamma(accent(), active_t);
                 let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
-                paint_icon(&p, page.icon(), icon, if on { accent() } else { colour });
+                paint_icon(&p, page.icon(), icon, icon_col);
                 p.text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, FontId::proportional(10.5), colour);
                 if resp.clicked() {
                     self.page = page;
@@ -1911,6 +1985,84 @@ impl App {
             let card_h = thumb_h + 20.0;
 
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Saved Element Presets (user-created reusable configured clips)
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Saved Presets").color(TEXT).strong());
+                    if let Some(sel_id) = self.selected {
+                        if self.project.timeline.clips.iter().any(|c| c.id == sel_id)
+                            || self.project.timeline.connected.iter().any(|c| c.id == sel_id)
+                        {
+                            if ui.small_button("★ Save Selected").on_hover_text("Save the selected clip (with all its scale, position, key, shadow, color & audio) as a reusable Element Preset").clicked() {
+                                self.open_save_preset_modal(sel_id);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                if self.presets.presets.is_empty() {
+                    ui.label(egui::RichText::new("No saved presets yet. Right-click any configured clip on the timeline → \"★ Save as Element Preset...\"").small().color(DIM));
+                } else {
+                    let presets_snapshot = self.presets.presets.clone();
+                    let mut insert_id: Option<String> = None;
+                    let mut edit_id: Option<String> = None;
+                    let mut delete_id: Option<String> = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(spacing);
+                        for preset in &presets_snapshot {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                            let p = ui.painter();
+                            let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
+                            p.rect_filled(thumb, 4.0, Color32::from_rgb(36, 28, 56));
+                            let fx_count = preset.effects.iter().filter(|e| e.on).count();
+                            let badge = if fx_count > 0 {
+                                format!("★ {} FX", fx_count)
+                            } else {
+                                "★ PRESET".to_string()
+                            };
+                            p.text(thumb.center(), Align2::CENTER_CENTER, badge, FontId::proportional(10.5), Color32::from_rgb(206, 178, 255));
+                            p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { Color32::from_rgb(112, 82, 185) }), StrokeKind::Inside);
+
+                            // Small "✎" edit button in top-right of thumbnail
+                            let edit_rect = Rect::from_min_size(Pos2::new(thumb.right() - 22.0, thumb.top() + 4.0), Vec2::new(18.0, 16.0));
+                            let edit_resp = ui.interact(edit_rect, ui.id().with(("edit_preset_btn", &preset.id)), Sense::click());
+                            p.rect_filled(edit_rect, 3.0, if edit_resp.hovered() { Color32::from_rgb(112, 82, 185) } else { Color32::from_rgba_unmultiplied(15, 15, 22, 200) });
+                            p.text(edit_rect.center(), Align2::CENTER_CENTER, "✎", FontId::proportional(10.0), Color32::WHITE);
+
+                            p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, &preset.name, FontId::proportional(10.5), TEXT);
+                            if edit_resp.on_hover_text("Open in Preset Editor (updates all instances when saved)").clicked() {
+                                edit_id = Some(preset.id.clone());
+                            } else if resp.clone().on_hover_text("Click to add preset onto V2 at playhead • Right-click to Edit/Delete").clicked() {
+                                insert_id = Some(preset.id.clone());
+                            }
+                            resp.context_menu(|ui| {
+                                if ui.button("Add at Playhead").clicked() {
+                                    insert_id = Some(preset.id.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("✎ Edit Preset (Sync All Instances)").clicked() {
+                                    edit_id = Some(preset.id.clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Delete Preset").clicked() {
+                                    delete_id = Some(preset.id.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
+                    if let Some(pid) = insert_id {
+                        self.insert_element_preset(&pid, self.playhead, None);
+                    }
+                    if let Some(pid) = edit_id {
+                        self.enter_preset_editor(&pid);
+                    }
+                    if let Some(pid) = delete_id {
+                        self.delete_element_preset(&pid);
+                    }
+                }
+                ui.add_space(10.0);
+
                 ui.label(egui::RichText::new("Channel & Overlays").color(TEXT).strong());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
@@ -2352,23 +2504,102 @@ impl App {
         let head = strip(ui, 24.0, BG1);
         let p = ui.painter().clone();
         p.text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, under.unwrap_or_else(|| "Timeline".into()), FontId::proportional(11.5), TEXT);
+        // Right-aligned viewer controls: Format · Quality · Scale · Fullscreen
+        let fs_btn = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(24.0, 20.0));
+        let scale_btn = Rect::from_min_size(Pos2::new(fs_btn.left() - 52.0, head.top() + 2.0), Vec2::new(48.0, 20.0));
+        let qual_btn = Rect::from_min_size(Pos2::new(scale_btn.left() - 54.0, head.top() + 2.0), Vec2::new(50.0, 20.0));
         p.text(
-            head.right_center() - Vec2::new(10.0, 0.0),
+            Pos2::new(qual_btn.left() - 10.0, head.center().y),
             Align2::RIGHT_CENTER,
-            format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound device" }),
+            format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound" }),
             FontId::proportional(11.0),
             DIM,
         );
+        // Quality pill
+        let q_resp = ui.interact(qual_btn, ui.id().with("viewer_qual"), Sense::click());
+        p.rect_filled(qual_btn, 3.0, if self.preview_quality != PreviewQuality::Fast { accent().linear_multiply(0.22) } else if q_resp.hovered() { theme::HOVER } else { BG2 });
+        p.rect_stroke(qual_btn, 3.0, Stroke::new(1.0_f32, if self.preview_quality != PreviewQuality::Fast { accent() } else { LINE }), StrokeKind::Inside);
+        p.text(qual_btn.center(), Align2::CENTER_CENTER, self.preview_quality.label(), FontId::proportional(10.0), TEXT);
+        if q_resp.on_hover_text("Preview resolution: click to cycle Fast (540p) → 720p → Full (native)").clicked() {
+            self.preview_quality = match self.preview_quality {
+                PreviewQuality::Fast => PreviewQuality::High,
+                PreviewQuality::High => PreviewQuality::Full,
+                PreviewQuality::Full => PreviewQuality::Fast,
+            };
+            self.rev += 1;
+            self.status = format!("Preview quality: {}", self.preview_quality.label());
+        }
+        // Scale pill
+        let s_resp = ui.interact(scale_btn, ui.id().with("viewer_scale"), Sense::click());
+        p.rect_filled(scale_btn, 3.0, if self.viewer_scale != ViewerScale::Fit { accent().linear_multiply(0.22) } else if s_resp.hovered() { theme::HOVER } else { BG2 });
+        p.rect_stroke(scale_btn, 3.0, Stroke::new(1.0_f32, if self.viewer_scale != ViewerScale::Fit { accent() } else { LINE }), StrokeKind::Inside);
+        p.text(scale_btn.center(), Align2::CENTER_CENTER, self.viewer_scale.label(), FontId::proportional(10.0), TEXT);
+        if s_resp.on_hover_text("Viewer zoom scale: click to cycle Fit → 50% → 100% → 200%").clicked() {
+            self.viewer_scale = match self.viewer_scale {
+                ViewerScale::Fit => ViewerScale::Percent(0.5),
+                ViewerScale::Percent(x) if (x - 0.5).abs() < 0.05 => ViewerScale::Percent(1.0),
+                ViewerScale::Percent(x) if (x - 1.0).abs() < 0.05 => ViewerScale::Percent(2.0),
+                _ => ViewerScale::Fit,
+            };
+        }
+        // Fullscreen pill
+        let fs_resp = ui.interact(fs_btn, ui.id().with("viewer_fs"), Sense::click());
+        p.rect_filled(fs_btn, 3.0, if self.viewer_fullscreen { accent().linear_multiply(0.30) } else if fs_resp.hovered() { theme::HOVER } else { BG2 });
+        p.rect_stroke(fs_btn, 3.0, Stroke::new(1.0_f32, if self.viewer_fullscreen { accent() } else { LINE }), StrokeKind::Inside);
+        p.text(fs_btn.center(), Align2::CENTER_CENTER, if self.viewer_fullscreen { "✕" } else { "⛶" }, FontId::proportional(11.5), TEXT);
+        if fs_resp.on_hover_text("Toggle Fullscreen Preview (F11 or Esc to exit)").clicked() {
+            self.viewer_fullscreen = !self.viewer_fullscreen;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::F11)) || (self.viewer_fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.viewer_fullscreen = !self.viewer_fullscreen;
+        }
 
-        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ui.available_height() - 36.0).max(40.0)), Sense::hover());
+        let (area, area_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ui.available_height() - 36.0).max(40.0)), Sense::click());
+        area_resp.context_menu(|ui| {
+            ui.label(egui::RichText::new("Viewer Scale").small().color(DIM));
+            if ui.selectable_label(self.viewer_scale == ViewerScale::Fit, "Fit to Window").clicked() {
+                self.viewer_scale = ViewerScale::Fit;
+                ui.close_menu();
+            }
+            for (label, pct) in [("50%", 0.5_f32), ("100% (1:1 Pixels)", 1.0), ("200%", 2.0)] {
+                if ui.selectable_label(self.viewer_scale == ViewerScale::Percent(pct), label).clicked() {
+                    self.viewer_scale = ViewerScale::Percent(pct);
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Preview Resolution").small().color(DIM));
+            for (q, label) in [
+                (PreviewQuality::Fast, "Fast (Proxy / 540p)"),
+                (PreviewQuality::High, "High (720p)"),
+                (PreviewQuality::Full, "Full (Native 1080p+)"),
+            ] {
+                if ui.selectable_label(self.preview_quality == q, label).clicked() {
+                    self.preview_quality = q;
+                    self.rev += 1;
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if ui.button(if self.viewer_fullscreen { "Exit Fullscreen   Esc" } else { "⛶ Fullscreen Preview   F11" }).clicked() {
+                self.viewer_fullscreen = !self.viewer_fullscreen;
+                ui.close_menu();
+            }
+        });
         p.rect_filled(area, 0.0, BG0);
         let avail = area.shrink(10.0);
-        let (w, h) = if avail.width() / avail.height() > f.aspect() {
-            (avail.height() * f.aspect(), avail.height())
-        } else {
-            (avail.width(), avail.width() / f.aspect())
+        let (w, h) = match self.viewer_scale {
+            ViewerScale::Fit => {
+                if avail.width() / avail.height() > f.aspect() {
+                    (avail.height() * f.aspect(), avail.height())
+                } else {
+                    (avail.width(), avail.width() / f.aspect())
+                }
+            }
+            ViewerScale::Percent(pct) => (f.width as f32 * pct, f.height as f32 * pct),
         };
         let canvas = Rect::from_center_size(avail.center(), Vec2::new(w, h));
+        let p = p.with_clip_rect(area);
         p.rect_filled(canvas, 0.0, Color32::BLACK);
         let has_backdrop = if let Some(tex) = self.x.backdrop_texture() {
             paint_cover(&p, tex, canvas);
@@ -2645,13 +2876,19 @@ impl eframe::App for App {
         )));
 
         self.top_bar(ctx);
+        if self.presets.editor.is_some() {
+            egui::TopBottomPanel::top("preset_editor_banner")
+                .frame(egui::Frame::new().fill(BG1))
+                .show(ctx, |ui| self.preset_editor_banner(ui));
+        }
         self.bottom_bar(ctx);
+        self.save_preset_modal_ui(ctx);
         self.resolve_windows(ctx);
         self.capture_windows(ctx);
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {
-                if self.show_pool {
+                if !self.viewer_fullscreen && self.show_pool {
                     let pool = egui::SidePanel::left("pool")
                         .frame(flat(BG1))
                         .default_width(290.0)
@@ -2674,28 +2911,30 @@ impl eframe::App for App {
                         });
                     self.h.areas.insert("pool", pool.response.rect);
                 }
-                if self.inspector_wanted() {
+                if !self.viewer_fullscreen && self.inspector_wanted() {
                     egui::SidePanel::right("inspector")
                         .frame(flat(BG1))
                         .default_width(340.0)
                         .width_range(300.0..=500.0)
                         .show(ctx, |ui| self.inspector(ui));
                 }
-                if self.s.show {
+                if !self.viewer_fullscreen && self.s.show {
                     egui::SidePanel::right("sections")
                         .frame(flat(BG1))
                         .default_width(250.0)
                         .width_range(180.0..=420.0)
                         .show(ctx, |ui| self.sections_panel(ui));
                 }
-                let timeline = egui::TopBottomPanel::bottom("timeline")
-                    .frame(flat(BG0))
-                    .resizable(true)
-                    .default_height(300.0)
-                    .min_height(220.0)
-                    .show(ctx, |ui| self.timeline(ui));
+                if !self.viewer_fullscreen {
+                    let timeline = egui::TopBottomPanel::bottom("timeline")
+                        .frame(flat(BG0))
+                        .resizable(true)
+                        .default_height(300.0)
+                        .min_height(220.0)
+                        .show(ctx, |ui| self.timeline(ui));
+                    self.h.areas.insert("timeline", timeline.response.rect);
+                }
                 let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
-                self.h.areas.insert("timeline", timeline.response.rect);
                 self.h.areas.insert("viewer", viewer.response.rect);
             }
             Page::Look => {
@@ -2758,6 +2997,48 @@ impl eframe::App for App {
         }
 
         self.help_windows(ctx);
+        self.learn_window(ctx);
+        self.active_guide_overlay(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if self.confirm_close {
+            let mut close_now = false;
+            let mut stay = false;
+            egui::Window::new("Close AntonCut?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.set_min_width(300.0);
+                    if self.presets.editor.is_some() {
+                        ui.label("You are currently in the Preset Editor. Closing now will discard unapplied preset edits.");
+                    } else if self.dirty {
+                        ui.label("Are you sure you want to close AntonCut? Your latest project changes will be saved.");
+                    } else {
+                        ui.label("Are you sure you want to exit AntonCut?");
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let exit_btn = egui::Button::new(egui::RichText::new("Exit AntonCut").strong().color(Color32::WHITE))
+                            .fill(accent().linear_multiply(0.9));
+                        if ui.add(exit_btn).clicked() {
+                            close_now = true;
+                        }
+                        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            stay = true;
+                        }
+                    });
+                });
+            if close_now {
+                self.confirm_close = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if stay {
+                self.confirm_close = false;
+            }
+        }
         self.history_window(ctx);
         self.versions_window(ctx);
         self.autosave(ctx);

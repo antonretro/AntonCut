@@ -166,6 +166,9 @@ pub struct Timeline {
     /// User-linked / glued clip groups (can mix storyline, connected, and titles).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_groups: Vec<Vec<u64>>,
+    /// Maps clip IDs to the Element Preset ID they came from (for syncing preset edits).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub preset_links: std::collections::BTreeMap<ClipId, String>,
     next_id: ClipId,
 }
 

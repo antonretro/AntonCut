@@ -36,23 +36,148 @@ impl App {
         if !open {
             return;
         }
-        egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                self.prefs_general(ui);
-                self.prefs_appearance(ui, ctx);
-                self.prefs_saving(ui);
-                self.prefs_library(ui, ctx);
+        let tab_id = egui::Id::new("prefs_active_tab");
+        let mut tab: usize = ctx.data_mut(|d| *d.get_temp_mut_or_default(tab_id));
+        const TABS: [&str; 5] = [
+            "General & Saving",
+            "Timeline & Presets",
+            "Playback & Viewer",
+            "Appearance & Buddy",
+            "Shortcuts",
+        ];
 
-                heading(ui, "Updates");
-                crate::updates::update_checkboxes(ui, &mut self.x.settings);
-
-                heading(ui, "Keyboard");
-                if ui.button("Show keyboard shortcuts").clicked() {
-                    self.h.keys = true;
-                }
+        egui::Window::new("Preferences")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(580.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(150.0);
+                        for (i, label) in TABS.iter().enumerate() {
+                            if ui.selectable_label(tab == i, *label).clicked() {
+                                tab = i;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_min_width(390.0);
+                        egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| match tab {
+                            0 => {
+                                self.prefs_general(ui);
+                                self.prefs_saving(ui);
+                                self.prefs_library(ui, ctx);
+                                heading(ui, "Updates");
+                                crate::updates::update_checkboxes(ui, &mut self.x.settings);
+                            }
+                            1 => self.prefs_timeline_and_presets(ui),
+                            2 => self.prefs_playback(ui),
+                            3 => self.prefs_appearance(ui, ctx),
+                            _ => self.prefs_shortcuts(ui),
+                        });
+                    });
+                });
             });
-        });
+        ctx.data_mut(|d| d.insert_temp(tab_id, tab));
         self.h.prefs = open;
+    }
+
+    fn prefs_timeline_and_presets(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Timeline Behaviour");
+        let mut lock_px = self.x.settings.default_cross_track_lock_px.unwrap_or(32.0);
+        ui.horizontal(|ui| {
+            ui.label("Vertical cross-track alignment lock:");
+            if ui.add(egui::Slider::new(&mut lock_px, 0.0..=80.0).suffix(" px")).on_hover_text("How far horizontally you must drag before a clip unlocks from its time column when moving between tracks").changed() {
+                self.x.settings.default_cross_track_lock_px = Some(lock_px);
+                self.x.settings.save();
+            }
+        });
+        ui.add_space(4.0);
+
+        heading(ui, "Saved Element Presets");
+        if self.presets.presets.is_empty() {
+            ui.label(egui::RichText::new("No saved Element Presets yet. Right-click any clip on the timeline → \"★ Save as Element Preset...\"").small().color(DIM));
+        } else {
+            let list = self.presets.presets.clone();
+            let mut edit_id: Option<String> = None;
+            let mut del_id: Option<String> = None;
+            for p in &list {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("★ {}", p.name)).strong());
+                    ui.label(egui::RichText::new(format!("({:.1}s · {} FX)", p.duration.secs(), p.effects.iter().filter(|e| e.on).count())).small().color(DIM));
+                    if ui.small_button("✎ Edit").clicked() {
+                        edit_id = Some(p.id.clone());
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        del_id = Some(p.id.clone());
+                    }
+                });
+            }
+            if let Some(pid) = edit_id {
+                self.h.prefs = false;
+                self.enter_preset_editor(&pid);
+            }
+            if let Some(pid) = del_id {
+                self.delete_element_preset(&pid);
+            }
+        }
+    }
+
+    fn prefs_playback(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Default Preview Quality");
+        ui.label(egui::RichText::new("Higher quality uses native resolution instead of proxies.").small().color(DIM));
+        for (idx, label, q) in [
+            (0u8, "Fast (Proxy / 540p — smoothest scrubbing)", crate::PreviewQuality::Fast),
+            (1u8, "High (720p)", crate::PreviewQuality::High),
+            (2u8, "Full (Native 1080p+ resolution)", crate::PreviewQuality::Full),
+        ] {
+            let on = self.x.settings.default_preview_quality == idx;
+            if ui.radio(on, label).clicked() {
+                self.x.settings.default_preview_quality = idx;
+                self.x.settings.save();
+                self.preview_quality = q;
+                self.rev += 1;
+            }
+        }
+        heading(ui, "Viewer Scale");
+        ui.horizontal(|ui| {
+            for (label, sc) in [
+                ("Fit", crate::ViewerScale::Fit),
+                ("50%", crate::ViewerScale::Percent(0.5)),
+                ("100%", crate::ViewerScale::Percent(1.0)),
+                ("200%", crate::ViewerScale::Percent(2.0)),
+            ] {
+                if ui.selectable_label(self.viewer_scale == sc, label).clicked() {
+                    self.viewer_scale = sc;
+                }
+            }
+        });
+    }
+
+    fn prefs_shortcuts(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Quick Shortcuts");
+        for (key, desc) in [
+            ("Space / K", "Play / Pause"),
+            ("J / L", "Shuttle Backward / Forward"),
+            ("B / Ctrl+B", "Blade Tool / Split at Playhead"),
+            ("G", "Group Selected Clips"),
+            ("Ctrl+Alt+L", "Link / Glue Selected Clips"),
+            ("F", "Freeze Frame (2s) at Playhead"),
+            ("F11 / Esc", "Toggle / Exit Fullscreen Viewer"),
+            ("F1", "Open Learn & Interactive Docs"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(key).monospace().strong().color(accent()));
+                ui.label(desc);
+            });
+        }
+        ui.add_space(8.0);
+        if ui.button("Open Full Shortcuts Reference").clicked() {
+            self.h.keys = true;
+        }
     }
 
     /// The accent colour: three named choices or any colour.
@@ -80,6 +205,26 @@ impl App {
             crate::theme::set_accent(rgb);
             crate::theme::apply(ctx);
             ctx.request_repaint();
+        }
+
+        heading(ui, "UI Animations");
+        let mut anim = self.x.settings.ui_animation_scale.unwrap_or(1.0);
+        ui.horizontal(|ui| {
+            ui.label("Animation smoothness:");
+            if ui.add(egui::Slider::new(&mut anim, 0.0..=2.0).custom_formatter(|v, _| {
+                if v < 0.05 { "Off".into() } else if v < 0.7 { "Snappy".into() } else if v < 1.4 { "Smooth".into() } else { "Silky".into() }
+            })).changed() {
+                self.x.settings.ui_animation_scale = Some(anim);
+                self.x.settings.save();
+                ctx.style_mut(|s| s.animation_time = 0.14 * anim);
+            }
+        });
+
+        heading(ui, "Retro Buddy Assistant");
+        let mut show_buddy = !self.x.settings.hide_retro_buddy;
+        if ui.checkbox(&mut show_buddy, "Show low-poly 3D Retro Buddy during tours & Learn tips").changed() {
+            self.x.settings.hide_retro_buddy = !show_buddy;
+            self.x.settings.save();
         }
     }
 

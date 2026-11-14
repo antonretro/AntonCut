@@ -652,6 +652,17 @@ impl App {
                     });
                     done = true;
                 }
+                ui.separator();
+                if ui.button("★ Save as Element Preset...").clicked() {
+                    self.open_save_preset_modal(id);
+                    done = true;
+                }
+                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                        self.enter_preset_editor(&pid);
+                        done = true;
+                    }
+                }
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
                     ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
@@ -707,6 +718,17 @@ impl App {
                     });
                     done = true;
                 }
+                ui.separator();
+                if ui.button("★ Save as Element Preset...").clicked() {
+                    self.open_save_preset_modal(id);
+                    done = true;
+                }
+                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                        self.enter_preset_editor(&pid);
+                        done = true;
+                    }
+                }
                 if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
                     self.compound_selection();
                     done = true;
@@ -750,6 +772,18 @@ impl App {
                         }
                     });
                 }
+                ui.separator();
+                if ui.button("★ Save as Element Preset...").clicked() {
+                    self.open_save_preset_modal(id);
+                    done = true;
+                }
+                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                        self.enter_preset_editor(&pid);
+                        done = true;
+                    }
+                }
+                ui.separator();
                 let cut = self.project.timeline.cut_near(at).map(|(clip, _)| clip);
                 let dissolve = ui.add_enabled(cut.is_some(), egui::Button::new("Add a cross dissolve")).on_hover_text("On the cut nearest where you clicked");
                 if dissolve.clicked() {
@@ -853,6 +887,17 @@ impl App {
                     });
                     done = true;
                 }
+                ui.separator();
+                if ui.button("★ Save as Element Preset...").clicked() {
+                    self.open_save_preset_modal(id);
+                    done = true;
+                }
+                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                        self.enter_preset_editor(&pid);
+                        done = true;
+                    }
+                }
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
                     ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
@@ -918,6 +963,17 @@ impl App {
                         Ok(())
                     });
                     done = true;
+                }
+                ui.separator();
+                if ui.button("★ Save as Element Preset...").clicked() {
+                    self.open_save_preset_modal(id);
+                    done = true;
+                }
+                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                        self.enter_preset_editor(&pid);
+                        done = true;
+                    }
                 }
                 if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
                     self.compound_selection();
