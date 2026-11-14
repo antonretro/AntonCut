@@ -2501,60 +2501,65 @@ impl App {
         let tl = &self.project.timeline;
         let under = tl.span_at(self.playhead).and_then(|s| tl.clip(s.id)).map(|c| c.name.clone());
 
-        let head = strip(ui, 24.0, BG1);
-        let p = ui.painter().clone();
-        p.text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, under.unwrap_or_else(|| "Timeline".into()), FontId::proportional(11.5), TEXT);
-        // Right-aligned viewer controls: Format · Quality · Scale · Fullscreen
-        let fs_btn = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(24.0, 20.0));
-        let scale_btn = Rect::from_min_size(Pos2::new(fs_btn.left() - 52.0, head.top() + 2.0), Vec2::new(48.0, 20.0));
-        let qual_btn = Rect::from_min_size(Pos2::new(scale_btn.left() - 54.0, head.top() + 2.0), Vec2::new(50.0, 20.0));
-        p.text(
-            Pos2::new(qual_btn.left() - 10.0, head.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound" }),
-            FontId::proportional(11.0),
-            DIM,
-        );
-        // Quality pill
-        let q_resp = ui.interact(qual_btn, ui.id().with("viewer_qual"), Sense::click());
-        p.rect_filled(qual_btn, 3.0, if self.preview_quality != PreviewQuality::Fast { accent().linear_multiply(0.22) } else if q_resp.hovered() { theme::HOVER } else { BG2 });
-        p.rect_stroke(qual_btn, 3.0, Stroke::new(1.0_f32, if self.preview_quality != PreviewQuality::Fast { accent() } else { LINE }), StrokeKind::Inside);
-        p.text(qual_btn.center(), Align2::CENTER_CENTER, self.preview_quality.label(), FontId::proportional(10.0), TEXT);
-        if q_resp.on_hover_text("Preview resolution: click to cycle Fast (540p) → 720p → Full (native)").clicked() {
-            self.preview_quality = match self.preview_quality {
-                PreviewQuality::Fast => PreviewQuality::High,
-                PreviewQuality::High => PreviewQuality::Full,
-                PreviewQuality::Full => PreviewQuality::Fast,
-            };
-            self.rev += 1;
-            self.status = format!("Preview quality: {}", self.preview_quality.label());
-        }
-        // Scale pill
-        let s_resp = ui.interact(scale_btn, ui.id().with("viewer_scale"), Sense::click());
-        p.rect_filled(scale_btn, 3.0, if self.viewer_scale != ViewerScale::Fit { accent().linear_multiply(0.22) } else if s_resp.hovered() { theme::HOVER } else { BG2 });
-        p.rect_stroke(scale_btn, 3.0, Stroke::new(1.0_f32, if self.viewer_scale != ViewerScale::Fit { accent() } else { LINE }), StrokeKind::Inside);
-        p.text(scale_btn.center(), Align2::CENTER_CENTER, self.viewer_scale.label(), FontId::proportional(10.0), TEXT);
-        if s_resp.on_hover_text("Viewer zoom scale: click to cycle Fit → 50% → 100% → 200%").clicked() {
-            self.viewer_scale = match self.viewer_scale {
-                ViewerScale::Fit => ViewerScale::Percent(0.5),
-                ViewerScale::Percent(x) if (x - 0.5).abs() < 0.05 => ViewerScale::Percent(1.0),
-                ViewerScale::Percent(x) if (x - 1.0).abs() < 0.05 => ViewerScale::Percent(2.0),
-                _ => ViewerScale::Fit,
-            };
-        }
-        // Fullscreen pill
-        let fs_resp = ui.interact(fs_btn, ui.id().with("viewer_fs"), Sense::click());
-        p.rect_filled(fs_btn, 3.0, if self.viewer_fullscreen { accent().linear_multiply(0.30) } else if fs_resp.hovered() { theme::HOVER } else { BG2 });
-        p.rect_stroke(fs_btn, 3.0, Stroke::new(1.0_f32, if self.viewer_fullscreen { accent() } else { LINE }), StrokeKind::Inside);
-        p.text(fs_btn.center(), Align2::CENTER_CENTER, if self.viewer_fullscreen { "✕" } else { "⛶" }, FontId::proportional(11.5), TEXT);
-        if fs_resp.on_hover_text("Toggle Fullscreen Preview (F11 or Esc to exit)").clicked() {
-            self.viewer_fullscreen = !self.viewer_fullscreen;
-        }
         if ui.input(|i| i.key_pressed(egui::Key::F11)) || (self.viewer_fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.viewer_fullscreen = !self.viewer_fullscreen;
         }
 
-        let (area, area_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ui.available_height() - 36.0).max(40.0)), Sense::click());
+        if !self.viewer_fullscreen {
+            let head = strip(ui, 24.0, BG1);
+            let p = ui.painter().clone();
+            p.text(head.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, under.unwrap_or_else(|| "Timeline".into()), FontId::proportional(11.5), TEXT);
+            // Right-aligned viewer controls: Format · Quality · Scale · Fullscreen
+            let fs_btn = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(24.0, 20.0));
+            let scale_btn = Rect::from_min_size(Pos2::new(fs_btn.left() - 52.0, head.top() + 2.0), Vec2::new(48.0, 20.0));
+            let qual_btn = Rect::from_min_size(Pos2::new(scale_btn.left() - 54.0, head.top() + 2.0), Vec2::new(50.0, 20.0));
+            p.text(
+                Pos2::new(qual_btn.left() - 10.0, head.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound" }),
+                FontId::proportional(11.0),
+                DIM,
+            );
+            // Quality pill
+            let q_resp = ui.interact(qual_btn, ui.id().with("viewer_qual"), Sense::click());
+            p.rect_filled(qual_btn, 3.0, if self.preview_quality != PreviewQuality::Fast { accent().linear_multiply(0.22) } else if q_resp.hovered() { theme::HOVER } else { BG2 });
+            p.rect_stroke(qual_btn, 3.0, Stroke::new(1.0_f32, if self.preview_quality != PreviewQuality::Fast { accent() } else { LINE }), StrokeKind::Inside);
+            p.text(qual_btn.center(), Align2::CENTER_CENTER, self.preview_quality.label(), FontId::proportional(10.0), TEXT);
+            if q_resp.on_hover_text("Preview resolution: click to cycle Fast (540p) → 720p → Full (native)").clicked() {
+                self.preview_quality = match self.preview_quality {
+                    PreviewQuality::Fast => PreviewQuality::High,
+                    PreviewQuality::High => PreviewQuality::Full,
+                    PreviewQuality::Full => PreviewQuality::Fast,
+                };
+                self.rev += 1;
+                self.status = format!("Preview quality: {}", self.preview_quality.label());
+            }
+            // Scale pill
+            let s_resp = ui.interact(scale_btn, ui.id().with("viewer_scale"), Sense::click());
+            p.rect_filled(scale_btn, 3.0, if self.viewer_scale != ViewerScale::Fit { accent().linear_multiply(0.22) } else if s_resp.hovered() { theme::HOVER } else { BG2 });
+            p.rect_stroke(scale_btn, 3.0, Stroke::new(1.0_f32, if self.viewer_scale != ViewerScale::Fit { accent() } else { LINE }), StrokeKind::Inside);
+            p.text(scale_btn.center(), Align2::CENTER_CENTER, self.viewer_scale.label(), FontId::proportional(10.0), TEXT);
+            if s_resp.on_hover_text("Viewer zoom scale: click to cycle Fit → 50% → 100% → 200%").clicked() {
+                self.viewer_scale = match self.viewer_scale {
+                    ViewerScale::Fit => ViewerScale::Percent(0.5),
+                    ViewerScale::Percent(x) if (x - 0.5).abs() < 0.05 => ViewerScale::Percent(1.0),
+                    ViewerScale::Percent(x) if (x - 1.0).abs() < 0.05 => ViewerScale::Percent(2.0),
+                    _ => ViewerScale::Fit,
+                };
+            }
+            // Fullscreen pill
+            let fs_resp = ui.interact(fs_btn, ui.id().with("viewer_fs"), Sense::click());
+            p.rect_filled(fs_btn, 3.0, if fs_resp.hovered() { theme::HOVER } else { BG2 });
+            p.rect_stroke(fs_btn, 3.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+            p.text(fs_btn.center(), Align2::CENTER_CENTER, "⛶", FontId::proportional(11.5), TEXT);
+            if fs_resp.on_hover_text("Toggle Fullscreen Preview (F11 or Esc to exit)").clicked() {
+                self.viewer_fullscreen = true;
+            }
+        }
+
+        let bottom_reserve = if self.viewer_fullscreen { 0.0 } else { 36.0 };
+        let (area, area_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), (ui.available_height() - bottom_reserve).max(40.0)), Sense::click());
+        let p = ui.painter().clone();
         area_resp.context_menu(|ui| {
             ui.label(egui::RichText::new("Viewer Scale").small().color(DIM));
             if ui.selectable_label(self.viewer_scale == ViewerScale::Fit, "Fit to Window").clicked() {
@@ -2659,6 +2664,140 @@ impl App {
             _ => self.titles_on_canvas(ui, canvas),
         }
         self.draw_captions(&p, canvas);
+
+        if self.viewer_fullscreen {
+            // YouTube-style click-to-play/pause & double-click-to-exit on the video canvas.
+            if area_resp.double_clicked() {
+                self.viewer_fullscreen = false;
+            } else if area_resp.clicked() {
+                self.toggle_play();
+            }
+
+            let total = self.project.timeline.duration().secs().max(0.001);
+            let bar_h = 66.0;
+            let yt_area = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - bar_h), area.max);
+            let fg = ui.painter().clone();
+            fg.rect_filled(yt_area, 0.0, Color32::from_rgba_unmultiplied(8, 8, 12, 205));
+
+            // Scrub bar (YouTube red progress bar with chapter marker ticks)
+            let pad = 16.0;
+            let scrub_hit = Rect::from_min_size(Pos2::new(yt_area.left() + pad, yt_area.top() + 4.0), Vec2::new((yt_area.width() - pad * 2.0).max(40.0), 18.0));
+            let scrub_resp = ui.interact(scrub_hit, ui.id().with("yt_scrub"), Sense::click_and_drag());
+            let track_h = if scrub_resp.hovered() || scrub_resp.dragged() { 6.0 } else { 4.0 };
+            let track = Rect::from_center_size(scrub_hit.center(), Vec2::new(scrub_hit.width(), track_h));
+            fg.rect_filled(track, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 65));
+
+            let frac = (self.playhead.secs() / total).clamp(0.0, 1.0) as f32;
+            let fill_w = track.width() * frac;
+            if fill_w > 0.0 {
+                let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, track_h));
+                fg.rect_filled(fill, 2.0, Color32::from_rgb(255, 24, 24));
+            }
+
+            // Chapter / Marker ticks along the YouTube scrub bar
+            let mut markers = self.project.timeline.markers.clone();
+            markers.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+            for m in &markers {
+                let mf = (m.at.secs() / total).clamp(0.0, 1.0) as f32;
+                let mx = track.left() + track.width() * mf;
+                fg.line_segment(
+                    [Pos2::new(mx, track.top() - 2.0), Pos2::new(mx, track.bottom() + 2.0)],
+                    Stroke::new(2.0_f32, Color32::from_rgb(18, 18, 22)),
+                );
+                fg.circle_filled(Pos2::new(mx, track.top() - 4.0), 2.5, Color32::from_rgb(56, 189, 248));
+            }
+
+            let knob_x = track.left() + fill_w;
+            let knob_r = if scrub_resp.hovered() || scrub_resp.dragged() { 6.5 } else { 4.5 };
+            fg.circle_filled(Pos2::new(knob_x, track.center().y), knob_r, Color32::from_rgb(255, 24, 24));
+
+            // Hover chapter + timestamp preview tooltip
+            if let Some(hp) = scrub_resp.hover_pos() {
+                let hf = ((hp.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                let ht = Time::from_secs(hf * total);
+                let chapter = markers.iter().rfind(|m| m.at <= ht).map(|m| m.name.as_str());
+                let label = match chapter {
+                    Some(ch) if !ch.is_empty() => format!("{ch}  ·  {}", ht.timecode()),
+                    _ => ht.timecode(),
+                };
+                let tw = (label.len() as f32 * 6.8 + 16.0).max(58.0);
+                let tip_r = Rect::from_center_size(Pos2::new(hp.x.clamp(track.left() + tw * 0.5, track.right() - tw * 0.5), track.top() - 18.0), Vec2::new(tw, 22.0));
+                fg.rect_filled(tip_r, 4.0, Color32::from_rgba_unmultiplied(15, 15, 20, 235));
+                fg.text(tip_r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
+            }
+            if scrub_resp.clicked() || scrub_resp.dragged() {
+                if let Some(pp) = scrub_resp.interact_pointer_pos() {
+                    let sf = ((pp.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    self.seek(Time::from_secs(sf * total));
+                }
+            }
+
+            // Bottom control row
+            let row = Rect::from_min_max(Pos2::new(yt_area.left() + pad, yt_area.top() + 24.0), Pos2::new(yt_area.right() - pad, yt_area.bottom() - 4.0));
+            let playing = self.player.is_playing();
+            let play_r = Rect::from_min_size(Pos2::new(row.left(), row.center().y - 13.0), Vec2::new(30.0, 26.0));
+            if icon_at(ui, play_r, "yt_play", if playing { Icon::Pause } else { Icon::Play }, "Play / Pause (Space)", true, playing) {
+                self.toggle_play();
+            }
+
+            // Volume slider
+            let vol_r = Rect::from_min_size(Pos2::new(play_r.right() + 10.0, row.center().y - 10.0), Vec2::new(82.0, 20.0));
+            let mut pct = (self.monitor_vol * 100.0).round();
+            let mut v_resp = None;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(vol_r), |ui| {
+                ui.spacing_mut().slider_width = 68.0;
+                v_resp = Some(ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)));
+            });
+            if v_resp.is_some_and(|r| r.changed()) {
+                self.monitor_vol = (pct / 100.0).clamp(0.0, 1.0);
+                self.player.set_monitor_volume(self.monitor_vol);
+            }
+
+            // Timecode + active chapter name
+            let active_ch = markers.iter().rfind(|m| m.at <= self.playhead).map(|m| m.name.as_str()).filter(|s| !s.is_empty());
+            let tc_text = match active_ch {
+                Some(ch) => format!("{} / {}   •   {ch}", self.playhead.timecode(), self.project.timeline.duration().timecode()),
+                None => format!("{} / {}", self.playhead.timecode(), self.project.timeline.duration().timecode()),
+            };
+            fg.text(Pos2::new(vol_r.right() + 12.0, row.center().y), Align2::LEFT_CENTER, tc_text, FontId::proportional(12.0), Color32::WHITE);
+
+            // Right-side Quality · Scale · Exit Fullscreen pills
+            let exit_r = Rect::from_min_size(Pos2::new(row.right() - 108.0, row.center().y - 11.0), Vec2::new(108.0, 22.0));
+            let sc_r = Rect::from_min_size(Pos2::new(exit_r.left() - 56.0, row.center().y - 11.0), Vec2::new(50.0, 22.0));
+            let q_r = Rect::from_min_size(Pos2::new(sc_r.left() - 56.0, row.center().y - 11.0), Vec2::new(50.0, 22.0));
+
+            let q_resp = ui.interact(q_r, ui.id().with("yt_qual"), Sense::click());
+            fg.rect_filled(q_r, 3.0, if q_resp.hovered() { Color32::from_rgba_unmultiplied(255, 255, 255, 35) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 18) });
+            fg.text(q_r.center(), Align2::CENTER_CENTER, self.preview_quality.label(), FontId::proportional(10.5), Color32::WHITE);
+            if q_resp.clicked() {
+                self.preview_quality = match self.preview_quality {
+                    PreviewQuality::Fast => PreviewQuality::High,
+                    PreviewQuality::High => PreviewQuality::Full,
+                    PreviewQuality::Full => PreviewQuality::Fast,
+                };
+                self.rev += 1;
+            }
+
+            let sc_resp = ui.interact(sc_r, ui.id().with("yt_scale"), Sense::click());
+            fg.rect_filled(sc_r, 3.0, if sc_resp.hovered() { Color32::from_rgba_unmultiplied(255, 255, 255, 35) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 18) });
+            fg.text(sc_r.center(), Align2::CENTER_CENTER, self.viewer_scale.label(), FontId::proportional(10.5), Color32::WHITE);
+            if sc_resp.clicked() {
+                self.viewer_scale = match self.viewer_scale {
+                    ViewerScale::Fit => ViewerScale::Percent(0.5),
+                    ViewerScale::Percent(x) if (x - 0.5).abs() < 0.05 => ViewerScale::Percent(1.0),
+                    ViewerScale::Percent(x) if (x - 1.0).abs() < 0.05 => ViewerScale::Percent(2.0),
+                    _ => ViewerScale::Fit,
+                };
+            }
+
+            let ex_resp = ui.interact(exit_r, ui.id().with("yt_exit"), Sense::click());
+            fg.rect_filled(exit_r, 3.0, if ex_resp.hovered() { accent() } else { Color32::from_rgba_unmultiplied(255, 255, 255, 24) });
+            fg.text(exit_r.center(), Align2::CENTER_CENTER, "✕ Exit Fullscreen", FontId::proportional(11.0), Color32::WHITE);
+            if ex_resp.clicked() {
+                self.viewer_fullscreen = false;
+            }
+            return;
+        }
 
         let bar = strip(ui, 36.0, BG1);
         p.text(bar.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, self.playhead.timecode(), FontId::monospace(14.0), Color32::WHITE);
@@ -2875,13 +3014,15 @@ impl eframe::App for App {
             if self.dirty { " •" } else { "" }
         )));
 
-        self.top_bar(ctx);
-        if self.presets.editor.is_some() {
-            egui::TopBottomPanel::top("preset_editor_banner")
-                .frame(egui::Frame::new().fill(BG1))
-                .show(ctx, |ui| self.preset_editor_banner(ui));
+        if !self.viewer_fullscreen {
+            self.top_bar(ctx);
+            if self.presets.editor.is_some() {
+                egui::TopBottomPanel::top("preset_editor_banner")
+                    .frame(egui::Frame::new().fill(BG1))
+                    .show(ctx, |ui| self.preset_editor_banner(ui));
+            }
+            self.bottom_bar(ctx);
         }
-        self.bottom_bar(ctx);
         self.save_preset_modal_ui(ctx);
         self.resolve_windows(ctx);
         self.capture_windows(ctx);

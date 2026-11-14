@@ -1695,15 +1695,151 @@ impl App {
                         p.line_segment([Pos2::new(gx, ruler.bottom()), Pos2::new(gx, bottom.max(ruler.bottom()))], Stroke::new(1.0_f32, SNAP_GUIDE));
                     }
 
-                    // Markers along the bottom of the ruler.
-                    for mk in &self.project.timeline.markers {
+                    // Markers along the bottom of the ruler: bright blue vertical line + draggable/editable flag pill.
+                    let marker_blue = Color32::from_rgb(56, 189, 248);
+                    let marker_count = self.project.timeline.markers.len();
+                    let mut move_marker: Option<(usize, Time)> = None;
+                    let mut seek_marker: Option<Time> = None;
+                    let mut delete_marker: Option<usize> = None;
+                    let mut open_edit_marker: Option<(usize, String)> = None;
+
+                    for mi in 0..marker_count {
+                        let mk = self.project.timeline.markers[mi].clone();
                         let mx = x_of(mk.at);
-                        let flag = [
-                            Pos2::new(mx, ruler.bottom() - 10.0),
-                            Pos2::new(mx + 6.0, ruler.bottom() - 6.0),
-                            Pos2::new(mx, ruler.bottom()),
-                        ];
-                        p.add(egui::Shape::convex_polygon(flag.to_vec(), Color32::from_rgb(80, 200, 255), Stroke::NONE));
+                        if mx < o.x - 40.0 || mx > ruler.right() + 40.0 {
+                            continue;
+                        }
+                        let label_w = if mk.name.is_empty() { 14.0 } else { (mk.name.len() as f32 * 6.2 + 16.0).clamp(24.0, 110.0) };
+                        let pill = Rect::from_min_size(Pos2::new(mx - 4.0, ruler.bottom() - 16.0), Vec2::new(label_w, 15.0));
+                        let m_resp = ui.interact(pill.expand(2.0), ui.id().with(("tl_marker", mi)), Sense::click_and_drag());
+                        let hot = m_resp.hovered() || m_resp.dragged();
+
+                        // Full-height blue line through the timeline tracks
+                        p.line_segment(
+                            [Pos2::new(mx, ruler.bottom()), Pos2::new(mx, resp.rect.max.y)],
+                            Stroke::new(if hot { 2.5_f32 } else { 1.5_f32 }, if hot { Color32::from_rgb(125, 211, 252) } else { marker_blue }),
+                        );
+                        // Noticeable blue pill flag on the ruler
+                        p.rect_filled(
+                            pill,
+                            3.0,
+                            if hot { Color32::from_rgb(14, 116, 184) } else { Color32::from_rgb(12, 74, 110) },
+                        );
+                        p.rect_stroke(pill, 3.0, Stroke::new(1.0_f32, marker_blue), StrokeKind::Inside);
+                        let txt = if mk.name.is_empty() { "◆".into() } else { format!("◆ {}", mk.name) };
+                        p.with_clip_rect(pill.shrink2(Vec2::new(3.0, 0.0))).text(
+                            Pos2::new(pill.left() + 4.0, pill.center().y),
+                            Align2::LEFT_CENTER,
+                            txt,
+                            FontId::proportional(9.5),
+                            Color32::WHITE,
+                        );
+
+                        if m_resp.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            if let Some(pos) = m_resp.interact_pointer_pos() {
+                                let raw = time_at(pos.x).max(Time::ZERO);
+                                let snapped = if snapping {
+                                    let pts = tracks::snap_points(&self.project.timeline, Some(self.playhead), None);
+                                    let mut snap_g = None;
+                                    let s = snap_place(raw, Time::ZERO, &pts, &mut snap_g);
+                                    if let Some(gx_t) = snap_g {
+                                        let gx = x_of(Time::from_secs(gx_t));
+                                        p.line_segment([Pos2::new(gx, ruler.bottom()), Pos2::new(gx, resp.rect.max.y)], Stroke::new(1.0_f32, SNAP_GUIDE));
+                                    }
+                                    s
+                                } else {
+                                    raw
+                                };
+                                move_marker = Some((mi, snapped));
+                            }
+                        } else if m_resp.double_clicked() {
+                            open_edit_marker = Some((mi, mk.name.clone()));
+                        } else if m_resp.clicked() {
+                            seek_marker = Some(mk.at);
+                        }
+                        m_resp.clone().on_hover_text(format!("Marker: {}\n{}\nDrag to move (Alt = free place) · Double-click or Right-click to rename", mk.name, mk.at.timecode()));
+                        m_resp.context_menu(|ui| {
+                            if ui.button("Jump to Marker").clicked() {
+                                seek_marker = Some(mk.at);
+                                ui.close_menu();
+                            }
+                            if ui.button("✎ Rename Marker...").clicked() {
+                                open_edit_marker = Some((mi, mk.name.clone()));
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Delete Marker").clicked() {
+                                delete_marker = Some(mi);
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    if let Some((mi, new_t)) = move_marker {
+                        if let Some(m) = self.project.timeline.markers.get_mut(mi) {
+                            m.at = new_t;
+                            self.dirty = true;
+                        }
+                    }
+                    if let Some(t) = seek_marker {
+                        self.seek(t);
+                    }
+                    if let Some(mi) = delete_marker {
+                        self.edit("Deleted marker", |t| {
+                            if mi < t.markers.len() {
+                                t.markers.remove(mi);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let edit_id = egui::Id::new("tl_marker_edit_state");
+                    if let Some((mi, name)) = open_edit_marker {
+                        ui.ctx().data_mut(|d| d.insert_temp(edit_id, Some((mi, name))));
+                    }
+                    let editing_mk: Option<(usize, String)> = ui.ctx().data_mut(|d| d.get_temp(edit_id).flatten());
+                    if let Some((mi, mut draft)) = editing_mk {
+                        let mut keep = true;
+                        let mut save_name = false;
+                        egui::Window::new("Edit Marker")
+                            .collapsible(false)
+                            .resizable(false)
+                            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                            .show(ui.ctx(), |ui| {
+                                ui.label("Marker / Chapter name:");
+                                let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(220.0));
+                                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                    save_name = true;
+                                    keep = false;
+                                }
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Save").clicked() {
+                                        save_name = true;
+                                        keep = false;
+                                    }
+                                    if ui.button("Delete").clicked() {
+                                        if mi < self.project.timeline.markers.len() {
+                                            self.edit("Deleted marker", |t| {
+                                                if mi < t.markers.len() { t.markers.remove(mi); }
+                                                Ok(())
+                                            });
+                                        }
+                                        keep = false;
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        keep = false;
+                                    }
+                                });
+                            });
+                        if save_name {
+                            self.edit("Renamed marker", |t| {
+                                if let Some(m) = t.markers.get_mut(mi) {
+                                    m.name = draft.trim().to_string();
+                                }
+                                Ok(())
+                            });
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(edit_id, if keep { Some((mi, draft)) } else { None::<(usize, String)> }));
                     }
 
                     // FCPX-style Range Selection highlight box.
