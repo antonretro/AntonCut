@@ -52,7 +52,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Colours live in `theme.rs`; re-exported here so every page can keep
 // writing `crate::accent()` and friends.
@@ -212,6 +212,9 @@ struct App {
     monitor_vol: f32,
     /// Timeline skimming time when hovering over clips (like DaVinci Resolve).
     skim: Option<Time>,
+    /// Windows XP / Y2K splash screen shown at launch (until this Instant).
+    splash_until: Option<Instant>,
+    splash_tex: Option<egui::TextureHandle>,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -343,7 +346,10 @@ fn main() -> eframe::Result {
                 meter: Default::default(),
                 monitor_vol: 1.0,
                 skim: None,
+                splash_until: Some(Instant::now() + Duration::from_millis(3500)),
+                splash_tex: None,
             };
+            retrocut_playback::audio::play_startup_jingle();
             // The drop hint is there from the start; it isn't news.
             app.toast.seen = app.status.clone();
             autosave::learn_local_offset();
@@ -1623,6 +1629,18 @@ impl App {
                 }
                 ui.close_menu();
             }
+            if ui.button("Import Y2K / XP Startup Song (.wav)").clicked() {
+                let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
+                if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
+                    self.import(vec![wav], ctx);
+                }
+                ui.close_menu();
+            }
+            if ui.button("Replay Y2K Startup Splash & Song").clicked() {
+                self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
+                retrocut_playback::audio::play_startup_jingle();
+                ui.close_menu();
+            }
         });
         self.missing_bar(ui, ctx);
         let (mut append, mut select) = (None, None);
@@ -1873,6 +1891,277 @@ impl App {
         }
     }
 
+    /// Windows XP / Y2K Frutiger Aero startup splash screen with animated
+    /// scrolling emerald-green progress blocks. Click anywhere on it to dismiss early.
+    fn splash_overlay(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.splash_until else { return };
+        let now = Instant::now();
+        if now >= until {
+            self.splash_until = None;
+            return;
+        }
+        ctx.request_repaint();
+        let rem = (until - now).as_secs_f32();
+        let elapsed = (3.5 - rem).clamp(0.0, 3.5);
+        let fade = if rem < 0.35 { (rem / 0.35).clamp(0.0, 1.0) } else { 1.0 };
+        let alpha_u8 = |a: f32| ((a * fade).clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        let tex = self.splash_tex.get_or_insert_with(|| {
+            let raw = include_bytes!("../assets/splash-xp.rgb");
+            let img = egui::ColorImage::from_rgb([640, 360], raw);
+            ctx.load_texture("splash-xp", img, egui::TextureOptions::LINEAR)
+        });
+        let tex_id = tex.id();
+        let icon_id = ctx
+            .load_texture(
+                "splash-antoncut-icon",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [64, 64],
+                    include_bytes!("../assets/antoncut.rgba"),
+                ),
+                egui::TextureOptions::LINEAR,
+            )
+            .id();
+
+        let screen = ctx.screen_rect();
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("xp-splash")));
+        p.rect_filled(screen, 0.0, Color32::from_black_alpha(alpha_u8(0.58)));
+
+        let card_size = Vec2::new(640.0, 412.0);
+        let card = Rect::from_center_size(screen.center(), card_size);
+
+        // Drop shadow + glossy Luna royal blue frame
+        p.rect_filled(card.translate(Vec2::new(0.0, 8.0)).expand(4.0), 8.0, Color32::from_black_alpha(alpha_u8(0.65)));
+        p.rect_filled(card, 6.0, Color32::from_rgba_unmultiplied(8, 36, 107, alpha_u8(1.0)));
+
+        // Artwork area (640x360)
+        let art = Rect::from_min_size(card.min, Vec2::new(640.0, 360.0));
+        p.image(
+            tex_id,
+            art,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(1.0)),
+        );
+
+        // Multi-stage Y2K / XP Logo Reveal synced with startup chime notes
+        let card_slide = ((elapsed - 0.05) / 0.35).clamp(0.0, 1.0);
+        let card_ease = 1.0 - (1.0 - card_slide).powi(3);
+        let banner_w = 438.0 * (0.18 + 0.82 * card_ease);
+        let banner = Rect::from_min_size(
+            Pos2::new(art.left() + 18.0, art.bottom() - 102.0),
+            Vec2::new(banner_w, 86.0),
+        );
+        p.rect_filled(
+            banner.translate(Vec2::new(0.0, 4.0)),
+            8.0,
+            Color32::from_black_alpha(alpha_u8(0.55 * card_ease)),
+        );
+        p.rect_filled(
+            banner,
+            8.0,
+            Color32::from_rgba_unmultiplied(6, 22, 68, alpha_u8(0.84 * card_ease)),
+        );
+        // Frutiger Aero top-half glass specular sheen inside the banner
+        let glass_top = Rect::from_min_size(banner.min + Vec2::new(2.0, 2.0), Vec2::new((banner_w - 4.0).max(0.0), 36.0));
+        p.rect_filled(
+            glass_top,
+            6.0,
+            Color32::from_rgba_unmultiplied(150, 215, 255, alpha_u8(0.16 * card_ease)),
+        );
+        p.rect_stroke(
+            banner,
+            8.0,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(120, 200, 255, alpha_u8(0.80 * card_ease))),
+            StrokeKind::Inside,
+        );
+
+        // Stage 1 (0.05s..0.50s): Expanding cyan/gold shockwave ring + Crash-Zoom AntonCut icon
+        let icon_center = banner.left_top() + Vec2::new(44.0, 43.0);
+        if elapsed < 0.65 {
+            let ring_t = (elapsed / 0.65).clamp(0.0, 1.0);
+            let ring_r = 14.0 + ring_t * 58.0;
+            let ring_a = (1.0 - ring_t).powi(2) * 0.85;
+            p.circle_stroke(
+                icon_center,
+                ring_r,
+                Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(110, 230, 255, alpha_u8(ring_a))),
+            );
+        }
+        let icon_t = ((elapsed - 0.04) / 0.38).clamp(0.0, 1.0);
+        let icon_overshoot = if icon_t < 0.7 {
+            (icon_t / 0.7) * 1.18
+        } else {
+            1.18 - ((icon_t - 0.7) / 0.3) * 0.18
+        };
+        let icon_sz = 58.0 * icon_overshoot;
+        let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_sz));
+        p.image(
+            icon_id,
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(icon_t)),
+        );
+
+        // Stage 2 (0.18s..0.75s): Per-character elastic reveal of "AntonCut" + "xp" badge slam
+        let title_base = banner.left_top() + Vec2::new(82.0, 10.0);
+        let letters: [(&str, f32); 8] = [
+            ("A", 0.0),
+            ("n", 23.5),
+            ("t", 43.5),
+            ("o", 56.5),
+            ("n", 76.5),
+            ("C", 96.5),
+            ("u", 120.0),
+            ("t", 140.0),
+        ];
+        for (idx, (ch, x_off)) in letters.iter().enumerate() {
+            let lt = ((elapsed - (0.16 + idx as f32 * 0.045)) / 0.24).clamp(0.0, 1.0);
+            if lt <= 0.0 {
+                continue;
+            }
+            let ease = 1.0 - (1.0 - lt).powi(3);
+            let y_bounce = (1.0 - ease) * -14.0;
+            let pos = title_base + Vec2::new(*x_off, y_bounce);
+            // Glow flash on arrival
+            if lt < 0.85 {
+                let glow_a = (1.0 - lt / 0.85) * 0.65;
+                p.text(
+                    pos + Vec2::new(0.0, 1.0),
+                    Align2::LEFT_TOP,
+                    *ch,
+                    FontId::proportional(36.0),
+                    Color32::from_rgba_unmultiplied(90, 215, 255, alpha_u8(glow_a)),
+                );
+            }
+            p.text(
+                pos + Vec2::new(2.0, 2.0),
+                Align2::LEFT_TOP,
+                *ch,
+                FontId::proportional(36.0),
+                Color32::from_black_alpha(alpha_u8(0.85 * ease)),
+            );
+            let col = if idx >= 5 {
+                Color32::from_rgba_unmultiplied(165, 230, 255, alpha_u8(ease))
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(ease))
+            };
+            p.text(pos, Align2::LEFT_TOP, *ch, FontId::proportional(36.0), col);
+        }
+
+        // "xp" orange superscript badge slamming in on the 3rd chime note (~0.52s)
+        let xp_t = ((elapsed - 0.50) / 0.22).clamp(0.0, 1.0);
+        if xp_t > 0.0 {
+            let xp_ease = 1.0 - (1.0 - xp_t).powi(3);
+            let xp_pos = title_base + Vec2::new(160.0 + (1.0 - xp_ease) * 18.0, 1.0);
+            let pill = Rect::from_min_size(xp_pos - Vec2::new(4.0, 1.0), Vec2::new(36.0, 22.0));
+            p.rect_filled(
+                pill,
+                5.0,
+                Color32::from_rgba_unmultiplied(255, 118, 20, alpha_u8(0.95 * xp_ease)),
+            );
+            p.rect_stroke(
+                pill,
+                5.0,
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 220, 160, alpha_u8(0.9 * xp_ease))),
+                StrokeKind::Inside,
+            );
+            p.text(
+                xp_pos + Vec2::new(2.0, -2.0),
+                Align2::LEFT_TOP,
+                "xp",
+                FontId::proportional(20.0),
+                Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(xp_ease)),
+            );
+        }
+
+        // Stage 3 (0.65s..1.45s): Subtitle fade-in + sweeping specular light bar across logo card
+        let sub_t = ((elapsed - 0.62) / 0.35).clamp(0.0, 1.0);
+        if sub_t > 0.0 {
+            p.text(
+                banner.left_top() + Vec2::new(84.0, 52.0),
+                Align2::LEFT_TOP,
+                "Professional Retro Video Suite  ·  DirectX 12 GPU + NVDEC Engine",
+                FontId::proportional(11.5),
+                Color32::from_rgba_unmultiplied(195, 228, 255, alpha_u8(0.95 * sub_t)),
+            );
+        }
+        let sweep_t = ((elapsed - 0.68) / 0.75).clamp(0.0, 1.0);
+        if sweep_t > 0.0 && sweep_t < 1.0 {
+            let sweep_x = banner.left() + sweep_t * (banner.width() - 28.0);
+            let sweep_rect = Rect::from_min_size(
+                Pos2::new(sweep_x, banner.top() + 2.0),
+                Vec2::new(24.0, banner.height() - 4.0),
+            );
+            let sweep_alpha = (1.0 - (sweep_t * 2.0 - 1.0).abs()) * 0.32;
+            p.rect_filled(
+                sweep_rect,
+                4.0,
+                Color32::from_rgba_unmultiplied(220, 245, 255, alpha_u8(sweep_alpha)),
+            );
+        }
+
+        // Windows XP signature orange divider line between artwork and bottom footer
+        p.line_segment(
+            [Pos2::new(card.left(), art.bottom()), Pos2::new(card.right(), art.bottom())],
+            Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(255, 122, 26, alpha_u8(1.0))),
+        );
+
+        // Bottom Luna royal-blue bar with scrolling 3-block emerald XP progress bar
+        let foot = Rect::from_min_max(Pos2::new(card.left(), art.bottom() + 2.0), card.max);
+        p.rect_filled(foot, 4.0, Color32::from_rgba_unmultiplied(12, 42, 118, alpha_u8(1.0)));
+
+        let step_msg = if elapsed < 0.9 {
+            "Loading DirectX 12 wgpu real-time colour shader…"
+        } else if elapsed < 1.8 {
+            "Starting persistent FFmpeg / NVDEC frame stream…"
+        } else if elapsed < 2.6 {
+            "Loading LEMON MILK titles, 9 caption styles & 44 retro FX…"
+        } else {
+            "Welcome to AntonCut"
+        };
+        p.text(
+            Pos2::new(foot.left() + 18.0, foot.center().y),
+            Align2::LEFT_CENTER,
+            step_msg,
+            FontId::proportional(12.0),
+            Color32::from_rgba_unmultiplied(220, 236, 255, alpha_u8(0.95)),
+        );
+
+        // Classic XP sunken track on the right side of the footer
+        let track = Rect::from_center_size(Pos2::new(foot.right() - 115.0, foot.center().y), Vec2::new(186.0, 16.0));
+        p.rect_filled(track, 3.0, Color32::from_rgba_unmultiplied(4, 16, 48, alpha_u8(1.0)));
+        p.rect_stroke(
+            track,
+            3.0,
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(110, 160, 235, alpha_u8(0.85))),
+            StrokeKind::Inside,
+        );
+
+        let inner = track.shrink(2.5);
+        let p_clip = p.with_clip_rect(inner);
+        let cycle = (elapsed * 1.45).fract();
+        let base_x = inner.left() - 36.0 + cycle * (inner.width() + 44.0);
+        for k in 0..3 {
+            let bx = base_x + k as f32 * 13.0;
+            let blk = Rect::from_min_size(Pos2::new(bx, inner.top()), Vec2::new(10.0, inner.height()));
+            p_clip.rect_filled(blk, 1.5, Color32::from_rgba_unmultiplied(64, 224, 96, alpha_u8(1.0)));
+            let gloss = Rect::from_min_size(blk.min, Vec2::new(blk.width(), blk.height() * 0.45));
+            p_clip.rect_filled(gloss, 1.5, Color32::from_rgba_unmultiplied(175, 255, 190, alpha_u8(0.75)));
+        }
+
+        // Outer border of the splash card
+        p.rect_stroke(
+            card,
+            6.0,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(90, 155, 255, alpha_u8(0.9))),
+            StrokeKind::Inside,
+        );
+
+        if ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Escape) || i.key_pressed(Key::Space)) {
+            self.splash_until = None;
+        }
+    }
+
 }
 
 impl eframe::App for App {
@@ -2047,6 +2336,7 @@ impl eframe::App for App {
         self.autosave(ctx);
         self.setup_window(ctx);
         self.tour_overlay(ctx);
+        self.splash_overlay(ctx);
 
         // A hint while files are dragged over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {

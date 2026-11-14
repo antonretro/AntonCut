@@ -277,3 +277,121 @@ pub fn mix_all(plan: &Plan, rate: u32, mut out: impl FnMut(&[f32], f64) -> bool)
         }
     }
 }
+
+/// Synthesizes a 4.0-second stereo Y2K / Windows XP-inspired startup chime
+/// and warm stereo chorus pad at `rate` Hz (interleaved `[L, R, ...]`).
+pub fn synth_y2k_startup_song(rate: u32) -> Vec<f32> {
+    let sr = rate.max(8000) as f32;
+    let duration = 4.0_f32;
+    let frames = (sr * duration) as usize;
+    let mut out = vec![0.0_f32; frames * 2];
+    let tau = std::f32::consts::TAU;
+
+    // 1. Crisp FM glass-bell arpeggio notes: (start_sec, freq_hz, amp, pan -1..1)
+    let bells: [(f32, f32, f32, f32); 6] = [
+        (0.02, 622.25, 0.24, -0.35), // Eb5
+        (0.24, 932.33, 0.22, 0.35),  // Bb5
+        (0.46, 830.61, 0.22, -0.22), // Ab5
+        (0.68, 1244.51, 0.18, 0.38), // Eb6
+        (0.92, 698.46, 0.20, -0.15), // F5
+        (1.16, 783.99, 0.24, 0.15),  // G5
+    ];
+
+    // 2. Warm resolving Abmaj9 / Ebmaj7 lush stereo pad voices: (freq_hz, amp)
+    let pad_voices: [(f32, f32); 6] = [
+        (103.83, 0.16), // Ab2 warm bass
+        (207.65, 0.14), // Ab3
+        (311.13, 0.13), // Eb4
+        (392.00, 0.12), // G4
+        (466.16, 0.11), // Bb4
+        (622.25, 0.09), // Eb5
+    ];
+
+    for i in 0..frames {
+        let t = i as f32 / sr;
+        let (mut l, mut r) = (0.0_f32, 0.0_f32);
+
+        // Glass bells with FM modulator + soft stereo delay echo
+        for &(start, freq, amp, pan) in &bells {
+            for (echo_delay, echo_gain, echo_pan) in [(0.0_f32, 1.0_f32, pan), (0.19, 0.32, -pan * 0.8), (0.38, 0.14, pan * 0.6)] {
+                let dt = t - (start + echo_delay);
+                if dt >= 0.0 && dt < 2.4 {
+                    let attack = (dt / 0.008).min(1.0);
+                    let decay = (-dt * 2.4).exp();
+                    let mod_env = (-dt * 7.5).exp();
+                    let fm = (tau * freq * 2.0 * dt).sin() * 1.35 * mod_env;
+                    let sig = ((tau * freq * dt + fm).sin() + 0.28 * (tau * freq * 3.0 * dt).sin() * (-dt * 5.0).exp())
+                        * attack
+                        * decay
+                        * amp
+                        * echo_gain;
+                    let gl = ((1.0 - echo_pan) * 0.5).sqrt();
+                    let gr = ((1.0 + echo_pan) * 0.5).sqrt();
+                    l += sig * gl;
+                    r += sig * gr;
+                }
+            }
+        }
+
+        // Lush Y2K stereo chorus synth pad
+        if t >= 0.08 {
+            let pt = t - 0.08;
+            let swell = (pt / 0.85).min(1.0).powi(2);
+            let tail = ((duration - t) / 1.4).clamp(0.0, 1.0).powi(2);
+            let env = swell * tail * (-pt * 0.32).exp();
+            for (vi, &(freq, amp)) in pad_voices.iter().enumerate() {
+                let detune = 1.0 + 0.0028 * ((t * 1.7 + vi as f32).sin());
+                let sig_l = (tau * freq * detune * pt).sin() + 0.35 * (tau * freq * 2.0 * pt).sin();
+                let sig_r = (tau * freq / detune * pt + 0.4).sin() + 0.35 * (tau * freq * 2.0 * pt + 0.7).sin();
+                l += sig_l * amp * env * 0.55;
+                r += sig_r * amp * env * 0.55;
+            }
+        }
+
+        // Soft master saturation limiter
+        out[2 * i] = (l * 0.85).tanh();
+        out[2 * i + 1] = (r * 0.85).tanh();
+    }
+    out
+}
+
+/// Plays the Y2K / Windows XP startup jingle asynchronously on a background thread.
+pub fn play_startup_jingle() {
+    std::thread::spawn(|| {
+        let Some(out) = AudioOut::open() else { return };
+        let samples = synth_y2k_startup_song(out.rate);
+        if let Ok(mut ring) = out.shared.ring.lock() {
+            ring.extend(samples);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4200));
+        drop(out);
+    });
+}
+
+/// Writes the Y2K startup song as a 16-bit stereo WAV file at `path`.
+pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
+    let rate = 48_000u32;
+    let samples = synth_y2k_startup_song(rate);
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in samples {
+        let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        bytes.extend_from_slice(&q.to_le_bytes());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, bytes)
+}

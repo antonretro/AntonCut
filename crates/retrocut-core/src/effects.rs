@@ -119,8 +119,12 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
     ("glow", "Soft glow", "Blur & sharpen", "Bright parts bloom softly"),
     ("crt", "CRT TV", "Retro", "Curved glass, scanlines and colour fringes of an old TV"),
+    ("scanlines", "Arcade scanlines", "Retro", "Clean 240p horizontal scanlines without curving the screen"),
     ("vhs", "VHS", "Retro", "Smeared colour, tape noise and a rolling tracking line"),
+    ("camcorder", "Camcorder tape", "Retro", "Warm handheld camcorder look with subtle colour fringe"),
     ("gameboy", "Game Boy", "Retro", "Four shades of green and big pixels"),
+    ("dither_16bit", "16-bit console", "Retro", "Crisp 16-bit colour steps and retro pixel crunch"),
+    ("halftone", "Halftone print", "Retro", "Comic-book / magazine print dot grid and punchy contrast"),
     ("pixelate", "Pixelate", "Retro", "Big square pixels, like a mosaic"),
     ("posterize", "Posterize", "Retro", "Fewer colour steps, like a cheap print"),
     ("grain", "Film grain", "Retro", "Moving grain like film or tape"),
@@ -131,6 +135,7 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("tint", "Tint", "Colour", "Wash the picture in one colour"),
     ("vivid", "Vivid", "Colour", "Richer colour and a little more punch"),
     ("vignette", "Vignette", "Colour", "Darker corners to draw the eye in"),
+    ("spotlight", "Spotlight focus", "Colour", "Dim the outer screen to spotlight the middle"),
     ("fisheye", "Fisheye", "Distort", "Bulge out, like a wide lens"),
     ("pinch", "Pinch", "Distort", "Pull the middle in"),
     ("wave", "Wave", "Distort", "Rows sway from side to side"),
@@ -138,7 +143,9 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("kaleidoscope", "Kaleidoscope", "Distort", "One corner mirrored four ways"),
     ("edges", "Edge detect", "Distort", "Only the outlines, glowing in the picture's colours"),
     ("emboss", "Emboss", "Distort", "Raised, stamped-metal look"),
+    ("sticker_border", "Sticker border", "Distort", "Crisp white cutout border around an overlay or picture"),
     ("shadow", "Drop shadow", "Distort", "A soft shadow under a logo or picture placed over other clips"),
+    ("pulse", "Beat pulse", "Distort", "Rhythmic zoom pulse in time with the beat"),
     ("glitch", "Glitch", "Glitch", "Jumping colour split and torn rows"),
     ("aberration", "Colour fringe", "Glitch", "Red and blue edges, like a cheap lens"),
     ("float", "Gentle float", "Distort", "Make a picture hover gently"),
@@ -573,6 +580,53 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             format!("hqdn3d={}:{}:{}:{}", n(4.0 * s), n(3.0 * s), n(6.0 * s), n(4.5 * s))
         }
         "deflicker" => format!("deflicker=size={}", px(3.0 + a * 20.0, 2)),
+        "scanlines" => {
+            let step = px(hf / 180.0, 2);
+            let thick = (step / 2).max(1);
+            format!("drawgrid=w=0:h={step}:t={thick}:c=black@{}", n(0.15 + 0.55 * a))
+        }
+        "dither_16bit" => {
+            let rows = (360.0 - 180.0 * a).round().max(120.0) as u32;
+            let cols = ((wf * rows as f32 / hf).round() as u32).max(2);
+            let steps = (32.0 - 16.0 * a).round().max(8.0) as u32;
+            let q = format!("'floor(val*{steps}/256)*255/{}'", steps - 1);
+            format!("scale={cols}:{rows}:flags=area,lutrgb=r={q}:g={q}:b={q},scale={w}:{h}:flags=neighbor")
+        }
+        "halftone" => {
+            let cell = px(hf / (140.0 - 70.0 * a), 3);
+            format!(
+                "eq=contrast={}:saturation={},drawgrid=w={cell}:h={cell}:t=1:c=black@{}",
+                n(1.0 + 0.35 * a),
+                n(1.0 + 0.25 * a),
+                n(0.12 + 0.30 * a)
+            )
+        }
+        "spotlight" => shade(&format!("vignette=angle={}", n(0.45 + a * 0.95))),
+        "camcorder" => {
+            let k = px(a * hf / 240.0, 1);
+            format!(
+                "eq=saturation={}:contrast={},rgbashift=rh=-{k}:bh={k},{}",
+                n(1.0 + 0.18 * a),
+                n(1.0 + 0.12 * a),
+                noise(px(a * 16.0, 1), "t+u", 5)
+            )
+        }
+        "sticker_border" => {
+            let b = even(hf * (0.006 + 0.024 * a));
+            let iw = w.saturating_sub(b * 2).max(2);
+            let ih = h.saturating_sub(b * 2).max(2);
+            format!("scale={iw}:{ih}:flags=lanczos,pad={w}:{h}:{b}:{b}:color=white")
+        }
+        "pulse" => {
+            let z = 1.0 + 0.06 * a;
+            let (zw, zh) = (even(wf * z), even(hf * z));
+            let (mx, my) = ((zw - w) as f32 / 2.0, (zh - h) as f32 / 2.0);
+            format!(
+                "scale={zw}:{zh}:flags=bilinear,crop={w}:{h}:x='{}*(1+0.85*sin({time}*6.283))':y='{}*(1+0.85*sin({time}*6.283))'",
+                n(mx),
+                n(my)
+            )
+        }
         _ => return None,
     };
     Some(f)

@@ -20,10 +20,31 @@ pub enum Anim {
     SlideUp,
     /// Letters appear one by one.
     Typewriter,
+    /// Elastic spring bounce with two oscillations.
+    Bounce,
+    /// Slides in from the left edge.
+    SlideLeft,
+    /// Slams down from 220% scale to 100%.
+    ZoomSlam,
+    /// Stepped CRT / terminal flicker-in.
+    GlitchIn,
+    /// Resolve "Crash Zoom" title curve (0.6x -> 1.0x Quad in, 1.0x -> 1.4x out).
+    CrashZoom,
 }
 
 impl Anim {
-    pub const ALL: [Anim; 5] = [Anim::None, Anim::Fade, Anim::Pop, Anim::SlideUp, Anim::Typewriter];
+    pub const ALL: [Anim; 10] = [
+        Anim::None,
+        Anim::Fade,
+        Anim::Pop,
+        Anim::SlideUp,
+        Anim::Typewriter,
+        Anim::Bounce,
+        Anim::SlideLeft,
+        Anim::ZoomSlam,
+        Anim::GlitchIn,
+        Anim::CrashZoom,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Anim::None => "None",
@@ -31,6 +52,11 @@ impl Anim {
             Anim::Pop => "Pop",
             Anim::SlideUp => "Slide up",
             Anim::Typewriter => "Typewriter",
+            Anim::Bounce => "Bounce",
+            Anim::SlideLeft => "Slide left",
+            Anim::ZoomSlam => "Zoom slam",
+            Anim::GlitchIn => "Glitch in",
+            Anim::CrashZoom => "Crash zoom",
         }
     }
 }
@@ -175,6 +201,30 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
     let base = TitleLook::default();
     let accent = [255, 122, 26];
     vec![
+        (
+            "top10_switch_card",
+            "Switch Top 10 Hero",
+            "#10\nSUPER MARIO ODYSSEY",
+            TitleLook { font: "LEMON MILK Bold".into(), size: 0.14, sub_size: 0.48, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.08, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::CrashZoom, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "top10_switch_corner",
+            "Switch Top 10 Lower",
+            "#10  SUPER MARIO ODYSSEY\nNintendo Switch · 2017",
+            TitleLook { font: "LEMON MILK Bold Italic".into(), size: 0.062, sub_size: 0.55, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.28, boxed: true, shadow: false, pos: [0.06, 0.86], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "lemon_milk_hero",
+            "Lemon Milk Statement",
+            "TOP 10 SWITCH GAMES",
+            TitleLook { font: "LEMON MILK Bold".into(), size: 0.11, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.09, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::CrashZoom, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "shorts_hook",
+            "Shorts Hook Title",
+            "WAIT FOR IT...",
+            TitleLook { font: "Open Sans SemiCondensed ExtraBold".into(), size: 0.095, fill: [255, 225, 74], outline: [0, 0, 0], outline_size: 0.10, shadow: true, pos: [0.5, 0.22], anchor: 8, anim: Anim::Pop, anim_secs: 0.28, ..base.clone() },
+        ),
         ("basic", "Basic Title", "Your title", base.clone()),
         (
             "big",
@@ -222,7 +272,43 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "caption",
             "Typewriter Note",
             "loading save file...",
-            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.05, outline_size: 0.1, pos: [0.5, 0.88], anchor: 2, anim: Anim::Typewriter, anim_secs: 1.0, ..base },
+            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.05, outline_size: 0.1, pos: [0.5, 0.88], anchor: 2, anim: Anim::Typewriter, anim_secs: 1.0, ..base.clone() },
+        ),
+        (
+            "switch_banner",
+            "Nintendo Banner",
+            "Super Mario 64\nNintendo 64 · 1996",
+            TitleLook { font: "Poppins Black".into(), size: 0.056, sub_size: 0.58, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.30, boxed: true, shadow: false, pos: [0.06, 0.12], anchor: 7, anim: Anim::SlideLeft, anim_secs: 0.4, ..base.clone() },
+        ),
+        (
+            "source_card",
+            "Source Citation",
+            "Source: GitHub / decomp",
+            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.038, fill: [240, 240, 245], outline: [24, 26, 36], outline_size: 0.28, boxed: true, shadow: false, pos: [0.94, 0.08], anchor: 9, anim: Anim::Fade, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "vs_badge",
+            "VS Comparison",
+            "ORIGINAL  vs  DECOMP",
+            TitleLook { font: "Poppins Black".into(), size: 0.072, fill: [255, 225, 74], outline: [0, 0, 0], outline_size: 0.12, pos: [0.5, 0.10], anchor: 8, anim: Anim::ZoomSlam, anim_secs: 0.3, ..base.clone() },
+        ),
+        (
+            "alert_stamp",
+            "Alert Stamp",
+            "PATCHED",
+            TitleLook { font: "Poppins Black".into(), size: 0.12, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.26, boxed: true, shadow: false, pos: [0.5, 0.5], anchor: 5, anim: Anim::ZoomSlam, anim_secs: 0.28, ..base.clone() },
+        ),
+        (
+            "boss_intro",
+            "Boss / Level Intro",
+            "WORLD 8-4\nTHE FINAL FORTRESS",
+            TitleLook { font: "Press Start 2P".into(), size: 0.065, sub_size: 0.52, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.12, pos: [0.5, 0.5], anchor: 5, anim: Anim::GlitchIn, anim_secs: 0.65, ..base.clone() },
+        ),
+        (
+            "corner_bug",
+            "Corner Watermark",
+            "@AntonRetro",
+            TitleLook { font: "Poppins Black".into(), size: 0.036, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.09, pos: [0.94, 0.92], anchor: 3, anim: Anim::Fade, anim_secs: 0.4, ..base },
         ),
     ]
 }
@@ -393,13 +479,29 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
             let mut tags = base;
             match l.anim {
                 Anim::SlideUp => tags += &format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
+                Anim::SlideLeft => tags += &format!("\\move({:.0},{y:.0},{x:.0},{y:.0},0,{ms})", x - letter * 2.5),
                 _ => tags += &format!("\\pos({x:.0},{y:.0})"),
             }
             match l.anim {
-                Anim::Fade | Anim::SlideUp => tags += &format!("\\fad({ms},{out_ms})"),
+                Anim::Fade | Anim::SlideUp | Anim::SlideLeft => tags += &format!("\\fad({ms},{out_ms})"),
                 Anim::Pop => {
                     let mid = ms * 6 / 10;
                     tags += &format!("\\fscx30\\fscy30\\t(0,{mid},\\fscx112\\fscy112)\\t({mid},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 3);
+                }
+                Anim::Bounce => {
+                    let t1 = ms * 4 / 10;
+                    let t2 = ms * 7 / 10;
+                    tags += &format!("\\fscx20\\fscy20\\t(0,{t1},\\fscx122\\fscy122)\\t({t1},{t2},\\fscx92\\fscy92)\\t({t2},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 4);
+                }
+                Anim::ZoomSlam => {
+                    let hit = (ms * 6 / 10).max(1);
+                    tags += &format!("\\fscx220\\fscy220\\t(0,{hit},\\fscx96\\fscy96)\\t({hit},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 4);
+                }
+                Anim::GlitchIn => {
+                    tags += &format!("\\fad({},{out_ms})", ms / 2);
+                }
+                Anim::CrashZoom => {
+                    tags += &format!("\\fscx60\\fscy60\\t(0,{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 2);
                 }
                 _ => tags += &format!("\\fad(0,{out_ms})"),
             }
@@ -455,6 +557,38 @@ pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -
         Anim::Pop => {
             alpha = (p * 3.0).min(1.0);
             scale = if p < 0.6 { 0.3 + (1.12 - 0.3) * p / 0.6 } else { 1.12 - 0.12 * (p - 0.6) / 0.4 };
+        }
+        Anim::Bounce => {
+            alpha = (p * 4.0).min(1.0);
+            scale = if p < 0.4 {
+                0.2 + (1.22 - 0.2) * (p / 0.4)
+            } else if p < 0.7 {
+                1.22 - (1.22 - 0.92) * ((p - 0.4) / 0.3)
+            } else {
+                0.92 + (1.0 - 0.92) * ((p - 0.7) / 0.3)
+            };
+        }
+        Anim::SlideLeft => {
+            alpha = p;
+            lift = 0.0;
+        }
+        Anim::ZoomSlam => {
+            alpha = (p * 4.0).min(1.0);
+            scale = if p < 0.6 {
+                2.2 - (2.2 - 0.96) * (p / 0.6)
+            } else {
+                0.96 + 0.04 * ((p - 0.6) / 0.4)
+            };
+        }
+        Anim::GlitchIn => {
+            let step = (p * 6.0).floor() / 6.0;
+            alpha = if p < 1.0 && ((p * 18.0) as i32 % 3 == 1) { 0.25 } else { step.max(0.2) };
+            scale = if p < 1.0 && ((p * 12.0) as i32 % 2 == 0) { 1.04 } else { 1.0 };
+        }
+        Anim::CrashZoom => {
+            let ease = 1.0 - (1.0 - p) * (1.0 - p);
+            alpha = p * p * (3.0 - 2.0 * p);
+            scale = 0.6 + 0.4 * ease;
         }
         Anim::Typewriter => shown = ((letters as f32) * p).floor() as usize + usize::from(p >= 1.0) * letters,
     }

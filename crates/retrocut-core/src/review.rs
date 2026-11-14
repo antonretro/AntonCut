@@ -720,6 +720,9 @@ fn text_checks(project: &Project, out: &mut Vec<Problem>) {
     let total = tl.storyline_duration().secs();
     let f = project.format();
     let vertical = is_vertical(project);
+    // Titles under the app's buttons, collected so a run of titles placed
+    // alike (word-by-word captions made as titles) is one problem, not forty.
+    let mut covered: Vec<(f64, f64, u64, String, &'static str, [u32; 2], u8)> = Vec::new();
     for t in &tl.titles {
         let Some(begin) = tl.title_start(t) else { continue };
         let (start, end) = (begin.secs(), (begin + t.duration).secs());
@@ -740,11 +743,11 @@ fn text_checks(project: &Project, out: &mut Vec<Problem>) {
             out.push(Problem::new(start, "title_past_end", Severity::Warning, format!("The title {name} runs past the end of the video and will be cut short.")).until(end).fix(fix.0, Some(("edit_title", fix.1))));
         }
         let b = title_box(&t.look, &t.text, (f.width, f.height));
-        let size = (t.look.size * 1000.0).round() / 10.0;
-        let width = b[2] - b[0];
+        let size = (t.look.size as f64 * 1000.0).round() / 10.0;
+        let width = width_f64(b);
         let move_in = || {
-            if width > 1.0 - 2.0 * SAFE {
-                ("Make it smaller so it fits.".to_string(), json!({ "title_id": t.id, "size": ((size * (1.0 - 2.5 * SAFE) / width) * 10.0).floor() / 10.0 }))
+            if width > 1.0 - 2.0 * SAFE as f64 {
+                ("Make it smaller so it fits.".to_string(), json!({ "title_id": t.id, "size": ((size * (1.0 - 2.5 * SAFE as f64) / width) * 10.0).floor() / 10.0 }))
             } else {
                 (format!("Move it to the {} place, inside the safe area.", place_of(t.look.anchor)), json!({ "title_id": t.id, "place": place_of(t.look.anchor) }))
             }
@@ -759,13 +762,46 @@ fn text_checks(project: &Project, out: &mut Vec<Problem>) {
         }
         if vertical && (b[3] > APP_BOTTOM + slack || b[2] > APP_RIGHT + slack) {
             let place = if b[1] < 0.3 { "top" } else { "center" };
-            out.push(
-                Problem::new(start.max(0.0), "title_under_app_buttons", Severity::Warning, format!("The title {name} sits where Shorts and TikTok put their buttons and description (the bottom 20% and right 15%)."))
-                    .until(end)
-                    .fix(format!("Move it to the {place}."), Some(("edit_title", json!({ "title_id": t.id, "place": place })))),
-            );
+            let spot = [(t.look.pos[0] * 1000.0).round() as u32, (t.look.pos[1] * 1000.0).round() as u32];
+            covered.push((start.max(0.0), end, t.id, name, place, spot, t.look.anchor));
         }
     }
+    let mut groups: Vec<Vec<&(f64, f64, u64, String, &'static str, [u32; 2], u8)>> = Vec::new();
+    for c in &covered {
+        match groups.iter_mut().find(|g| g[0].5 == c.5 && g[0].6 == c.6) {
+            Some(g) => g.push(c),
+            None => groups.push(vec![c]),
+        }
+    }
+    const WHERE: &str = "where Shorts and TikTok put their buttons and description (the bottom 20% and right 15%)";
+    for g in groups {
+        let first = g[0];
+        if g.len() < 3 {
+            for (start, end, id, name, place, ..) in g {
+                out.push(
+                    Problem::new(*start, "title_under_app_buttons", Severity::Warning, format!("The title {name} sits {WHERE}."))
+                        .until(*end)
+                        .fix(format!("Move it to the {place}."), Some(("edit_title", json!({ "title_id": id, "place": place })))),
+                );
+            }
+            continue;
+        }
+        let ids: Vec<String> = g.iter().map(|c| c.2.to_string()).collect();
+        let end = g.iter().map(|c| c.1).fold(first.1, f64::max);
+        out.push(
+            Problem::new(first.0, "title_under_app_buttons", Severity::Warning, format!("{} titles placed alike (the first is {}) sit {WHERE}.", g.len(), first.3))
+                .until(end)
+                .fix(
+                    format!("Move them to the {}: the same edit_title call for each of titles {}.", first.4, ids.join(", ")),
+                    Some(("edit_title", json!({ "title_id": first.2, "place": first.4 }))),
+                ),
+        );
+    }
+}
+
+/// A title box's width, as f64 for the size maths.
+fn width_f64(b: [f32; 4]) -> f64 {
+    (b[2] - b[0]) as f64
 }
 
 /// Captions: past the end, speech with none showing, and on a vertical
@@ -1232,6 +1268,20 @@ mod tests {
         // The same title on a 16:9 video is fine.
         p.active_format = 0;
         assert!(only(&problems(&p, &|_| true), "title_under_app_buttons").is_empty());
+    }
+
+    #[test]
+    fn word_by_word_titles_placed_alike_are_one_problem() {
+        let (mut p, _) = three();
+        p.active_format = 1;
+        let low = TitleLook { pos: [0.5, 0.83], ..TitleLook::default() };
+        let ids: Vec<_> = (0..5).map(|i| p.timeline.add_title(s(i as f64), s(1.0), "word", low.clone()).unwrap()).collect();
+        let found = problems(&p, &|_| true);
+        let covered = only(&found, "title_under_app_buttons");
+        assert_eq!(covered.len(), 1);
+        assert!(covered[0].text.starts_with("5 titles placed alike"), "{}", covered[0].text);
+        assert_eq!((covered[0].at, covered[0].end), (0.0, Some(5.0)));
+        assert_eq!(tool(covered[0]), ("edit_title", json!({ "title_id": ids[0], "place": "center" })));
     }
 
     #[test]

@@ -29,16 +29,44 @@ pub enum CaptionStyle {
     Box,
     /// Rounded font, white with a pink outline, spoken word yellow.
     Rounded,
+    /// Bold white text on an Anton Retro red (#E60012) pill box, spoken word yellow.
+    AntonRed,
+    /// Extra-heavy creator impact text with thick black outline and neon green active word.
+    Hormozi,
+    /// 8-bit pixel font inside a dark RPG dialogue box with gold spoken word.
+    PixelRPG,
+    /// Classic documentary / cinema warm yellow subtitles with black outline.
+    CinemaYellow,
+    /// Electric cyan/magenta neon outline with hot-pink spoken word.
+    NeonCyber,
+    /// Clean white text inside a dark charcoal pill box with orange spoken word.
+    DarkPill,
 }
 
 impl CaptionStyle {
-    pub const ALL: [CaptionStyle; 3] = [CaptionStyle::Outline, CaptionStyle::Box, CaptionStyle::Rounded];
+    pub const ALL: [CaptionStyle; 9] = [
+        CaptionStyle::Outline,
+        CaptionStyle::Box,
+        CaptionStyle::Rounded,
+        CaptionStyle::AntonRed,
+        CaptionStyle::Hormozi,
+        CaptionStyle::PixelRPG,
+        CaptionStyle::CinemaYellow,
+        CaptionStyle::NeonCyber,
+        CaptionStyle::DarkPill,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             CaptionStyle::Outline => "Outline",
             CaptionStyle::Box => "Box",
             CaptionStyle::Rounded => "Rounded",
+            CaptionStyle::AntonRed => "Anton Red",
+            CaptionStyle::Hormozi => "Impact Green",
+            CaptionStyle::PixelRPG => "8-Bit RPG",
+            CaptionStyle::CinemaYellow => "Cinema Yellow",
+            CaptionStyle::NeonCyber => "Neon Glow",
+            CaptionStyle::DarkPill => "Dark Pill",
         }
     }
 
@@ -74,6 +102,66 @@ impl CaptionStyle {
                 highlight: [255, 225, 74],
                 shadow: true,
                 boxed: false,
+            },
+            CaptionStyle::AntonRed => Look {
+                font: "Poppins Black",
+                size: 0.056,
+                fill: [255, 255, 255],
+                outline: [230, 0, 18],
+                outline_size: 0.28,
+                highlight: [255, 225, 74],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::Hormozi => Look {
+                font: "Poppins Black",
+                size: 0.078,
+                fill: [255, 255, 255],
+                outline: [0, 0, 0],
+                outline_size: 0.10,
+                highlight: [34, 255, 102],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::PixelRPG => Look {
+                font: "Press Start 2P",
+                size: 0.038,
+                fill: [245, 245, 245],
+                outline: [20, 24, 42],
+                outline_size: 0.34,
+                highlight: [255, 215, 64],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::CinemaYellow => Look {
+                font: "Open Sans",
+                size: 0.062,
+                fill: [255, 216, 77],
+                outline: [0, 0, 0],
+                outline_size: 0.065,
+                highlight: [255, 255, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::NeonCyber => Look {
+                font: "Poppins Black",
+                size: 0.072,
+                fill: [255, 255, 255],
+                outline: [0, 216, 255],
+                outline_size: 0.09,
+                highlight: [255, 46, 178],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::DarkPill => Look {
+                font: "Open Sans",
+                size: 0.052,
+                fill: [255, 255, 255],
+                outline: [22, 24, 34],
+                outline_size: 0.28,
+                highlight: [255, 138, 42],
+                shadow: false,
+                boxed: true,
             },
         }
     }
