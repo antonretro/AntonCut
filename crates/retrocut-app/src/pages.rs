@@ -740,6 +740,77 @@ impl App {
         }));
     }
 
+    pub(crate) fn generate_youtube_chapters(&self) -> Vec<(retrocut_core::Time, String)> {
+        let tl = &self.project.timeline;
+        let mut chapters: Vec<(retrocut_core::Time, String)> = Vec::new();
+        if !tl.markers.is_empty() {
+            let non_beats: Vec<_> = tl.markers.iter().filter(|m| !m.name.starts_with("Beat ")).collect();
+            let chosen: Vec<_> = if non_beats.is_empty() { tl.markers.iter().collect() } else { non_beats };
+            for m in chosen {
+                let label = if m.name.trim().is_empty() { "Chapter".into() } else { m.name.trim().to_string() };
+                chapters.push((m.at.max(retrocut_core::Time::ZERO), label));
+            }
+        } else if !tl.groups.is_empty() || !tl.titles.is_empty() {
+            for (g, sp) in tl.groups_in_order() {
+                let label = if g.name.trim().is_empty() { "Section".into() } else { g.name.trim().to_string() };
+                chapters.push((sp.start.max(retrocut_core::Time::ZERO), label));
+            }
+            for title in &tl.titles {
+                if let Ok(anchor_sp) = tl.span_of(title.anchor) {
+                    let at = (anchor_sp.start + title.offset).max(retrocut_core::Time::ZERO);
+                    let first_line = title.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("Title").to_string();
+                    chapters.push((at, first_line));
+                }
+            }
+        } else {
+            for sp in tl.spans() {
+                if let Some(c) = tl.clip(sp.id) {
+                    let label = Path::new(&c.name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&c.name)
+                        .trim();
+                    let label = if label.is_empty() { "Clip".into() } else { label.to_string() };
+                    chapters.push((sp.start.max(retrocut_core::Time::ZERO), label));
+                }
+            }
+        }
+        chapters.sort_by_key(|(t, _)| *t);
+        let mut deduped: Vec<(retrocut_core::Time, String)> = Vec::with_capacity(chapters.len());
+        for (at, label) in chapters {
+            if let Some((prev_t, _)) = deduped.last() {
+                if (at.secs() - prev_t.secs()).abs() < 1.0 {
+                    continue;
+                }
+            }
+            deduped.push((at, label));
+        }
+        if let Some((first_t, _)) = deduped.first() {
+            if first_t.secs() > 0.5 {
+                deduped.insert(0, (retrocut_core::Time::ZERO, "Intro".into()));
+            }
+        }
+        deduped
+    }
+
+    pub(crate) fn format_youtube_chapters(&self) -> String {
+        self.generate_youtube_chapters()
+            .into_iter()
+            .map(|(at, name)| {
+                let s = at.secs().floor().max(0.0) as u64;
+                let h = s / 3600;
+                let min = (s % 3600) / 60;
+                let sec = s % 60;
+                if h > 0 {
+                    format!("{h}:{min:02}:{sec:02} {name}")
+                } else {
+                    format!("{min}:{sec:02} {name}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub(crate) fn ship_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.x.out.is_empty() {
             self.x.out = self.default_output();
@@ -832,6 +903,34 @@ impl App {
                         {
                             let secs = self.x.loop_secs as f64;
                             self.edit("Added seamless loop tail", |t| t.append_seamless_loop_tail(retrocut_core::Time::from_secs(secs)));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(egui::RichText::new("YouTube Chapters").color(DIM));
+                    ui.horizontal_wrapped(|ui| {
+                        let preview = self.format_youtube_chapters();
+                        let has_chapters = !preview.is_empty();
+                        if ui.add_enabled(has_chapters, egui::Button::new("📋 Copy YouTube Chapters").small())
+                            .on_hover_text(if has_chapters { preview.clone() } else { "Add clips, titles, section groups, or markers on the timeline first".into() })
+                            .clicked()
+                        {
+                            ctx.copy_text(preview);
+                            self.status = "Copied YouTube chapter timestamps to clipboard!".into();
+                        }
+                        if ui.add_enabled(!running && has_chapters, egui::Button::new("🏷 Stamp to Markers").small())
+                            .on_hover_text("Places these generated chapter timestamps onto the timeline ruler as Markers")
+                            .clicked()
+                        {
+                            let chapters = self.generate_youtube_chapters();
+                            let count = chapters.len();
+                            self.edit("Stamped YouTube chapter markers", |t| {
+                                t.markers.clear();
+                                for (i, (at, label)) in chapters.into_iter().enumerate() {
+                                    t.add_marker(at, &label, (i % 6) as u8);
+                                }
+                                Ok(())
+                            });
+                            self.status = format!("Stamped {count} YouTube chapters onto timeline markers!");
                         }
                     });
                     ui.end_row();

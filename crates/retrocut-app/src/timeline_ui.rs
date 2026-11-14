@@ -1079,9 +1079,15 @@ impl App {
                     }
                     if let Some(mut drag) = self.tracks.story_drag {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        let multi_story: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&drag.id) {
+                            self.project.timeline.clips.iter().filter(|c| self.tracks.multi.contains(&c.id)).map(|c| c.id).collect()
+                        } else {
+                            Vec::new()
+                        };
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
-                            let can_lift = spans_now.len() > 1
+                            let min_keep = if multi_story.len() > 1 { multi_story.len() } else { 1 };
+                            let can_lift = spans_now.len() > min_keep
                                 && self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
                             if let Some(tracks::Track::Connected(lane)) = track.filter(|_| can_lift) {
                                 let lane = lane.max(1);
@@ -1091,12 +1097,27 @@ impl App {
                                 drag.target_pos_time = None;
                                 self.tracks.story_drag = Some(drag);
                                 let (top, h) = row_span(tracks::Track::Connected(lane));
-                                let ghost = Rect::from_min_max(
-                                    Pos2::new(x_of(at), top),
-                                    Pos2::new(x_of(at + drag.duration), top + h),
-                                ).shrink2(Vec2::new(0.5, 2.0));
-                                p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
-                                p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                if multi_story.len() > 1 {
+                                    let base_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
+                                    for &cid in &multi_story {
+                                        if let Ok(sp) = self.project.timeline.span_of(cid) {
+                                            let shifted = Time::from_secs((at.secs() + (sp.start.secs() - base_start.secs())).max(0.0));
+                                            let m_ghost = Rect::from_min_max(
+                                                Pos2::new(x_of(shifted), top),
+                                                Pos2::new(x_of(shifted + (sp.end - sp.start)), top + h),
+                                            ).shrink2(Vec2::new(0.5, 2.0));
+                                            p.rect_filled(m_ghost, 3.0, accent().linear_multiply(0.18));
+                                            p.rect_stroke(m_ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                        }
+                                    }
+                                } else {
+                                    let ghost = Rect::from_min_max(
+                                        Pos2::new(x_of(at), top),
+                                        Pos2::new(x_of(at + drag.duration), top + h),
+                                    ).shrink2(Vec2::new(0.5, 2.0));
+                                    p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
+                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                }
                             } else if self.tool == edit_tools::EditTool::Position {
                                 drag.target_lane = None;
                                 let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
@@ -1124,7 +1145,27 @@ impl App {
                         if !resp.dragged() {
                             self.tracks.story_drag = None;
                             if let Some((lane, at)) = drag.target_lane {
-                                self.edit("Moved to overlay track", |t| t.move_storyline_to_connected(drag.id, at, lane));
+                                if multi_story.len() > 1 && self.project.timeline.clips.len() > multi_story.len() {
+                                    let base_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
+                                    let mut moves: Vec<(ClipId, Time)> = Vec::new();
+                                    for &cid in &multi_story {
+                                        if let Ok(sp) = self.project.timeline.span_of(cid) {
+                                            let new_at = Time::from_secs((at.secs() + (sp.start.secs() - base_start.secs())).max(0.0));
+                                            moves.push((cid, new_at));
+                                        }
+                                    }
+                                    if !moves.is_empty() {
+                                        let count = moves.len();
+                                        self.edit(&format!("Moved {count} clips to overlay track"), |t| {
+                                            for &(cid, new_at) in &moves {
+                                                let _ = t.move_storyline_to_connected(cid, new_at, lane);
+                                            }
+                                            Ok(())
+                                        });
+                                    }
+                                } else {
+                                    self.edit("Moved to overlay track", |t| t.move_storyline_to_connected(drag.id, at, lane));
+                                }
                             } else if let Some(at) = drag.target_pos_time {
                                 let orig_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
                                 if (at.secs() - orig_start.secs()).abs() > 0.01 {
@@ -1134,7 +1175,18 @@ impl App {
                                     }
                                 }
                             } else if drag.target_index != drag.orig_index {
-                                if let Some(gid) = self.project.timeline.compound_of(drag.id).map(|g| g.id) {
+                                if multi_story.len() > 1 {
+                                    let count = multi_story.len();
+                                    let drop_raw = if drag.target_index > drag.orig_index { drag.target_index + 1 } else { drag.target_index };
+                                    self.edit(&format!("Moved {count} storyline clips"), |t| {
+                                        let before_non_member = t.clips.iter().take(drop_raw.min(t.clips.len())).filter(|c| !multi_story.contains(&c.id)).count();
+                                        let (mut block, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut t.clips).into_iter().partition(|c| multi_story.contains(&c.id));
+                                        t.clips = rest;
+                                        let at = before_non_member.min(t.clips.len());
+                                        t.clips.splice(at..at, block.drain(..));
+                                        Ok(())
+                                    });
+                                } else if let Some(gid) = self.project.timeline.compound_of(drag.id).map(|g| g.id) {
                                     self.edit("Moved compound clip", |t| t.move_group(gid, drag.target_index));
                                 } else {
                                     self.edit("Moved clip", |t| t.move_clip(drag.id, drag.target_index));

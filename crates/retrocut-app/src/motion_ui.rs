@@ -268,6 +268,59 @@ impl App {
                 part.reset(&mut m, now);
             }
         }
+        let border_batch: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            self.tracks.multi.clone()
+        } else {
+            vec![id]
+        };
+        let cur_border = self
+            .project
+            .timeline
+            .effects(id)
+            .and_then(|fx| fx.iter().find(|e| e.on && e.kind == "sticker_border"))
+            .map(|e| e.colour.unwrap_or([255, 255, 255]));
+        crate::theme::prop_row(ui, "PiP border", cur_border.is_some(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, col) in [
+                    ("⬜ White", [255, 255, 255]),
+                    ("🟡 Gold", [255, 210, 64]),
+                    ("🔵 Cyan Y2K", [64, 224, 255]),
+                ] {
+                    if ui.selectable_label(cur_border == Some(col), label).clicked() {
+                        let _ = self.edit("Set PiP border", |t| {
+                            for &cid in &border_batch {
+                                if let Some(fx) = t.effects_mut(cid) {
+                                    if let Some(existing) = fx.iter_mut().find(|e| e.kind == "sticker_border") {
+                                        existing.on = true;
+                                        existing.amount = existing.amount.max(0.45);
+                                        existing.colour = Some(col);
+                                    } else {
+                                        fx.push(retrocut_core::Effect {
+                                            kind: "sticker_border".into(),
+                                            amount: 0.45,
+                                            on: true,
+                                            colour: Some(col),
+                                            ..Default::default()
+                                        });
+                                    }
+                                }
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+                if cur_border.is_some() && ui.small_button("Off").clicked() {
+                    let _ = self.edit("Removed PiP border", |t| {
+                        for &cid in &border_batch {
+                            if let Some(fx) = t.effects_mut(cid) {
+                                fx.retain(|e| e.kind != "sticker_border");
+                            }
+                        }
+                        Ok(())
+                    });
+                }
+            });
+        });
         self.clip_speed_and_duration_section(ui, id, len, scope);
         ui.add_space(6.0);
         if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).on_hover_text("Put every part of the clip's motion back").clicked() {
@@ -282,6 +335,11 @@ impl App {
     }
 
     fn clip_speed_and_duration_section(&mut self, ui: &mut egui::Ui, id: ClipId, len: Time, scope: &str) {
+        let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+            self.tracks.multi.clone()
+        } else {
+            vec![id]
+        };
         let media_id = self
             .project
             .timeline
@@ -301,11 +359,15 @@ impl App {
         let differs = (cur_speed - 1.0).abs() > 0.01;
         let mut new_dur_secs = len.secs();
         let mut dur_changed = false;
+        let mut dur_scale: Option<f64> = None;
         let mut new_speed = cur_speed;
         let mut speed_changed = false;
         let mut new_bg: Option<retrocut_media::background::Background> = None;
 
         let reset = crate::inspector_ui::section(ui, scope, "Speed & Duration", true, Some(differs), |ui| {
+            if batch_ids.len() > 1 {
+                ui.label(egui::RichText::new(format!("⚡ Editing {} selected clips together", batch_ids.len())).small().color(accent()));
+            }
             crate::theme::prop_row(ui, "Duration", false, |ui| {
                 let max_s = media_item.as_ref().map_or(3600.0, |m| Self::media_len(m).secs());
                 let resp = crate::theme::wide_drag(
@@ -320,18 +382,22 @@ impl App {
                     dur_changed = true;
                 }
             });
-            if bg.is_some() || media_item.as_ref().is_some_and(|m| m.still) {
-                crate::theme::prop_row(ui, "Quick length", false, |ui| {
-                    ui.horizontal(|ui| {
-                        for secs in [5.0, 10.0, 30.0, 60.0] {
-                            if ui.small_button(format!("{secs:.0}s")).clicked() {
-                                new_dur_secs = secs;
-                                dur_changed = true;
-                            }
+            crate::theme::prop_row(ui, "Quick length", false, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for secs in [1.0, 2.0, 3.0, 5.0, 10.0, 30.0] {
+                        if ui.small_button(format!("{secs:.0}s")).clicked() {
+                            new_dur_secs = secs;
+                            dur_changed = true;
                         }
-                    });
+                    }
+                    if ui.small_button("÷2").on_hover_text("Halve clip duration (2× faster pacing)").clicked() {
+                        dur_scale = Some(0.5);
+                    }
+                    if ui.small_button("×2").on_hover_text("Double clip duration (0.5× slower pacing)").clicked() {
+                        dur_scale = Some(2.0);
+                    }
                 });
-            }
+            });
             if let Some(cur_bg) = bg {
                 if cur_bg.animated() {
                     crate::theme::prop_row(ui, "Motion speed", (new_speed - 1.0).abs() > 0.01, |ui| {
@@ -401,37 +467,72 @@ impl App {
             new_speed = 1.0;
             speed_changed = true;
         }
-        if dur_changed {
-            let delta = Time::from_secs(new_dur_secs) - len;
-            if delta.secs().abs() > 0.005 {
-                let max_len = media_item.as_ref().map_or(Time::from_secs(3600.0), Self::media_len);
-                let _ = self.edit("Changed clip duration", |t| {
-                    if t.index_of(id).is_ok() {
-                        t.trim_end(id, delta)
+        if dur_changed || dur_scale.is_some() {
+            let mut edits: Vec<(ClipId, bool, Time, Time)> = Vec::new();
+            for &cid in &batch_ids {
+                if let Some(c) = self.project.timeline.clips.iter().find(|c| c.id == cid) {
+                    let avail = (c.media_duration - c.source_in).secs().max(0.2);
+                    let target = if let Some(mult) = dur_scale {
+                        (c.duration.secs() * mult).clamp(0.2, avail)
                     } else {
-                        t.trim_connected_end(id, delta, max_len)
+                        new_dur_secs.clamp(0.2, avail)
+                    };
+                    let delta = Time::from_secs(target) - c.duration;
+                    if delta.secs().abs() > 0.005 {
+                        edits.push((cid, true, delta, c.media_duration));
                     }
+                } else if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
+                    let max_len = self.project.media(c.media).map_or(Time::from_secs(3600.0), Self::media_len);
+                    let avail = (max_len - c.source_in).secs().max(0.2);
+                    let target = if let Some(mult) = dur_scale {
+                        (c.duration.secs() * mult).clamp(0.2, avail)
+                    } else {
+                        new_dur_secs.clamp(0.2, avail)
+                    };
+                    let delta = Time::from_secs(target) - c.duration;
+                    if delta.secs().abs() > 0.005 {
+                        edits.push((cid, false, delta, max_len));
+                    }
+                }
+            }
+            if !edits.is_empty() {
+                let label = if edits.len() > 1 {
+                    format!("Changed duration of {} clips", edits.len())
+                } else {
+                    "Changed clip duration".into()
+                };
+                let _ = self.edit(&label, |t| {
+                    for &(cid, is_main, delta, max_len) in &edits {
+                        if is_main {
+                            let _ = t.trim_end(cid, delta);
+                        } else {
+                            let _ = t.trim_connected_end(cid, delta, max_len);
+                        }
+                    }
+                    Ok(())
                 });
             }
         }
         if speed_changed {
-            if let Some(fx) = self.project.timeline.effects_mut(id) {
-                if (new_speed - 1.0).abs() < 0.01 {
-                    fx.retain(|e| e.kind != "speed");
-                } else if let Some(existing) = fx.iter_mut().find(|e| e.kind == "speed") {
-                    existing.amount = new_speed;
-                    existing.on = true;
-                } else {
-                    fx.push(retrocut_core::Effect {
-                        kind: "speed".into(),
-                        amount: new_speed,
-                        on: true,
-                        ..Default::default()
-                    });
+            for &cid in &batch_ids {
+                if let Some(fx) = self.project.timeline.effects_mut(cid) {
+                    if (new_speed - 1.0).abs() < 0.01 {
+                        fx.retain(|e| e.kind != "speed");
+                    } else if let Some(existing) = fx.iter_mut().find(|e| e.kind == "speed") {
+                        existing.amount = new_speed;
+                        existing.on = true;
+                    } else {
+                        fx.push(retrocut_core::Effect {
+                            kind: "speed".into(),
+                            amount: new_speed,
+                            on: true,
+                            ..Default::default()
+                        });
+                    }
                 }
-                self.rev += 1;
-                self.dirty = true;
             }
+            self.rev += 1;
+            self.dirty = true;
         }
         if let Some(target_bg) = new_bg {
             let new_media_id = self.add_background(target_bg);
@@ -528,6 +629,33 @@ fn motion_transform(ui: &mut egui::Ui, m: &mut Motion, local: Time, on_page: boo
     let animated = !m.keys.is_empty();
     edit_picture(m, local, |v| {
         let d = Transform::default();
+        crate::theme::prop_row(ui, "PiP layout", false, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let presets: [(&str, [f32; 2], f32, bool); 8] = [
+                    ("Full", [0.0, 0.0], 1.0, true),
+                    ("Top-R", [0.31, -0.31], 0.32, false),
+                    ("Top-L", [-0.31, -0.31], 0.32, false),
+                    ("Bot-R", [0.31, 0.31], 0.32, false),
+                    ("Bot-L", [-0.31, 0.31], 0.32, false),
+                    ("Split L", [-0.25, 0.0], 0.50, false),
+                    ("Split R", [0.25, 0.0], 0.50, false),
+                    ("Card", [0.0, 0.0], 0.68, false),
+                ];
+                for (label, pos, scale, reset_crop) in presets {
+                    let on = (v.pos[0] - pos[0]).abs() < 0.015
+                        && (v.pos[1] - pos[1]).abs() < 0.015
+                        && (v.scale - scale).abs() < 0.02;
+                    if ui.selectable_label(on, label).clicked() {
+                        v.pos = pos;
+                        v.scale = scale;
+                        v.rotation = 0.0;
+                        if reset_crop {
+                            v.crop = [0.0; 4];
+                        }
+                    }
+                }
+            });
+        });
         crate::theme::prop_row(ui, "Position", v.pos != d.pos, |ui| {
             let (mut x, mut y) = (v.pos[0] * 100.0, v.pos[1] * 100.0);
             let (a, b) = crate::theme::drag_pair(

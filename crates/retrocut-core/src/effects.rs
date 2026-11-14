@@ -71,7 +71,11 @@ pub fn dials(kind: &str) -> &'static [Dial] {
 
 /// Whether an effect has a colour to pick (and its usual colour).
 pub fn usual_colour(kind: &str) -> Option<[u8; 3]> {
-    (kind == "shadow").then_some([0, 0, 0])
+    match kind {
+        "shadow" => Some([0, 0, 0]),
+        "sticker_border" => Some([255, 255, 255]),
+        _ => None,
+    }
 }
 
 impl Effect {
@@ -615,7 +619,11 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             let b = even(hf * (0.006 + 0.024 * a));
             let iw = w.saturating_sub(b * 2).max(2);
             let ih = h.saturating_sub(b * 2).max(2);
-            format!("scale={iw}:{ih}:flags=lanczos,pad={w}:{h}:{b}:{b}:color=white")
+            let c = match e.colour {
+                Some([255, 255, 255]) | None => "white".to_string(),
+                Some([r, g, b_col]) => format!("0x{r:02x}{g:02x}{b_col:02x}"),
+            };
+            format!("scale={iw}:{ih}:flags=lanczos,pad={w}:{h}:{b}:{b}:color={c}")
         }
         "pulse" => {
             let z = 1.0 + 0.06 * a;
