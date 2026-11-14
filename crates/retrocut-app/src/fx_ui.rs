@@ -39,12 +39,29 @@ pub struct State {
     tx: Sender<Preview>,
     /// The timeline before a run of slider changes, so a drag is one undo step.
     before: Option<Timeline>,
+    /// User-saved default settings per effect kind (e.g. custom Drop shadow distance/angle).
+    defaults: HashMap<String, Effect>,
+}
+
+fn defaults_path() -> std::path::PathBuf {
+    retrocut_media::background::cache_dir().join("fx-defaults.json")
+}
+
+fn load_fx_defaults() -> HashMap<String, Effect> {
+    let Ok(bytes) = std::fs::read(defaults_path()) else { return HashMap::new() };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn save_fx_defaults(map: &HashMap<String, Effect>) {
+    if let Ok(json) = serde_json::to_vec_pretty(map) {
+        let _ = std::fs::write(defaults_path(), json);
+    }
 }
 
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { browsing: false, search: String::new(), previews: HashMap::new(), asked: false, rx, tx, before: None }
+        State { browsing: false, search: String::new(), previews: HashMap::new(), asked: false, rx, tx, before: None, defaults: load_fx_defaults() }
     }
 }
 
@@ -159,7 +176,7 @@ impl App {
             self.status = "Effects go on clips with a picture. Drop it on a video clip, picture or background.".into();
             return;
         }
-        let fx = Effect::new(kind);
+        let fx = self.fx.defaults.get(kind).cloned().unwrap_or_else(|| Effect::new(kind));
         let name = fx.name().to_string();
         let count = batch_ids.len();
         let label = if count > 1 {
@@ -257,24 +274,22 @@ impl App {
                             for (kind, name, _, hint) in row {
                                 let id = egui::Id::new(("fx-tile", kind));
                                 let tile = ui.dnd_drag_source(id, Dragged(kind.to_string()), |ui| {
-                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(100.0, 74.0), Sense::hover());
+                                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(100.0, 74.0), Sense::click_and_drag());
                                     let p = ui.painter();
                                     let thumb = Rect::from_min_size(rect.min, Vec2::new(100.0, 56.0));
                                     p.rect_filled(thumb, 3.0, BG2);
                                     if let Some(tex) = self.fx.previews.get(*kind) {
                                         p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                                     }
-                                    p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Inside);
+                                    let edge = if resp.hovered() { accent() } else { Color32::from_gray(70) };
+                                    p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
                                     p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
+                                    resp
                                 });
-                                let resp = ui.interact(tile.response.rect, id.with("click"), Sense::click());
-                                if resp.hovered() {
-                                    ui.painter().rect_stroke(Rect::from_min_size(resp.rect.min, Vec2::new(100.0, 56.0)), 3.0, Stroke::new(1.0_f32, accent()), StrokeKind::Inside);
-                                }
-                                if resp.double_clicked() {
+                                if tile.inner.double_clicked() {
                                     apply = Some(kind);
                                 }
-                                resp.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click"));
+                                tile.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click"));
                             }
                         });
                         ui.add_space(2.0);
@@ -346,6 +361,7 @@ impl App {
         }
         let mut act: Option<Act> = None;
         let mut slid: Option<(usize, Effect)> = None;
+        let mut save_default: Option<Effect> = None;
         let reset = inspector_ui::section(ui, "inspector-fx", "Effects", true, Some(!list.is_empty()), |ui| {
             if list.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new("No effects yet. Drag one from the FX tab onto the clip, or add one below.").color(DIM)).wrap());
@@ -365,6 +381,9 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("Remove").clicked() {
                             act = Some(Act::Remove(i));
+                        }
+                        if ui.small_button("★ Default").on_hover_text("Save these current settings as your default whenever you add this effect").clicked() {
+                            save_default = Some(e.clone());
                         }
                         if ui.add_enabled(i < last, egui::Button::new("Down").small()).on_hover_text("Run this one later").clicked() {
                             act = Some(Act::Down(i));
@@ -460,6 +479,12 @@ impl App {
                 Ok(())
             });
         }
+        if let Some(def) = save_default {
+            let name = def.name().to_string();
+            self.fx.defaults.insert(def.kind.clone(), def);
+            save_fx_defaults(&self.fx.defaults);
+            self.status = format!("Saved default settings for {name}");
+        }
         let Some(act) = act else { return };
         let name = |i: usize| list.get(i).map_or("effect", |e| e.name());
         let what = match &act {
@@ -473,14 +498,20 @@ impl App {
             _ => None,
         };
         let new_on = matches!(act, Act::Toggle(i) if !list.get(i).is_some_and(|e| e.on));
+        let add_fx = match &act {
+            Act::Add(kind) => Some(self.fx.defaults.get(*kind).cloned().unwrap_or_else(|| Effect::new(kind))),
+            _ => None,
+        };
         self.edit(&what, |t| {
             for &cid in &batch_ids {
                 let Some(l) = t.effects_mut(cid) else { continue };
-                if cid == id {
+                if let Some(ref fx) = add_fx {
+                    l.push(fx.clone());
+                } else if cid == id {
                     apply(l, &act);
                 } else {
                     match &act {
-                        Act::Add(_) => apply(l, &act),
+                        Act::Add(_) => {}
                         Act::Toggle(_) => {
                             if let Some(ref k) = target_kind {
                                 if let Some(e) = l.iter_mut().find(|e| e.kind == *k) {

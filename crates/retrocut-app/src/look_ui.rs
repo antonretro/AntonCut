@@ -842,7 +842,7 @@ fn look_mask(ui: &mut egui::Ui, g: &mut Grade) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut m.shape, MaskShape::Oval, "Oval");
             ui.selectable_value(&mut m.shape, MaskShape::Box, "Box");
-            ui.checkbox(&mut m.invert, "Grade the outside");
+            ui.checkbox(&mut m.invert, "Invert mask");
         });
         crate::theme::prop_row(ui, "Width", true, |ui| ui.add(egui::Slider::new(&mut m.size[0], 0.02..=1.0).custom_formatter(|x, _| format!("{:.0} %", x * 200.0))));
         crate::theme::prop_row(ui, "Height", true, |ui| ui.add(egui::Slider::new(&mut m.size[1], 0.02..=1.0).custom_formatter(|x, _| format!("{:.0} %", x * 200.0))));

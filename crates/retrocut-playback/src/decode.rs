@@ -176,8 +176,8 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     );
     if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()) {
         let (color, spill) = if key.kind == "green-screen" { ("0x00ff00", "green") } else { ("0x0000ff", "blue") };
-        let similarity = 0.14 + 0.24 * key.amount.clamp(0.0, 1.0);
-        f += &format!(",chromakey={color}:{similarity:.4}:0.08,despill=type={spill}:mix=0.45");
+        let similarity = 0.20 + 0.35 * key.amount.clamp(0.0, 1.0);
+        f += &format!(",chromakey={color}:{similarity:.4}:0.12,despill=type={spill}:mix=0.45");
     }
     // Crop (as it is at the segment's start).
     // Each side up to 98%, and never all of the picture across or down.

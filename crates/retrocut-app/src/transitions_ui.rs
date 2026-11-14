@@ -393,7 +393,6 @@ impl App {
     /// The tabs at the top of the left panel on the Edit page.
     pub(crate) fn left_tabs(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 let media = !self.t.browsing && !self.ti.browsing && !self.bg.browsing && !self.fx.browsing && !self.el_browsing;
                 if ui.selectable_label(media, "Media").clicked() {

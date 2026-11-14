@@ -130,7 +130,7 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("dither_16bit", "16-bit console", "Retro", "Crisp 16-bit colour steps and retro pixel crunch"),
     ("halftone", "Halftone print", "Retro", "Comic-book / magazine print dot grid and punchy contrast"),
     ("pixelate", "Pixelate", "Retro", "Big square pixels, like a mosaic"),
-    ("posterize", "Posterize", "Retro", "Fewer colour steps, like a cheap print"),
+    ("posterize", "Posterize (Flat Colours)", "Retro", "Fewer colour steps across the spectrum, reducing gradients"),
     ("grain", "Film grain", "Retro", "Moving grain like film or tape"),
     ("old_film", "Old film", "Retro", "Sepia, grain, flicker and scratches"),
     ("mono", "Black & white", "Colour", "Take the colour out"),

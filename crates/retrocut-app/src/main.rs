@@ -132,6 +132,8 @@ struct App {
     rx: Receiver<Probed>,
     started: Instant,
     first_frame_ms: Option<u128>,
+    frame_dt_ema: f32,
+    last_dt: f32,
     player: Player,
     /// The frame on screen in the viewer.
     texture: Option<egui::TextureHandle>,
@@ -305,6 +307,8 @@ fn main() -> eframe::Result {
                 rx,
                 started,
                 first_frame_ms: None,
+                frame_dt_ema: 1.0 / 60.0,
+                last_dt: 1.0 / 60.0,
                 player: {
                     let ctx = cc.egui_ctx.clone();
                     Player::new(Arc::new(move || ctx.request_repaint()))
@@ -1801,8 +1805,10 @@ impl App {
                     self.cap.open = !self.cap.open;
                 }
                 let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let current = self.project.format().name.clone();
-                    egui::ComboBox::from_id_salt("format").selected_text(current).width(130.0).show_ui(ui, |ui| {
+                    let fmt = self.project.format().clone();
+                    ui.label(egui::RichText::new(format!("{}×{}", fmt.width, fmt.height)).size(11.0).color(DIM))
+                        .on_hover_text("Timeline output resolution");
+                    egui::ComboBox::from_id_salt("format").selected_text(fmt.name.clone()).width(124.0).show_ui(ui, |ui| {
                         for (i, f) in self.project.formats.iter().enumerate() {
                             let label = format!("{}   {}×{}", f.name, f.width, f.height);
                             ui.selectable_value(&mut self.project.active_format, i, label);
@@ -1811,6 +1817,20 @@ impl App {
                     ui.label(egui::RichText::new("Format").color(DIM));
                     ui.separator();
                     self.fps_menu(ui);
+                    let live_fps = (1.0 / self.frame_dt_ema.max(0.004)).round() as u32;
+                    let lagging = self.last_dt > 0.085 || live_fps < 20;
+                    let (perf_text, perf_col) = if lagging {
+                        (format!("⚠ Lag ({live_fps} fps)"), Color32::from_rgb(245, 165, 65))
+                    } else {
+                        (format!("● {live_fps} fps"), Color32::from_rgb(120, 210, 140))
+                    };
+                    ui.label(egui::RichText::new(perf_text).size(11.0).color(perf_col)).on_hover_text(format!(
+                        "Live UI & preview responsiveness (~{:.1} ms/frame).\nProject rate: {} fps · {}×{}.\nAmber indicates lag or heavy CPU/GPU load.",
+                        self.frame_dt_ema * 1000.0,
+                        fmt.rate_label(),
+                        fmt.width,
+                        fmt.height
+                    ));
                     ui.separator();
                     self.backdrop_menu(ui);
                 });
@@ -2064,7 +2084,7 @@ impl App {
         if icon_at(ui, import, "import", Icon::Import, "Import media", true, false) {
             self.pick_files(ctx);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.menu_button("Elements", |ui| {
                 if ui.button("Import subscribe animation").clicked() {
                     let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
@@ -2130,7 +2150,7 @@ impl App {
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let btn_w = 56.0;
-                let search_w = (ui.available_width() - btn_w - 6.0).max(60.0);
+                let search_w = (ui.available_width() - btn_w - 20.0).max(40.0);
                 ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("Search").desired_width(search_w));
                 let mode_label = if self.lib_grid { "⊞ Grid" } else { "☰ List" };
                 let tip = if self.lib_grid {
@@ -2168,7 +2188,7 @@ impl App {
                         ui.label(egui::RichText::new(items.len().to_string()).size(theme::FONT_SMALL).color(DIM));
                     });
                     ui.add_space(4.0);
-                    let avail = ui.available_width();
+                    let avail = (ui.available_width() - 14.0).max(80.0);
                     let spacing = 6.0;
                     let cols = ((avail + spacing) / 110.0).floor().max(2.0);
                     let tile_w = if avail >= 165.0 { ((avail - spacing * (cols - 1.0)) / cols).clamp(76.0, 144.0) } else { avail.max(80.0) };
@@ -2579,6 +2599,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_millis());
+        }
+        let dt = ctx.input(|i| i.unstable_dt);
+        if dt > 0.001 && dt < 0.35 {
+            self.last_dt = dt;
+            self.frame_dt_ema = self.frame_dt_ema * 0.85 + dt * 0.15;
         }
         self.collect_imports();
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());

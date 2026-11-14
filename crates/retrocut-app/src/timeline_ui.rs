@@ -151,42 +151,50 @@ impl App {
                     if icon_btn(ui, Icon::Plus, "Zoom in (Ctrl +, or Ctrl + mouse wheel over the timeline)", true, false) {
                         self.zoom_timeline(1.4, None);
                     }
-                    ui.spacing_mut().slider_width = 88.0;
-                    let mut pps = self.px_per_sec;
-                    let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
-                    if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() {
-                        self.zoom_timeline(pps / self.px_per_sec, None);
+                    if ui.available_width() >= 118.0 {
+                        ui.spacing_mut().slider_width = 88.0;
+                        let mut pps = self.px_per_sec;
+                        let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
+                        if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() {
+                            self.zoom_timeline(pps / self.px_per_sec, None);
+                        }
                     }
                     if icon_btn(ui, Icon::Minus, "Zoom out (Ctrl −)", true, false) {
                         self.zoom_timeline(1.0 / 1.4, None);
                     }
-                    ui.add_space(4.0);
-                    ui.spacing_mut().slider_width = 50.0;
-                    let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
-                    if h_slider.double_clicked() {
-                        self.tracks.height_scale = 1.0;
+                    if ui.available_width() >= 76.0 {
+                        ui.add_space(4.0);
+                        ui.spacing_mut().slider_width = 50.0;
+                        let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
+                        if h_slider.double_clicked() {
+                            self.tracks.height_scale = 1.0;
+                        }
+                        h_slider.on_hover_text(format!("Track & clip height: {:.0}% (double-click to reset)", self.tracks.height_scale * 100.0));
+                        ui.label(egui::RichText::new("H").color(DIM).small());
                     }
-                    h_slider.on_hover_text(format!("Track & clip height: {:.0}% (double-click to reset)", self.tracks.height_scale * 100.0));
-                    ui.label(egui::RichText::new("H").color(DIM).small());
-                    ui.add_space(6.0);
-                    let on = !self.tracks.snap_off;
-                    let tip = if on {
-                        "Snapping is on (N): edges, clips and the playhead line up with nearby clips, markers, titles and the playhead. Hold Shift while dragging to place freely"
-                    } else {
-                        "Snapping is off (N): click to turn it back on"
-                    };
-                    if tool_text(ui, "Snap", on).on_hover_text(tip).clicked() {
-                        self.toggle_snapping();
+                    if ui.available_width() >= 48.0 {
+                        ui.add_space(6.0);
+                        let on = !self.tracks.snap_off;
+                        let tip = if on {
+                            "Snapping is on (N): edges, clips and the playhead line up with nearby clips, markers, titles and the playhead. Hold Shift while dragging to place freely"
+                        } else {
+                            "Snapping is off (N): click to turn it back on"
+                        };
+                        if tool_text(ui, "Snap", on).on_hover_text(tip).clicked() {
+                            self.toggle_snapping();
+                        }
                     }
-                    ui.add_space(4.0);
-                    let sub_on = self.tracks.integrated_audio;
-                    let sub_tip = if sub_on {
-                        "Integrated audio sublayer is ON (FCPX style): clip audio is tucked into the bottom of each video clip. Click to show separate A1 / A2+ rows"
-                    } else {
-                        "Integrated audio sublayer is OFF: clip audio is shown on separate A1 / A2+ rows. Click to tuck audio inside video clips"
-                    };
-                    if tool_text(ui, "Sub", sub_on).on_hover_text(sub_tip).clicked() {
-                        self.tracks.integrated_audio = !self.tracks.integrated_audio;
+                    if ui.available_width() >= 40.0 {
+                        ui.add_space(4.0);
+                        let sub_on = self.tracks.integrated_audio;
+                        let sub_tip = if sub_on {
+                            "Integrated audio sublayer is ON (FCPX style): clip audio is tucked into the bottom of each video clip. Click to show separate A1 / A2+ rows"
+                        } else {
+                            "Integrated audio sublayer is OFF: clip audio is shown on separate A1 / A2+ rows. Click to tuck audio inside video clips"
+                        };
+                        if tool_text(ui, "Sub", sub_on).on_hover_text(sub_tip).clicked() {
+                            self.tracks.integrated_audio = !self.tracks.integrated_audio;
+                        }
                     }
                 });
             });
