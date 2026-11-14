@@ -4,8 +4,8 @@
 //! The preview and the export share one mixer, so what you hear here is
 //! what ships.
 
-use crate::{App, ACCENT, BG2, DIM, TEXT};
-use eframe::egui::{self, Color32, Sense};
+use crate::{App, accent, BG2, DIM, TEXT};
+use eframe::egui::{self, Color32};
 use retrocut_core::{ClipId, Loudness, Sound, Time, Timeline};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -81,7 +81,7 @@ impl App {
         if self.sd.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             let before = self.sd.before.take().unwrap();
             if before != self.project.timeline {
-                self.history.record(before);
+                self.history.record_named(before, "Changed the sound");
                 self.status = "Changed the sound".into();
             }
         }
@@ -117,7 +117,16 @@ impl App {
     pub(crate) fn mixer_panel(&mut self, ui: &mut egui::Ui) {
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Mixer");
+        // The whole mix's level while playing. (The mixer adds every clip
+        // into one stereo pair, so there is no level per track to show.)
+        let meter = egui::Rect::from_min_size(egui::pos2(head.right() - 130.0, head.center().y - 5.0), egui::vec2(118.0, 10.0));
+        if meter.left() > head.left() + 80.0 {
+            self.meter.paint(ui.painter(), meter);
+            ui.interact(meter.expand(3.0), ui.id().with("mixer-meter"), egui::Sense::hover()).on_hover_text(self.meter.tip());
+        }
         let lanes = self.sound_lanes();
+        // With the names given to the timeline's tracks.
+        let names: Vec<String> = lanes.iter().map(|l| self.mixer_lane_name(*l)).collect();
         let mut mix = self.project.timeline.mix.clone();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
@@ -127,6 +136,11 @@ impl App {
                         self.tweak_sound(|tl| retrocut_core::auto_youtube_master(tl));
                         self.measure_loudness();
                         self.status = "Applied Auto YouTube Mastering (-14 LUFS) & measuring loudness…".into();
+                        return;
+                    }
+                    if ui.button("Balance Music & Voice (-20 dB)").on_hover_text("Drops music to -20 dB or lower, ducks it under speech, and keeps voice louder").clicked() {
+                        self.tweak_sound(|tl| retrocut_core::balance_music_and_voice(tl));
+                        self.status = "Balanced music (-20 dB) under voice".into();
                         return;
                     }
                     ui.menu_button("Emotive Mix…", |ui| {
@@ -148,12 +162,12 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // Tall faders.
                     ui.spacing_mut().slider_width = 150.0;
-                    for lane in &lanes {
+                    for (lane, name) in lanes.iter().zip(&names) {
                         let lane = *lane;
                         egui::Frame::new().fill(Color32::from_gray(32)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                             ui.set_width(74.0);
                             ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new(lane_name(lane)).color(TEXT).small());
+                                ui.label(egui::RichText::new(name.as_str()).color(TEXT).small());
                                 let mut v = mix.tracks.get(&lane).copied().unwrap_or(0.0);
                                 let r = ui.add(egui::Slider::new(&mut v, -60.0..=12.0).vertical().show_value(false));
                                 if r.double_clicked() {
@@ -179,7 +193,7 @@ impl App {
                     egui::Frame::new().fill(Color32::from_gray(40)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                         ui.set_width(74.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Master").color(ACCENT).small());
+                            ui.label(egui::RichText::new("Master").color(accent()).small());
                             let r = ui.add(egui::Slider::new(&mut mix.master_db, -30.0..=12.0).vertical().show_value(false));
                             if r.double_clicked() {
                                 mix.master_db = 0.0;
@@ -240,63 +254,48 @@ impl App {
             });
             return;
         };
-        let old = self.project.timeline.sound(id).cloned().unwrap_or_default();
-        let mut s = old.clone();
-        let half = (length.secs() as f32 / 2.0).max(0.1);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("clip-sound").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    let label = |ui: &mut egui::Ui, t: &str, on: bool| ui.add(egui::Label::new(egui::RichText::new(t).color(if on { TEXT } else { DIM })).sense(Sense::click()));
-                    if label(ui, "Volume", s.gain_db != 0.0).on_hover_text("Double-click to reset").double_clicked() {
-                        s.gain_db = 0.0;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Slider::new(&mut s.gain_db, -60.0..=12.0).custom_formatter(|v, _| db_text(v as f32)));
-                        ui.checkbox(&mut s.mute, "Mute");
-                    });
-                    ui.end_row();
-                    if label(ui, "Fade in", s.fade_in > 0.0).double_clicked() {
-                        s.fade_in = 0.0;
-                    }
-                    ui.add(egui::Slider::new(&mut s.fade_in, 0.0..=half).suffix(" s").max_decimals(2));
-                    ui.end_row();
-                    if label(ui, "Fade out", s.fade_out > 0.0).double_clicked() {
-                        s.fade_out = 0.0;
-                    }
-                    ui.add(egui::Slider::new(&mut s.fade_out, 0.0..=half).suffix(" s").max_decimals(2));
-                    ui.end_row();
-                });
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Clean up").color(TEXT).strong());
-                egui::Grid::new("clip-fx").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Noise removal").color(if s.denoise > 0.0 { TEXT } else { DIM }));
-                    ui.add(egui::Slider::new(&mut s.denoise, 0.0..=1.0).custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{:.0} %", v * 100.0) }))
-                        .on_hover_text("Takes out steady background noise: fans, hiss, hum");
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Voice").color(if s.voice { TEXT } else { DIM }));
-                    ui.checkbox(&mut s.voice, "Clean up a voice").on_hover_text("Cuts low rumble and evens out loud and quiet words");
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Bass").color(if s.bass != 0.0 { TEXT } else { DIM }));
-                    ui.add(egui::Slider::new(&mut s.bass, -12.0..=12.0).custom_formatter(|v, _| format!("{v:+.1} dB")));
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Treble").color(if s.treble != 0.0 { TEXT } else { DIM }));
-                    ui.add(egui::Slider::new(&mut s.treble, -12.0..=12.0).custom_formatter(|v, _| format!("{v:+.1} dB")));
-                    ui.end_row();
-                });
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Music").color(TEXT).strong());
-                ui.checkbox(&mut s.duck, "Lower under voices").on_hover_text("This clip dips while any other sound plays (set how far in the mixer). Use it on music.");
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!s.is_neutral(), egui::Button::new("Reset")).clicked() {
-                        s = Sound::default();
-                    }
-                });
-                ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new("Tip: double-click a name to reset it. Press Space to hear the change.").color(DIM).small()).wrap());
+                self.sound_sections_for(ui, id, length, true);
             });
         });
+    }
+
+    /// A clip's sound as folding sections, for the Inspector's Audio tab.
+    pub(crate) fn sound_sections(&mut self, ui: &mut egui::Ui, id: ClipId, on_page: bool) {
+        let tl = &self.project.timeline;
+        let length = tl.clips.iter().find(|c| c.id == id).map(|c| c.duration).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.duration));
+        if let Some(length) = length {
+            self.sound_sections_for(ui, id, length, on_page);
+        }
+    }
+
+    /// The sections themselves, for the Inspector and the Sound page.
+    fn sound_sections_for(&mut self, ui: &mut egui::Ui, id: ClipId, length: Time, on_page: bool) {
+        let old = self.project.timeline.sound(id).cloned().unwrap_or_default();
+        let mut s = old.clone();
+        let half = (length.secs() as f32 / 2.0).max(0.1);
+        let scope = if on_page { "sound-page" } else { "inspector-audio" };
+        for (i, part) in SoundPart::ALL.into_iter().enumerate() {
+            let open = crate::inspector_ui::starts_open(on_page, i);
+            let differs = part.differs(&s);
+            let reset = crate::inspector_ui::section(ui, scope, part.title(), open, Some(differs), |ui| match part {
+                SoundPart::Volume => sound_volume(ui, &mut s),
+                SoundPart::Fades => sound_fades(ui, &mut s, half),
+                SoundPart::CleanUp => sound_clean_up(ui, &mut s),
+                SoundPart::Ducking => sound_ducking(ui, &mut s),
+            });
+            if reset {
+                part.reset(&mut s);
+            }
+        }
+        ui.add_space(6.0);
+        if ui.add_enabled(!s.is_neutral(), egui::Button::new("Reset")).on_hover_text("Put all of this clip's sound settings back").clicked() {
+            s = Sound::default();
+        }
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(egui::RichText::new("Tip: double-click a name to reset it. Press Space to hear the change.").color(DIM).small()).wrap());
         if s != old {
             self.tweak_sound(|t| {
                 if let Some(x) = t.sound_mut(id) {
@@ -304,5 +303,110 @@ impl App {
                 }
             });
         }
+    }
+}
+
+/// The parts of a clip's sound, one folding section each.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum SoundPart {
+    Volume,
+    Fades,
+    CleanUp,
+    Ducking,
+}
+
+impl SoundPart {
+    pub(crate) const ALL: [SoundPart; 4] = [SoundPart::Volume, SoundPart::Fades, SoundPart::CleanUp, SoundPart::Ducking];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            SoundPart::Volume => "Volume",
+            SoundPart::Fades => "Fades",
+            SoundPart::CleanUp => "Voice and clean-up",
+            SoundPart::Ducking => "Ducking",
+        }
+    }
+
+    /// Put this part of the clip's sound back to the default.
+    pub(crate) fn reset(self, s: &mut Sound) {
+        let d = Sound::default();
+        match self {
+            SoundPart::Volume => (s.gain_db, s.mute) = (d.gain_db, d.mute),
+            SoundPart::Fades => (s.fade_in, s.fade_out) = (d.fade_in, d.fade_out),
+            SoundPart::CleanUp => (s.denoise, s.voice, s.bass, s.treble) = (d.denoise, d.voice, d.bass, d.treble),
+            SoundPart::Ducking => s.duck = d.duck,
+        }
+    }
+
+    /// True when this part isn't at its default.
+    pub(crate) fn differs(self, s: &Sound) -> bool {
+        let mut d = s.clone();
+        self.reset(&mut d);
+        d != *s
+    }
+}
+
+fn sound_volume(ui: &mut egui::Ui, s: &mut Sound) {
+    let (l, _) = crate::theme::prop_row(ui, "Volume", s.gain_db != 0.0, |ui| {
+        ui.spacing_mut().slider_width = (ui.available_width() - crate::theme::VALUE_W - 64.0).max(40.0);
+        ui.add(egui::Slider::new(&mut s.gain_db, -60.0..=12.0).custom_formatter(|v, _| db_text(v as f32)));
+        ui.checkbox(&mut s.mute, "Mute");
+    });
+    if l.on_hover_text("Double-click to reset").double_clicked() {
+        s.gain_db = 0.0;
+    }
+}
+
+fn sound_fades(ui: &mut egui::Ui, s: &mut Sound, half: f32) {
+    let (l, _) = crate::theme::prop_row(ui, "Fade in", s.fade_in > 0.0, |ui| ui.add(egui::Slider::new(&mut s.fade_in, 0.0..=half).suffix(" s").max_decimals(2)));
+    if l.double_clicked() {
+        s.fade_in = 0.0;
+    }
+    let (l, _) = crate::theme::prop_row(ui, "Fade out", s.fade_out > 0.0, |ui| ui.add(egui::Slider::new(&mut s.fade_out, 0.0..=half).suffix(" s").max_decimals(2)));
+    if l.double_clicked() {
+        s.fade_out = 0.0;
+    }
+}
+
+fn sound_clean_up(ui: &mut egui::Ui, s: &mut Sound) {
+    crate::theme::prop_row(ui, "Noise removal", s.denoise > 0.0, |ui| {
+        ui.add(egui::Slider::new(&mut s.denoise, 0.0..=1.0).custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{:.0} %", v * 100.0) }))
+            .on_hover_text("Takes out steady background noise: fans, hiss, hum");
+    });
+    crate::theme::prop_row(ui, "Voice", s.voice, |ui| {
+        ui.checkbox(&mut s.voice, "Clean up a voice").on_hover_text("Cuts low rumble and evens out loud and quiet words");
+    });
+    crate::theme::prop_row(ui, "Bass", s.bass != 0.0, |ui| ui.add(egui::Slider::new(&mut s.bass, -12.0..=12.0).custom_formatter(|v, _| format!("{v:+.1} dB"))));
+    crate::theme::prop_row(ui, "Treble", s.treble != 0.0, |ui| ui.add(egui::Slider::new(&mut s.treble, -12.0..=12.0).custom_formatter(|v, _| format!("{v:+.1} dB"))));
+}
+
+fn sound_ducking(ui: &mut egui::Ui, s: &mut Sound) {
+    ui.checkbox(&mut s.duck, "Lower under voices").on_hover_text("This clip dips while any other sound plays (set how far in the mixer). Use it on music.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_clip_has_no_changed_sound_sections() {
+        assert!(SoundPart::ALL.iter().all(|p| !p.differs(&Sound::default())));
+    }
+
+    #[test]
+    fn mute_marks_volume_and_resetting_it_keeps_the_fades() {
+        let mut s = Sound { mute: true, fade_in: 1.0, ..Sound::default() };
+        let changed: Vec<SoundPart> = SoundPart::ALL.into_iter().filter(|p| p.differs(&s)).collect();
+        assert_eq!(changed, vec![SoundPart::Volume, SoundPart::Fades]);
+        SoundPart::Volume.reset(&mut s);
+        assert!(!s.mute);
+        assert_eq!(s.fade_in, 1.0);
+    }
+
+    #[test]
+    fn ducking_is_its_own_section() {
+        let s = Sound { duck: true, ..Sound::default() };
+        assert!(SoundPart::Ducking.differs(&s));
+        assert!(!SoundPart::CleanUp.differs(&s));
     }
 }

@@ -20,8 +20,14 @@ const SKIP: [&str; 12] = [
     "system volume information", "$recycle.bin", "windowsapps", "winsxs",
 ];
 
+/// A clip's file that isn't there. A built-in background never is.
+pub fn is_lost(path: &Path) -> bool {
+    !path.is_file() && !retrocut_media::background::is_generated(path) && !retrocut_core::effects::is_layer(path)
+}
+
 pub fn missing(project: &Project) -> Vec<MediaId> {
-    project.media.iter().filter(|m| !m.path.is_file()).map(|m| m.id).collect()
+    // Built-in backgrounds have no file to find.
+    project.media.iter().filter(|m| is_lost(&m.path)).map(|m| m.id).collect()
 }
 
 /// Where to look, nearest first. Every drive is only on the list when
@@ -38,7 +44,7 @@ pub fn search_roots(project: &Project, project_file: Option<&Path>, libraries: &
         add(Some(lib.clone()));
     }
     // The nearest folder that still exists above each missing file.
-    for m in project.media.iter().filter(|m| !m.path.is_file()) {
+    for m in project.media.iter().filter(|m| is_lost(&m.path)) {
         add(m.path.ancestors().skip(1).find(|a| a.is_dir() && a.parent().is_some()).map(Path::to_path_buf));
     }
     add(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from));

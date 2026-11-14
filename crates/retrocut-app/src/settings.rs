@@ -31,6 +31,10 @@ pub struct Settings {
     /// Don't save changes by themselves while working (the last changes are
     /// still saved when the window closes). Named so `false` is the default.
     pub no_autosave: bool,
+    /// The accent colour picked in Preferences; `None` is Anton Retro red.
+    pub accent: Option<[u8; 3]>,
+    /// The folder the last video was exported to; the Ship page starts there.
+    pub export_dir: Option<PathBuf>,
 }
 
 fn home(var: &str) -> Option<PathBuf> {
@@ -130,5 +134,14 @@ mod tests {
         assert!(!Settings::default().no_autosave);
         let off: Settings = serde_json::from_str(r#"{"no_autosave":true}"#).unwrap();
         assert!(off.no_autosave);
+    }
+
+    #[test]
+    fn the_export_folder_is_remembered_and_old_files_have_none() {
+        let old: Settings = serde_json::from_str(r#"{"recent":[]}"#).unwrap();
+        assert_eq!(old.export_dir, None);
+        let s = Settings { export_dir: Some("D:/Exports".into()), ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.export_dir, Some(PathBuf::from("D:/Exports")));
     }
 }

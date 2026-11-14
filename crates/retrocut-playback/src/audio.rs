@@ -14,7 +14,7 @@ use cpal::{FromSample, SizedSample};
 use retrocut_core::sound::db;
 use retrocut_core::Time;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct Shared {
@@ -26,6 +26,21 @@ pub(crate) struct Shared {
     pub finished: AtomicBool,
     /// Delay between handing samples over and hearing them, in microseconds.
     pub latency_us: AtomicU64,
+    /// The loudest left and right sample sent to the speakers since the
+    /// meter last read them, as `f32` bits. Positive floats sort the same
+    /// as their bits, so `fetch_max` keeps the peak without a lock.
+    pub peaks: [AtomicU32; 2],
+    /// Editor speaker monitoring volume (0.0..=1.0 as `f32` bits). Scales
+    /// playback output only; never affects the timeline mix or export.
+    pub monitor_gain: AtomicU32,
+}
+
+impl Shared {
+    /// The peaks since the last call (0.0 to 1.0, left and right), and start
+    /// again from silence.
+    pub fn take_peaks(&self) -> [f32; 2] {
+        [0, 1].map(|c| f32::from_bits(self.peaks[c].swap(0, Relaxed)))
+    }
 }
 
 pub(crate) struct AudioOut {
@@ -41,6 +56,9 @@ fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], channels: usize, share
     }
     let mut ring = shared.ring.lock().unwrap();
     let mut frames = 0;
+    // For the level meters: two compares a frame, nothing allocated.
+    let (mut peak_l, mut peak_r) = (0f32, 0f32);
+    let mon = f32::from_bits(shared.monitor_gain.load(Relaxed)).clamp(0.0, 1.0);
     for out in data.chunks_mut(channels) {
         if ring.len() < 2 {
             // Nothing queued: play silence and don't advance the clock, so
@@ -50,17 +68,26 @@ fn fill<T: SizedSample + FromSample<f32>>(data: &mut [T], channels: usize, share
         }
         let (l, r) = (ring.pop_front().unwrap(), ring.pop_front().unwrap());
         frames += 1;
+        peak_l = peak_l.max(l.abs());
+        peak_r = peak_r.max(r.abs());
+        let (ml, mr) = (l * mon, r * mon);
         match out {
-            [mono] => *mono = T::from_sample((l + r) * 0.5),
+            [mono] => *mono = T::from_sample((ml + mr) * 0.5),
             [a, b, rest @ ..] => {
-                *a = T::from_sample(l);
-                *b = T::from_sample(r);
+                *a = T::from_sample(ml);
+                *b = T::from_sample(mr);
                 rest.fill(T::EQUILIBRIUM);
             }
             [] => {}
         }
     }
     shared.played.fetch_add(frames, Relaxed);
+    if frames > 0 {
+        // NaN never reaches here (the mixer clamps), and a positive float's
+        // bits order like the float itself.
+        shared.peaks[0].fetch_max(peak_l.min(1.0).to_bits(), Relaxed);
+        shared.peaks[1].fetch_max(peak_r.min(1.0).to_bits(), Relaxed);
+    }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -89,6 +116,8 @@ impl AudioOut {
             played: AtomicU64::new(0),
             finished: AtomicBool::new(false),
             latency_us: AtomicU64::new(0),
+            peaks: [AtomicU32::new(0), AtomicU32::new(0)],
+            monitor_gain: AtomicU32::new(1.0_f32.to_bits()),
         });
         let stream = match supported.sample_format() {
             cpal::SampleFormat::F32 => build::<f32>(&device, &config, shared.clone()),

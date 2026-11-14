@@ -16,6 +16,9 @@ use std::path::PathBuf;
 struct Server {
     project: Project,
     path: Option<PathBuf>,
+    /// The file the `export` tool last made, and the project as it was
+    /// then, so `quality_check` knows whether that file is up to date.
+    last_export: Option<(PathBuf, Project)>,
 }
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
@@ -40,6 +43,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
     ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
+    ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
+    ("add_effect", "Add an effect to the end of a video clip's effect list (storyline or connected). effect is an id or name from list_effects, e.g. crt, glitch, blur, \"Soft glow\". amount 0..1 (how strong; each effect has its own usual strength). The viewer and export both show it; effects run in list order after the look.", &["clip_id:number", "effect:string", "amount?:number"]),
     ("set_sound", "A clip's sound (storyline or connected): volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
     ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo. master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
@@ -54,7 +59,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("delete_clip", "Delete a clip. Later clips close the space.", &["clip_id:number"]),
     ("move_clip", "Move a storyline clip to a new position (0 = first).", &["clip_id:number", "index:number"]),
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
-    ("set_backdrop", "Picture shown behind footage that doesn't fill the frame. Leave path out to clear it.", &["path?:string"]),
+    ("set_backdrop", "What shows behind footage that doesn't fill the frame: a picture (path), or kind \"anton-retro\" (the moving pattern) or \"blurred-clip\" (the clip itself, blurred). Leave both out to clear it.", &["path?:string", "kind?:string"]),
+    ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
@@ -64,11 +70,12 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: \"x264\" (default) or \"nvenc\".", &["path:string", "encoder?:string"]),
+    ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
 ];
 
 pub fn run() {
     retrocut_playback::export::clean_leftovers();
-    let mut server = Server { project: Project::default(), path: None };
+    let mut server = Server { project: Project::default(), path: None, last_export: None };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
@@ -149,6 +156,20 @@ fn secs(t: Time) -> f64 {
     (t.secs() * 1000.0).round() / 1000.0
 }
 
+/// A clip's effects for list_timeline, in the order they run.
+fn effects_json(effects: &[retrocut_core::Effect]) -> Value {
+    effects
+        .iter()
+        .map(|e| json!({ "effect": e.kind, "name": e.name(), "amount": (e.amount * 100.0).round() / 100.0, "on": e.on }))
+        .collect()
+}
+
+/// An effect's id from its id or name ("crt", "CRT TV", "soft glow").
+fn effect_kind(word: &str) -> Option<&'static str> {
+    let key = |s: &str| s.to_lowercase().replace(['&', '-', '_', ' '], "");
+    retrocut_core::effects::EFFECTS.iter().find(|e| key(e.0) == key(word) || key(e.1) == key(word)).map(|e| e.0)
+}
+
 impl Server {
     /// Save after a change, so an open AntonCut window picks it up.
     fn changed(&mut self, what: impl Into<String>) -> Result<Value, String> {
@@ -180,6 +201,9 @@ impl Server {
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
                 }
+                if !c.effects.is_empty() {
+                    v["effects"] = effects_json(&c.effects);
+                }
                 if !c.motion.is_identity() {
                     v["motion"] = serde_json::to_value(&c.motion).unwrap_or_default();
                 }
@@ -199,6 +223,9 @@ impl Server {
                              "layer": if c.lane > 0 { "video above" } else { "audio below" }, "linked": c.linked });
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
+                }
+                if !c.effects.is_empty() {
+                    v["effects"] = effects_json(&c.effects);
                 }
                 if !c.motion.is_identity() {
                     v["motion"] = serde_json::to_value(&c.motion).unwrap_or_default();
@@ -242,6 +269,114 @@ impl Server {
             .map(|(i, l)| json!({ "index": i, "start": secs(l.start), "end": secs(l.end), "text": l.text() }))
             .collect();
         json!({ "shown": self.project.captions.show, "style": self.project.captions.style.name(), "lines": lines })
+    }
+
+    /// Render the timeline to `out` with x264, as the `export` tool does.
+    fn render_to(&self, out: PathBuf) -> Result<retrocut_playback::export::Report, String> {
+        let f = self.project.format();
+        let job = ExportJob {
+            plan: retrocut_playback::plan(&self.project),
+            size: (f.width, f.height),
+            backdrop: self.project.backdrop.clone(),
+            captions: retrocut_core::captions::script(&self.project, (f.width, f.height), &crate::fonts::ass_info),
+            overlay_from: Time::ZERO,
+            out,
+            encoder: Encoder::X264,
+        };
+        export(&job, |_, _| true)
+    }
+
+    /// The `quality_check` tool: every problem found, shaped so an
+    /// assistant can show them and apply the fixes, plus all the text on
+    /// screen so it can check the spelling itself.
+    fn quality_check(&mut self, a: &Value) -> Result<Value, String> {
+        use retrocut_core::review::{self, CheckOptions, Severity};
+        use retrocut_playback::quality;
+        let r3 = |x: f64| (x * 1000.0).round() / 1000.0;
+        let opts = CheckOptions { voice_gap: a["voice_gap_secs"].as_f64().unwrap_or(CheckOptions::default().voice_gap).max(0.5), ..Default::default() };
+        let exists = |p: &std::path::Path| p.exists() || retrocut_media::background::is_generated(p) || retrocut_core::effects::is_layer(p);
+        let mut problems = review::problems_with(&self.project, &exists, &opts);
+
+        let mut render = Value::Null;
+        if a["render"].as_bool() == Some(true) && !self.project.timeline.clips.is_empty() {
+            let plan = retrocut_playback::plan(&self.project);
+            quality::merge(&mut problems, quality::offline(&plan));
+            // Which file: one exported now, the last export if the edit is
+            // the same, or a temporary render that is deleted afterwards.
+            let up_to_date = self.last_export.as_ref().filter(|(path, then)| *then == self.project && path.is_file()).map(|(path, _)| path.clone());
+            let (file, temporary, source) = match (a["export_path"].as_str(), up_to_date) {
+                (Some(p), _) => {
+                    let report = self.render_to(PathBuf::from(p))?;
+                    self.last_export = Some((report.path.clone(), self.project.clone()));
+                    (report.path, false, "exported now")
+                }
+                (None, Some(path)) => (path, false, "the last export"),
+                (None, None) => {
+                    let tmp = std::env::temp_dir().join(format!("antoncut-quality-{}.mp4", std::process::id()));
+                    (self.render_to(tmp)?.path, true, "a temporary render, deleted after the check")
+                }
+            };
+            let target = self.project.timeline.mix.loudness.lufs().unwrap_or(-14.0);
+            let checked = quality::check_file(&file, Some(&plan), target, |_| true);
+            if temporary {
+                std::fs::remove_file(&file).ok();
+            }
+            let checked = checked?;
+            render = json!({
+                "file": if temporary { Value::Null } else { json!(file) }, "source": source,
+                "checked_in_secs": (checked.took * 10.0).round() / 10.0, "length": r3(checked.seconds), "frames": checked.frames,
+                "loudness_lufs": checked.found.loudness, "true_peak_dbtp": checked.found.peak,
+            });
+            quality::merge(&mut problems, checked.problems);
+        }
+
+        let item = |p: &review::Problem| {
+            let mut v = json!({ "at": r3(p.at), "at_clock": review::clock(p.at), "kind": p.kind, "severity": p.severity.name(), "text": p.text });
+            if let Some(e) = p.end {
+                v["end"] = json!(r3(e));
+                v["end_clock"] = json!(review::clock(e));
+            }
+            if let Some(f) = &p.fix {
+                v["fix"] = match &f.tool {
+                    Some((tool, args)) => json!({ "does": f.text, "tool": tool, "arguments": args }),
+                    None => json!({ "does": f.text }),
+                };
+            }
+            v
+        };
+        let count = |s: Severity| problems.iter().filter(|p| p.severity == s).count();
+        let (serious, warning, info) = (count(Severity::Serious), count(Severity::Warning), count(Severity::Info));
+        let tl = &self.project.timeline;
+        let length = tl.duration().secs();
+        let format = self.project.format().name.clone();
+        let summary = if problems.is_empty() {
+            format!("No problems found in the {} video ({format}).", review::clock(length))
+        } else {
+            format!("{} problem(s) in the {} video ({format}): {serious} serious, {warning} warning(s), {info} info.", problems.len(), review::clock(length))
+        };
+        let titles: Vec<Value> = tl
+            .titles
+            .iter()
+            .filter_map(|t| {
+                let start = tl.title_start(t)?.secs();
+                Some(json!({ "title_id": t.id, "at": r3(start), "at_clock": review::clock(start), "end": r3(start + t.duration.secs()), "text": t.text }))
+            })
+            .collect();
+        let captions: Vec<Value> = retrocut_core::captions::lines(&self.project)
+            .iter()
+            .enumerate()
+            .map(|(i, l)| json!({ "index": i, "at": r3(l.start.secs()), "at_clock": review::clock(l.start.secs()), "text": l.text() }))
+            .collect();
+        Ok(json!({
+            "summary": summary,
+            "counts": { "serious": serious, "warning": warning, "info": info },
+            "video": { "length": r3(length), "length_clock": review::clock(length), "format": format, "captions_shown": self.project.captions.show },
+            "render": render,
+            "problems": problems.iter().map(item).collect::<Vec<_>>(),
+            "titles": titles,
+            "captions": captions,
+            "next_steps": "Tell the user the problems (serious first) in plain words and ask which to fix before changing anything. Apply a fix with its tool and arguments. Read the titles and captions for spelling and wording; fix them with edit_title (title_id, text) or edit_caption (index, text).",
+        }))
     }
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
@@ -341,7 +476,7 @@ impl Server {
             "append_clip" | "connect_clip" => {
                 let m = self.project.media(id(a, "media_id")?).cloned().ok_or("no media with that id (see project_info)")?;
                 let source_in = Time::from_secs(a["source_in"].as_f64().unwrap_or(0.0));
-                let length = if m.still { Time::from_secs(24.0 * 3600.0) } else { m.duration };
+                let length = if m.still || retrocut_media::background::is_generated(&m.path) || retrocut_core::effects::is_layer(&m.path) { Time::from_secs(24.0 * 3600.0) } else { m.duration };
                 let duration = match a["duration"].as_f64() {
                     Some(d) => Time::from_secs(d),
                     None => m.duration - source_in,
@@ -363,6 +498,26 @@ impl Server {
                     })?
                 };
                 self.changed(format!("Added \"{}\" as clip {clip_id}", m.name))
+            }
+            "add_background" => {
+                let size = a["size"].as_u64().map(|s| s as u32);
+                let bg = crate::backgrounds_ui::from_kind(&string(a, "kind")?, a["colour"].as_str(), size)
+                    .ok_or("unknown kind: use anton-retro, black, white, red, or colour with colour=#RRGGBB")?;
+                let f = self.project.format();
+                let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
+                let media_id = self.project.add_media(crate::backgrounds_ui::media_item(bg, (f.width, f.height), fps));
+                let duration = Time::from_secs(a["duration"].as_f64().unwrap_or(crate::backgrounds_ui::DEFAULT_SECS).max(0.1));
+                let forever = Time::from_secs(24.0 * 3600.0);
+                let name = bg.name();
+                let clip_id = match a["at"].as_f64() {
+                    Some(at) => {
+                        let at = Time::from_secs(at);
+                        let span = self.project.timeline.span_at(at).ok_or("no storyline clip at that time to attach to")?;
+                        self.edit(|t| t.connect(span.id, at - span.start, media_id, &name, Time::ZERO, duration, 1))?
+                    }
+                    None => self.edit(|t| t.insert(usize::MAX, media_id, &name, Time::ZERO, duration, forever))?,
+                };
+                self.changed(format!("Added {name} as clip {clip_id} (media {media_id})"))
             }
             "split_at" => {
                 let at = Time::from_secs(num(a, "time")?);
@@ -400,10 +555,15 @@ impl Server {
                 self.changed(format!("Format is now {}", self.project.formats[i].name))
             }
             "set_backdrop" => {
-                self.project.backdrop = match a["path"].as_str() {
-                    Some(p) if !std::path::Path::new(p).is_file() => return Err(format!("{p} is not a file")),
-                    Some(p) => Some(p.into()),
-                    None => None,
+                use retrocut_media::background::{Background, BLURRED_CLIP, DEFAULT_SIZE};
+                self.project.backdrop = match (a["kind"].as_str(), a["path"].as_str()) {
+                    (Some("anton-retro"), _) => Some(Background::AntonRetro { size: DEFAULT_SIZE }.path()),
+                    (Some("blurred-clip"), _) => Some(BLURRED_CLIP.into()),
+                    (Some("none"), _) => None,
+                    (Some(k), _) => return Err(format!("unknown backdrop kind {k}: use anton-retro, blurred-clip or none")),
+                    (None, Some(p)) if !std::path::Path::new(p).is_file() => return Err(format!("{p} is not a file")),
+                    (None, Some(p)) => Some(p.into()),
+                    (None, None) => None,
                 };
                 self.changed("Backdrop set")
             }
@@ -450,8 +610,10 @@ impl Server {
                     encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
                 };
                 let report = export(&job, |_, _| true)?;
+                self.last_export = Some((report.path.clone(), self.project.clone()));
                 text(json!(format!("Exported and checked {} ({}; {})", report.path.display(), report.summary(), f.name)))
             }
+            "quality_check" => text(self.quality_check(a)?),
             "list_transition_kinds" => {
                 let kinds: Vec<Value> = retrocut_core::transitions::KINDS.iter().map(|(id, name, group)| json!({ "kind": id, "name": name, "group": group })).collect();
                 text(json!(kinds))
@@ -576,6 +738,31 @@ impl Server {
                 let tid = id(a, "title_id")?;
                 self.edit(|t| t.remove_title(tid).map(|_| ()))?;
                 self.changed("Removed title")
+            }
+            "list_effects" => {
+                let all: Vec<Value> = retrocut_core::effects::EFFECTS.iter().map(|(id, name, group, hint)| json!({ "effect": id, "name": name, "group": group, "does": hint })).collect();
+                text(json!(all))
+            }
+            "add_effect" => {
+                let clip = id(a, "clip_id")?;
+                let word = string(a, "effect")?;
+                let kind = effect_kind(&word).ok_or(format!("unknown effect {word} (see list_effects)"))?;
+                let tl = &self.project.timeline;
+                let media = tl.clip(clip).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| (c.media, c.lane > 0)));
+                let Some((media, picture_lane)) = media else { return Err(format!("no clip {clip}")) };
+                if !picture_lane || !self.project.media(media).is_some_and(|m| m.has_video) {
+                    return Err("effects go on clips with a picture (video, pictures, backgrounds)".into());
+                }
+                let mut fx = retrocut_core::Effect::new(kind);
+                if let Some(amount) = a["amount"].as_f64() {
+                    fx.amount = amount.clamp(0.0, 1.0) as f32;
+                }
+                let name = fx.name();
+                self.edit(|t| {
+                    t.effects_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))?.push(fx);
+                    Ok(())
+                })?;
+                self.changed(format!("Added {name} to clip {clip}"))
             }
             "set_look" => {
                 use retrocut_core::{Grade, Palette};
@@ -908,7 +1095,7 @@ impl Server {
                 self.changed(format!("Frame rate is now {label} fps"))
             }
             "relink_missing" => {
-                let lost: Vec<_> = self.project.media.iter().filter(|m| !m.path.is_file()).cloned().collect();
+                let lost: Vec<_> = self.project.media.iter().filter(|m| crate::relink::is_lost(&m.path)).cloned().collect();
                 if lost.is_empty() {
                     return text(json!("No files are missing."));
                 }
@@ -1010,7 +1197,7 @@ mod tests {
 
     #[test]
     fn an_edit_through_tools_keeps_the_timeline_gap_free() {
-        let mut s = Server { project: Project::default(), path: None };
+        let mut s = Server { project: Project::default(), path: None, last_export: None };
         let media = s.project.add_media(retrocut_core::MediaItem {
             id: 0,
             path: "a.mp4".into(),
@@ -1036,5 +1223,62 @@ mod tests {
         assert!(s.call("split_at", &json!({ "time": 99.0 })).is_err());
         assert!(s.call("append_clip", &json!({ "media_id": media, "source_in": 8.0, "duration": 5.0 })).is_err());
         assert_eq!(s.timeline()["duration"], 9.0);
+    }
+
+    #[test]
+    fn quality_check_lists_problems_with_tool_calls_and_the_text_on_screen() {
+        let mut s = Server { project: Project::default(), path: None, last_export: None };
+        let media = s.project.add_media(retrocut_core::MediaItem {
+            id: 0,
+            path: "Z:/gone/a.mp4".into(),
+            name: "a.mp4".into(),
+            duration: Time::from_secs(10.0),
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            has_video: true,
+            has_audio: true,
+            vfr: false,
+            still: false,
+            codec: "h264".into(),
+        });
+        s.call("append_clip", &json!({ "media_id": media })).unwrap();
+        s.call("add_title", &json!({ "text": "Helo wrld", "at": 1.0 })).unwrap();
+        let out = s.quality_check(&json!({})).unwrap();
+        assert_eq!(out["counts"]["serious"], 1);
+        let offline = out["problems"].as_array().unwrap().iter().find(|p| p["kind"] == "media_offline").unwrap();
+        assert_eq!((offline["at_clock"].as_str(), offline["severity"].as_str()), (Some("0:00"), Some("serious")));
+        assert_eq!(offline["fix"]["tool"], "relink_missing");
+        // The text is there for a spelling check.
+        assert_eq!(out["titles"][0]["text"], "Helo wrld");
+        assert!(out["summary"].as_str().unwrap().contains("1 serious"));
+    }
+
+    #[test]
+    fn effects_are_added_by_id_or_name_and_listed_in_order() {
+        let mut s = Server { project: Project::default(), path: None, last_export: None };
+        let media = s.project.add_media(retrocut_core::MediaItem {
+            id: 0,
+            path: "a.mp4".into(),
+            name: "a.mp4".into(),
+            duration: Time::from_secs(10.0),
+            width: 400,
+            height: 240,
+            fps: 60.0,
+            has_video: true,
+            has_audio: false,
+            vfr: false,
+            still: false,
+            codec: "h264".into(),
+        });
+        s.call("append_clip", &json!({ "media_id": media })).unwrap();
+        s.call("add_effect", &json!({ "clip_id": 1, "effect": "CRT TV" })).unwrap();
+        s.call("add_effect", &json!({ "clip_id": 1, "effect": "glitch", "amount": 2.0 })).unwrap();
+        let fx = &s.timeline()["storyline"][0]["effects"];
+        assert_eq!(fx[0]["effect"], "crt");
+        assert_eq!(fx[1]["effect"], "glitch");
+        assert_eq!(fx[1]["amount"], 1.0);
+        assert!(s.call("add_effect", &json!({ "clip_id": 1, "effect": "laser eyes" })).is_err());
+        assert!(s.call("add_effect", &json!({ "clip_id": 99, "effect": "blur" })).is_err());
     }
 }

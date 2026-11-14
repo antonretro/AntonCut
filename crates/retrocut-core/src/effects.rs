@@ -1,0 +1,736 @@
+//! Effects ("FX"): looks stacked on one clip, like Blur, CRT TV or Glitch.
+//!
+//! Every effect is AntonCut's own, built from plain ffmpeg filters, with one
+//! main slider (the amount, 0 to 1) and, for a couple, a second dial. A
+//! clip's effects become one filter chain that runs after its colour grade,
+//! in the viewer and in the export alike, so what you see is what you ship.
+//!
+//! Sizes are worked out from the picture's height, so an effect looks the
+//! same at preview size and at full size. Effects that move over time read
+//! the clip's own source time, so a glitch lands on the same frame wherever
+//! playback starts.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// One effect on a clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effect {
+    /// Its id in [`EFFECTS`] ("blur", "crt", ...).
+    pub kind: String,
+    /// How strong, 0 to 1.
+    pub amount: f32,
+    /// Switched off effects stay in the list but do nothing.
+    pub on: bool,
+    /// The extra dials of the few effects that have them (see [`dials`]),
+    /// by name. A dial missing here is at its usual value.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dials: BTreeMap<String, f32>,
+    /// A colour, for the effects that take one (Drop shadow).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[u8; 3]>,
+}
+
+impl Default for Effect {
+    fn default() -> Effect {
+        Effect { kind: String::new(), amount: 0.5, on: true, dials: BTreeMap::new(), colour: None }
+    }
+}
+
+/// An extra setting of an effect, shown as a slider under its amount.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dial {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub usual: f32,
+    /// After the number ("%", "°"); empty for a plain slider without a number.
+    pub suffix: &'static str,
+    pub hint: &'static str,
+}
+
+const TINT_DIALS: [Dial; 1] = [Dial { key: "hue", label: "Colour", min: 0.0, max: 1.0, usual: 0.07, suffix: "", hint: "Which colour, round the colour wheel" }];
+const STOPMOTION_DIALS: [Dial; 1] = [Dial { key: "rate", label: "Rate", min: 4.0, max: 16.0, usual: 8.0, suffix: " fps", hint: "How many pictures a second it steps through" }];
+const SHADOW_DIALS: [Dial; 3] = [
+    Dial { key: "softness", label: "Softness", min: 0.0, max: 1.0, usual: 0.4, suffix: "", hint: "How blurred the shadow's edge is" },
+    Dial { key: "distance", label: "Distance", min: 0.0, max: 10.0, usual: 1.5, suffix: "%", hint: "How far the shadow falls, as a share of the frame's shorter side" },
+    Dial { key: "angle", label: "Angle", min: 0.0, max: 360.0, usual: 135.0, suffix: "°", hint: "Where the light comes from; 135° is top left, so the shadow falls down and right" },
+];
+
+/// The extra dials of an effect, in the order they are shown.
+pub fn dials(kind: &str) -> &'static [Dial] {
+    match kind {
+        "tint" => &TINT_DIALS,
+        "stopmotion" => &STOPMOTION_DIALS,
+        "shadow" => &SHADOW_DIALS,
+        _ => &[],
+    }
+}
+
+/// Whether an effect has a colour to pick (and its usual colour).
+pub fn usual_colour(kind: &str) -> Option<[u8; 3]> {
+    (kind == "shadow").then_some([0, 0, 0])
+}
+
+impl Effect {
+    /// A new effect of `kind` at its usual strength.
+    pub fn new(kind: &str) -> Effect {
+        let amount = match kind {
+            "mirror" | "kaleidoscope" | "invert" | "mono" | "gameboy" => 1.0,
+            "shadow" => 0.6,
+            _ => 0.5,
+        };
+        Effect { kind: kind.to_string(), amount, colour: usual_colour(kind), ..Effect::default() }
+    }
+
+    /// A dial's value, or its usual one.
+    pub fn dial(&self, key: &str) -> f32 {
+        let d = dials(&self.kind).iter().find(|d| d.key == key);
+        let v = self.dials.get(key).copied().or(d.map(|d| d.usual)).unwrap_or(0.0);
+        d.map_or(v, |d| v.clamp(d.min, d.max))
+    }
+
+    /// Whether this is a drop shadow, which is drawn after the clip is
+    /// moved and sized (see [`shadow_filter`]) rather than with the rest.
+    pub fn is_shadow(&self) -> bool {
+        self.kind == "shadow"
+    }
+
+    pub fn moves_overlay(&self) -> bool {
+        matches!(self.kind.as_str(), "float" | "paper-wobble")
+    }
+
+    pub fn is_chroma_key(&self) -> bool {
+        matches!(self.kind.as_str(), "green-screen" | "blue-screen")
+    }
+
+    pub fn name(&self) -> &'static str {
+        name(&self.kind)
+    }
+}
+
+/// Every effect: (id, name, group, hint). Shown in this order in the FX tab.
+pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
+    ("blur", "Blur", "Blur & sharpen", "Soften the whole picture"),
+    ("zoom_blur", "Zoom blur", "Blur & sharpen", "Streaks out from the middle, like a fast zoom"),
+    ("motion_blur", "Motion blur", "Blur & sharpen", "Smear sideways, like a fast pan"),
+    ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
+    ("glow", "Soft glow", "Blur & sharpen", "Bright parts bloom softly"),
+    ("crt", "CRT TV", "Retro", "Curved glass, scanlines and colour fringes of an old TV"),
+    ("vhs", "VHS", "Retro", "Smeared colour, tape noise and a rolling tracking line"),
+    ("gameboy", "Game Boy", "Retro", "Four shades of green and big pixels"),
+    ("pixelate", "Pixelate", "Retro", "Big square pixels, like a mosaic"),
+    ("posterize", "Posterize", "Retro", "Fewer colour steps, like a cheap print"),
+    ("grain", "Film grain", "Retro", "Moving grain like film or tape"),
+    ("old_film", "Old film", "Retro", "Sepia, grain, flicker and scratches"),
+    ("mono", "Black & white", "Colour", "Take the colour out"),
+    ("sepia", "Sepia", "Colour", "Warm brown like an old photo"),
+    ("invert", "Invert", "Colour", "Swap light and dark, like a negative"),
+    ("tint", "Tint", "Colour", "Wash the picture in one colour"),
+    ("vivid", "Vivid", "Colour", "Richer colour and a little more punch"),
+    ("vignette", "Vignette", "Colour", "Darker corners to draw the eye in"),
+    ("fisheye", "Fisheye", "Distort", "Bulge out, like a wide lens"),
+    ("pinch", "Pinch", "Distort", "Pull the middle in"),
+    ("wave", "Wave", "Distort", "Rows sway from side to side"),
+    ("mirror", "Mirror", "Distort", "Left half mirrored onto the right"),
+    ("kaleidoscope", "Kaleidoscope", "Distort", "One corner mirrored four ways"),
+    ("edges", "Edge detect", "Distort", "Only the outlines, glowing in the picture's colours"),
+    ("emboss", "Emboss", "Distort", "Raised, stamped-metal look"),
+    ("shadow", "Drop shadow", "Distort", "A soft shadow under a logo or picture placed over other clips"),
+    ("glitch", "Glitch", "Glitch", "Jumping colour split and torn rows"),
+    ("aberration", "Colour fringe", "Glitch", "Red and blue edges, like a cheap lens"),
+    ("float", "Gentle float", "Distort", "Make a picture hover gently"),
+    ("paper-wobble", "Hand-drawn wobble", "Distort", "Move a picture in short, uneven steps"),
+    ("stopmotion", "Stop motion", "Distort", "Stepped frame rate and subtle hand-held wiggle, like stop-motion"),
+    ("green-screen", "Green screen", "Glitch", "Remove a green background from an overlay"),
+    ("blue-screen", "Blue screen", "Glitch", "Remove a blue background from an overlay"),
+    ("shake", "Camera shake", "Glitch", "Handheld wobble"),
+    ("denoise", "Denoise", "Clean-up", "Smooth out grainy, noisy footage"),
+    ("deflicker", "Deflicker", "Clean-up", "Even out flickering brightness"),
+];
+
+/// The made-up file path of an FX layer: a clip with no picture of its own
+/// whose effects change everything on the tracks below it.
+pub const LAYER_PATH: &str = "antoncut-fx:layer";
+/// How long an FX layer is when it is first put down.
+pub const LAYER_SECS: f64 = 5.0;
+
+/// Whether a media path is an FX layer (not a file: nothing to find or read).
+pub fn is_layer(path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(|s| s.starts_with("antoncut-fx:"))
+}
+
+/// The groups, in the order they are shown.
+pub const GROUPS: [&str; 6] = ["Blur & sharpen", "Retro", "Colour", "Distort", "Glitch", "Clean-up"];
+
+/// An effect's name, or "" for one this version doesn't know.
+pub fn name(kind: &str) -> &'static str {
+    EFFECTS.iter().find(|e| e.0 == kind).map_or("", |e| e.1)
+}
+
+pub fn hint(kind: &str) -> &'static str {
+    EFFECTS.iter().find(|e| e.0 == kind).map_or("", |e| e.3)
+}
+
+pub fn is_known(kind: &str) -> bool {
+    EFFECTS.iter().any(|e| e.0 == kind)
+}
+
+/// Whether the amount slider means anything (Mirror and Kaleidoscope are
+/// simply on or off).
+pub fn has_amount(kind: &str) -> bool {
+    !matches!(kind, "mirror" | "kaleidoscope")
+}
+
+
+/// A short number for a filter option.
+fn n(x: f32) -> String {
+    let s = format!("{x:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" || s.is_empty() { "0".into() } else { s.into() }
+}
+
+/// Pixels as a whole number, at least `min`.
+fn px(v: f32, min: u32) -> u32 {
+    (v.round().max(0.0) as u32).max(min)
+}
+
+fn even(v: f32) -> u32 {
+    (px(v, 2)) & !1
+}
+
+fn mixer(m: [[f32; 3]; 3]) -> String {
+    let c = ["r", "g", "b"];
+    let mut parts = Vec::new();
+    for (i, row) in m.iter().enumerate() {
+        for (j, v) in row.iter().enumerate() {
+            parts.push(format!("{}{}={}", c[i], c[j], n(*v)));
+        }
+    }
+    format!("colorchannelmixer={}", parts.join(":"))
+}
+
+const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+/// How far sepia moves the colour planes (less blue, more red).
+const SEPIA_CB_CR: (f32, f32) = (-22.0, 16.0);
+
+/// A colour from a hue (0..1 round the wheel), soft saturation, full brightness.
+fn hue_rgb(hue: f32) -> [f32; 3] {
+    let h = hue.rem_euclid(1.0) * 6.0;
+    let (s, v) = (0.6f32, 1.0f32);
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r + m, g + m, b + m]
+}
+
+/// A repeatable "random" number from 0 to 1 for the whole number `k` (an
+/// ffmpeg expression), so a glitch is the same every time it plays.
+fn rand(k: &str) -> String {
+    format!("mod(abs(sin(({k})*12.9898)*43758.5453),1)")
+}
+
+/// The ffmpeg filter chain for `effects` on a picture of `size` pixels, in
+/// list order, skipping the ones switched off. `None` when there is nothing
+/// to do. `tag` keeps labels unique when several clips share a graph.
+pub fn filter(effects: &[Effect], size: (u32, u32), fps: (u32, u32), tag: &str) -> Option<String> {
+    filter_at(effects, size, fps, 0.0, tag)
+}
+
+/// [`filter`] for frames whose own time `t` starts at `start` seconds into
+/// the source, so moving effects follow the source, not the playhead.
+pub fn filter_at(effects: &[Effect], size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> Option<String> {
+    let parts: Vec<String> = effects
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.on && !e.is_shadow() && !e.is_chroma_key() && !e.moves_overlay())
+        .filter_map(|(i, e)| one(e, size, fps, start, &format!("{tag}e{i}")))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// The drop shadow for a picture with see-through parts, as filters that
+/// take RGBA and give RGBA, or `None` when there is no shadow switched on.
+/// `frame` is the output frame's size: distance and softness are shares of
+/// its shorter side, so the shadow looks the same at preview size.
+///
+/// The shadow follows the picture's own transparency: a copy is turned into
+/// a silhouette from its alpha, blurred and moved. Both sit on a larger
+/// clear canvas so nothing is cut off, with the picture still in the middle,
+/// so it stays in the same place on screen.
+pub fn shadow_filter(effects: &[Effect], frame: (u32, u32), tag: &str) -> Option<String> {
+    let e = effects.iter().rev().find(|e| e.on && e.is_shadow() && e.amount > 0.005)?;
+    let short = frame.0.min(frame.1).max(2) as f32;
+    let dist = e.dial("distance") / 100.0 * short;
+    let sigma = e.dial("softness") * short / 40.0;
+    let angle = e.dial("angle").to_radians();
+    // Light from `angle` (0 = right, 90 = top, as in photo editors), so the
+    // shadow falls the other way. Screen y runs down.
+    let (dx, dy) = ((-angle.cos() * dist).round() as i32, (angle.sin() * dist).round() as i32);
+    let margin = ((dist + sigma * 3.0).ceil() as u32 + 2) & !1;
+    let [r, g, b] = e.colour.unwrap_or([0, 0, 0]);
+    let l = |k: &str| format!("[{tag}s{k}]");
+    // Moving the shadow by padding one side and cutting the other is far
+    // cheaper than drawing it onto another canvas; so is blurring it at half
+    // size (the canvas is made an even size so halving is exact).
+    let (px_, cx) = if dx >= 0 { (dx, 0) } else { (0, -dx) };
+    let (py_, cy) = if dy >= 0 { (dy, 0) } else { (0, -dy) };
+    let (ax, ay) = (dx.unsigned_abs(), dy.unsigned_abs());
+    Some(format!(
+        "format=rgba,pad='trunc((iw+{m2}+1)/2)*2':'trunc((ih+{m2}+1)/2)*2':{margin}:{margin}:color=black@0,split{}{};\
+         {}lutrgb=r={r}:g={g}:b={b}:a='val*{}',scale=iw/2:ih/2:flags=bilinear,gblur=sigma={},scale=iw*2:ih*2:flags=bilinear,\
+         pad=iw+{ax}:ih+{ay}:{px_}:{py_}:color=black@0,crop=iw-{ax}:ih-{ay}:{cx}:{cy}{};{}{}overlay=format=rgb,format=rgba",
+        l("a"), l("b"),
+        l("b"), n(e.amount.clamp(0.0, 1.0)), n((sigma / 2.0).max(0.01)), l("d"),
+        l("d"), l("a"),
+        m2 = margin * 2,
+    ))
+}
+
+/// Formats a filter may pick from when it must work on light and colour
+/// separately, with or without see-through parts, so a clip keeps its
+/// transparency.
+const YUV: &str = "format=yuv420p|yuva420p|yuv444p|yuva444p";
+/// For ffmpeg's chromashift, which empties the see-through plane of a
+/// picture that has one (every pixel turned clear, so the frame went
+/// black): it gets a picture without one. These effects cover the whole
+/// frame anyway.
+const OPAQUE: &str = "format=yuv420p|yuv444p";
+
+/// Moving grain on the picture's light and colour only. ffmpeg's `alls`
+/// would put grain in the see-through plane too, speckling holes in it.
+fn noise(strength: u32, flags: &str, seed: u32) -> String {
+    format!("noise=c0s={strength}:c0f={flags}:c1s={strength}:c1f={flags}:c2s={strength}:c2f={flags}:all_seed={seed}")
+}
+
+/// The same for filters that must work on red, green and blue.
+const RGB: &str = "format=gbrp|gbrap";
+
+/// A lutyuv expression that keeps `keep` of a colour plane's own colour and
+/// adds `add` (both planes centre on 128).
+fn chroma(keep: f32, add: f32) -> String {
+    let add = if add < 0.0 { format!("-{}", n(-add)) } else { format!("+{}", n(add)) };
+    format!("'clip(128+(val-128)*{}{add},0,255)'", n(keep))
+}
+
+/// The colour part (Cb, Cr) of an RGB colour, from -128 to 128.
+fn cb_cr(c: [f32; 3]) -> (f32, f32) {
+    let cb = -0.1146 * c[0] - 0.3854 * c[1] + 0.5 * c[2];
+    let cr = 0.5 * c[0] - 0.4542 * c[1] - 0.0458 * c[2];
+    (cb * 224.0, cr * 224.0)
+}
+
+/// The filters for one effect, or `None` when it does nothing.
+///
+/// Most run on light and colour (YUV) like the footage itself, which saves
+/// two colour conversions per frame; at 1080p60 that matters.
+fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> Option<String> {
+    let (w, h) = (size.0.max(2), size.1.max(2));
+    let (wf, hf) = (w as f32, h as f32);
+    let a = e.amount.clamp(0.0, 1.0);
+    if has_amount(&e.kind) && a < 0.005 {
+        return None;
+    }
+    // Time in the source, for effects that move.
+    let time = format!("(t+{})", n(start.max(0.0) as f32));
+    let l = |k: &str| format!("[{tag}{k}]");
+    // A picture that never changes (scanlines, dark corners), drawn once
+    // on white and multiplied into every frame. Drawing it on each frame
+    // made CRT TV too slow for 1080p60.
+    let shade = |draw: &str| {
+        format!(
+            "format=yuva420p{};color=c=white:s={w}x{h}:r={}/{},trim=end_frame=1,format=yuva420p,{draw},\
+             lutyuv=y='min(val*255/235,255)',loop=loop=-1:size=1{};{}{}blend=c0_mode=multiply:shortest=1",
+            l("m"), fps.0.max(1), fps.1.max(1), l("k"), l("m"), l("k")
+        )
+    };
+    let f = match e.kind.as_str() {
+        "blur" => format!("gblur=sigma={}", n(a * hf / 54.0)),
+        "zoom_blur" => {
+            // The picture averaged with two copies zoomed in a little more,
+            // worked out at half size (it is a blur, so nothing is lost) as
+            // a cheap stand-in for a radial blur.
+            let z = 0.16 * a;
+            let (qw, qh) = (even(wf / 2.0), even(hf / 2.0));
+            let mut g = format!("scale={qw}:{qh}:flags=bilinear,split=3{}{}{}", l("a"), l("b"), l("c"));
+            for (k, lab) in ["b", "c"].iter().enumerate() {
+                let s = 1.0 + z * (k as f32 + 1.0) / 2.0;
+                g += &format!(";{}scale={}:{}:flags=bilinear,crop={qw}:{qh}{}", l(lab), even(qw as f32 * s), even(qh as f32 * s), l(&format!("{lab}z")));
+            }
+            g + &format!(";{}{}{}mix=inputs=3,scale={w}:{h}:flags=bilinear", l("a"), l("bz"), l("cz"))
+        }
+        // Sideways only: a box blur one row tall is cheap at any size,
+        // where a blur at any angle was too slow for 1080p60.
+        "motion_blur" => format!("avgblur=sizeX={}:sizeY=1", px(a * hf / 30.0, 1)),
+        "sharpen" => format!("unsharp=5:5:{}:5:5:0", n(a * 2.0)),
+        "glow" => {
+            // The blurred copy is made at a quarter of the size: much quicker,
+            // and a glow is soft anyway.
+            let (qw, qh) = (even(wf / 4.0), even(hf / 4.0));
+            format!(
+                "{RGB},split{}{};{}scale={qw}:{qh}:flags=bilinear,gblur=sigma={},scale={w}:{h}:flags=bilinear{};{}{}blend=all_mode=screen:all_opacity={}",
+                l("a"), l("b"), l("b"), n(hf / 120.0), l("c"), l("a"), l("c"), n(a * 0.8)
+            )
+        }
+        "crt" => {
+            let mut g = Vec::new();
+            let k = px(a * hf / 360.0, 0);
+            if k > 0 {
+                g.push(format!("{OPAQUE},chromashift=cbh={k}:crh=-{k}"));
+            }
+            // 270 lines, like an old TV, whatever the size (as the Look page
+            // does), and dark corners; then the glass curves them both.
+            let gap = ((hf / 270.0).round() as u32).max(2);
+            g.push(shade(&format!("drawgrid=w=0:h={gap}:t={}:c=black@{},vignette=angle={}", (gap / 2).max(1), n(0.2 + a * 0.4), n(0.3 + a * 0.4))));
+            g.push(format!("lenscorrection=k1={}:k2={}:i=bilinear", n(0.12 * a), n(0.06 * a)));
+            g.join(",")
+        }
+        "vhs" => {
+            // Colour smeared sideways, a little soft, tape noise, and a
+            // bright, noisy tracking band rolling down the picture.
+            let k = px(a * hf / 180.0, 1);
+            let band = px(hf / 22.0, 2);
+            let roll = format!("mod({time}*{},{})", n(hf * 0.15), h - band);
+            let sat = chroma(1.0 + 0.3 * a, 0.0);
+            format!(
+                "{OPAQUE},chromashift=cbh={k}:crh=-{k},gblur=sigma={}:sigmaV=0.01,lutyuv=u={sat}:v={sat},{},\
+                 split{}{};{}crop={w}:{band}:0:'{roll}',lutyuv=y='clip(val+{},0,255)',{}{};\
+                 {}{}overlay=x='{}*({}-0.5)':y='{roll}'",
+                n(a * hf / 360.0 + 0.3),
+                noise(px(a * 25.0, 1), "t+u", 7),
+                l("a"), l("b"), l("b"), px(30.0 * a, 1), noise(60, "t", 3), l("c"),
+                l("a"), l("c"), n(a * hf / 30.0), rand(&format!("floor({time}*3)"))
+            )
+        }
+        "gameboy" => {
+            // 144 rows at full strength, like the real screen, whatever the
+            // size. Coloured while small, then blown up with sharp edges.
+            let rows = (144.0 / (0.2 + 0.8 * a)).round() as u32;
+            let shade = |v: [u8; 4]| format!("'if(lt(val,64),{},if(lt(val,128),{},if(lt(val,192),{},{})))'", v[0], v[1], v[2], v[3]);
+            let palette = format!(
+                "{},lutrgb=r={}:g={}:b={}",
+                mixer([LUMA, LUMA, LUMA]),
+                shade([15, 48, 139, 155]),
+                shade([56, 98, 172, 188]),
+                shade([15, 48, 15, 15])
+            );
+            if rows < h {
+                let cols = ((wf * rows as f32 / hf).round() as u32).max(1);
+                format!("scale={cols}:{rows}:flags=area,{palette},scale={w}:{h}:flags=neighbor")
+            } else {
+                palette
+            }
+        }
+        "pixelate" => {
+            let rows = (180.0 * 0.1f32.powf(a)).round().max(4.0) as u32;
+            if rows >= h {
+                return None;
+            }
+            let cols = ((wf * rows as f32 / hf).round() as u32).max(1);
+            format!("scale={cols}:{rows}:flags=area,scale={w}:{h}:flags=neighbor")
+        }
+        "posterize" => {
+            let levels = (2.0 + 14.0 * (1.0 - a)).round() as u32;
+            let e = format!("'floor(val*{levels}/256)*255/{}'", levels - 1);
+            format!("lutrgb=r={e}:g={e}:b={e}")
+        }
+        "grain" => noise(px(a * 45.0, 1), "t+u", 7),
+        "old_film" => {
+            let mut g = vec![format!("lutyuv=u={}:v={}", chroma(1.0 - a, SEPIA_CB_CR.0 * a), chroma(1.0 - a, SEPIA_CB_CR.1 * a))];
+            g.push(noise(px(a * 30.0, 1), "t+u", 11));
+            g.push(shade(&format!("vignette=angle={}", n(0.2 + a * 0.5))));
+            // Flicker: a quick, uneven wobble in brightness.
+            g.push(format!("eq=brightness='{}*sin({time}*31)*sin({time}*17)':eval=frame", n(0.07 * a)));
+            // Two scratches that come and go.
+            for (x, k) in [(0.31, 7), (0.72, 5)] {
+                let on = rand(&format!("floor({time}*12)+{k}"));
+                g.push(format!(
+                    "drawbox=x={}:y=0:w={}:h={h}:c=white@{}:t=fill:enable='lt({on},{})'",
+                    px(wf * x, 0),
+                    px(hf / 540.0, 1),
+                    n(0.35 * a),
+                    n(0.25 * a)
+                ));
+            }
+            g.join(",")
+        }
+        "mono" => {
+            let c = chroma(1.0 - a, 0.0);
+            format!("lutyuv=u={c}:v={c}")
+        }
+        "sepia" => format!("lutyuv=u={}:v={}", chroma(1.0 - a, SEPIA_CB_CR.0 * a), chroma(1.0 - a, SEPIA_CB_CR.1 * a)),
+        "invert" => {
+            let e = format!("'val+(255-2*val)*{}'", n(a));
+            format!("lutyuv=y={e}:u={e}:v={e}")
+        }
+        "tint" => {
+            // Take the colour out and put one colour in, keeping the light.
+            let (cb, cr) = cb_cr(hue_rgb(e.dial("hue")));
+            format!("lutyuv=u={}:v={}", chroma(1.0 - a, cb * a), chroma(1.0 - a, cr * a))
+        }
+        "vivid" => format!("eq=saturation={}:contrast={}", n(1.0 + a), n(1.0 + 0.2 * a)),
+        "vignette" => shade(&format!("vignette=angle={}", n(0.15 + a * 0.75))),
+        "fisheye" => format!("lenscorrection=k1={}:k2={}:i=bilinear", n(0.35 * a), n(0.15 * a)),
+        "pinch" => format!("lenscorrection=k1={}:k2={}:i=bilinear", n(-0.3 * a), n(0.05 * a)),
+        "wave" => {
+            // Shift each row sideways by a sine wave. The map only changes
+            // down the picture, so it is worked out 8 pixels wide and
+            // stretched. (No transparency: the maps would move it too.)
+            let amp = (a * hf / 40.0).min(127.0);
+            let wave = format!("'128+{}*sin(Y*{}+(T+{})*4)'", n(amp), n(std::f32::consts::TAU * 3.0 / hf), n(start.max(0.0) as f32));
+            format!(
+                "format=gbrp,split=3{}{}{};{}scale=8:{h},geq=r={wave}:g={wave}:b={wave},scale={w}:{h}:flags=neighbor{};\
+                 {}lutrgb=r=128:g=128:b=128{};{}{}{}displace=edge=smear",
+                l("a"), l("x"), l("y"),
+                l("x"), l("xm"),
+                l("y"), l("ym"),
+                l("a"), l("xm"), l("ym")
+            )
+        }
+        "mirror" => {
+            let half = w / 2;
+            format!(
+                "{RGB},crop={half}:{h}:0:0,split{}{};{}hflip{};{}{}hstack{}",
+                l("a"), l("b"), l("b"), l("c"), l("a"), l("c"),
+                if half * 2 != w { format!(",scale={w}:{h}") } else { String::new() }
+            )
+        }
+        "kaleidoscope" => {
+            let (hw, hh) = (w / 2, h / 2);
+            format!(
+                "{RGB},crop={hw}:{hh}:0:0,split=4{}{}{}{};{}hflip{};{}vflip{};{}hflip,vflip{};\
+                 {}{}hstack{};{}{}hstack{};{}{}vstack{}",
+                l("a"), l("b"), l("c"), l("d"),
+                l("b"), l("bf"), l("c"), l("cf"), l("d"), l("df"),
+                l("a"), l("bf"), l("top"), l("cf"), l("df"), l("bot"), l("top"), l("bot"),
+                if hw * 2 != w || hh * 2 != h { format!(",scale={w}:{h}") } else { String::new() }
+            )
+        }
+        // Outlines from the light only; the colour planes are kept, so the
+        // lines come out in the picture's own colours.
+        "edges" => format!("{YUV},sobel=planes=1:scale={}", n(1.0 + 3.0 * a)),
+        "emboss" => {
+            // An emboss kernel on the light, mixed with "no change" by the
+            // amount, in tenths because ffmpeg only takes whole numbers.
+            let emboss = [-2, -1, 0, -1, 1, 1, 0, 1, 2];
+            let k = (a * 10.0).round() as i32;
+            let m: Vec<String> = (0..9).map(|i| (if i == 4 { 10 - k } else { 0 } + k * emboss[i]).to_string()).collect();
+            format!("{YUV},convolution=0m='{}':0rdiv=0.1", m.join(" "))
+        }
+        "glitch" => {
+            // Eight times a second it may burst: a big colour split and a
+            // torn strip of rows pushed sideways.
+            let k = px(a * hf / 270.0, 1);
+            let step = format!("floor({time}*8)");
+            let burst = format!("lt({},{})", rand(&step), n(0.15 + 0.35 * a));
+            let band = px(hf / 9.0, 2);
+            let y = format!("{}*{}", h - band, rand(&format!("{step}+3")));
+            let x = format!("{}*({}-0.5)", n(wf * a / 4.0), rand(&format!("{step}+7")));
+            format!(
+                "{OPAQUE},chromashift=cbh=-{k}:crh={k},chromashift=cbh=-{}:cbv={k}:crh={}:enable='{burst}',split{}{};\
+                 {}crop={w}:{band}:0:'{y}'{};{}{}overlay=x='{x}':y='{y}':enable='{burst}'",
+                k * 4, k * 4,
+                l("a"), l("b"), l("b"), l("c"), l("a"), l("c")
+            )
+        }
+        "aberration" => {
+            let k = px(a * hf / 120.0, 1);
+            format!("rgbashift=rh=-{k}:bh={k}:rv=-{}:bv={}", k / 2, k / 2)
+        }
+        "shake" => {
+            // Zoom in a touch so the wobble never shows an edge.
+            let z = 1.0 + 0.08 * a;
+            let (zw, zh) = (even(wf * z), even(hf * z));
+            let (mx, my) = ((zw - w) as f32 / 2.0, (zh - h) as f32 / 2.0);
+            format!(
+                "scale={zw}:{zh}:flags=bilinear,crop={w}:{h}:x='{}*(1+0.9*sin({time}*13.1)*sin({time}*7.3+1))':y='{}*(1+0.9*sin({time}*11.7+2)*sin({time}*5.9))'",
+                n(mx), n(my)
+            )
+        }
+        "stopmotion" => {
+            let rate = e.dial("rate").round().clamp(4.0, 16.0);
+            let z = 1.0 + 0.03 * a;
+            let (zw, zh) = (even(wf * z), even(hf * z));
+            let (mx, my) = ((zw - w) as f32 / 2.0, (zh - h) as f32 / 2.0);
+            let step = format!("floor({time}*{rate})");
+            format!(
+                "fps=fps={rate}:round=near,fps=fps={}/{},scale={zw}:{zh}:flags=bilinear,crop={w}:{h}:x='{}*(1+0.9*sin({step}*12.7))':y='{}*(1+0.9*cos({step}*17.3))'",
+                fps.0.max(1), fps.1.max(1), n(mx), n(my)
+            )
+        }
+        "denoise" => {
+            let s = a * 2.0;
+            format!("hqdn3d={}:{}:{}:{}", n(4.0 * s), n(3.0 * s), n(6.0 * s), n(4.5 * s))
+        }
+        "deflicker" => format!("deflicker=size={}", px(3.0 + a * 20.0, 2)),
+        _ => return None,
+    };
+    Some(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fx(kind: &str, amount: f32) -> Effect {
+        Effect { amount, ..Effect::new(kind) }
+    }
+
+    #[test]
+    fn no_effects_add_nothing() {
+        assert_eq!(filter(&[], (1920, 1080), (30, 1), "a"), None);
+    }
+
+    #[test]
+    fn switched_off_and_zero_strength_effects_add_nothing() {
+        let off = Effect { on: false, ..fx("blur", 1.0) };
+        assert_eq!(filter(&[off, fx("blur", 0.0)], (1920, 1080), (30, 1), "a"), None);
+    }
+
+    #[test]
+    fn unknown_effects_from_a_newer_version_are_skipped() {
+        assert_eq!(filter(&[fx("laser_eyes", 1.0)], (1920, 1080), (30, 1), "a"), None);
+        assert_eq!(name("laser_eyes"), "");
+    }
+
+    #[test]
+    fn effects_run_in_list_order() {
+        let f = filter(&[fx("grain", 1.0), fx("blur", 1.0)], (1920, 1080), (30, 1), "a").unwrap();
+        assert_eq!(f, format!("{},gblur=sigma=20", noise(45, "t+u", 7)));
+        let f = filter(&[fx("blur", 1.0), fx("grain", 1.0)], (1920, 1080), (30, 1), "a").unwrap();
+        assert_eq!(f, format!("gblur=sigma=20,{}", noise(45, "t+u", 7)));
+    }
+
+    #[test]
+    fn still_parts_are_drawn_once_at_the_frame_rate_and_multiplied_in() {
+        let f = filter(&[fx("vignette", 1.0)], (1920, 1080), (25, 1), "v2").unwrap();
+        assert!(f.starts_with("format=yuva420p[v2e0m];color=c=white:s=1920x1080:r=25/1,trim=end_frame=1,"), "{f}");
+        assert!(f.ends_with("[v2e0m][v2e0k]blend=c0_mode=multiply:shortest=1"), "{f}");
+    }
+
+    #[test]
+    fn every_effect_in_the_catalogue_makes_a_filter() {
+        for (id, name, group, hint) in EFFECTS {
+            assert!(!name.is_empty() && !hint.is_empty());
+            assert!(GROUPS.contains(group), "{id} is in an unknown group");
+            let list = [fx(id, 1.0)];
+            if list[0].moves_overlay() || list[0].is_chroma_key() {
+                continue;
+            }
+            let made = if *id == "shadow" { shadow_filter(&list, (1920, 1080), "a") } else { filter(&list, (1920, 1080), (60, 1), "a") };
+            assert!(made.is_some(), "{id} made nothing");
+        }
+    }
+
+    #[test]
+    fn ids_are_unique() {
+        for (i, a) in EFFECTS.iter().enumerate() {
+            assert!(EFFECTS[i + 1..].iter().all(|b| b.0 != a.0), "{} twice", a.0);
+        }
+    }
+
+    #[test]
+    fn labels_carry_the_tag_and_the_place_in_the_list() {
+        let f = filter(&[fx("blur", 1.0), fx("glow", 1.0)], (1920, 1080), (30, 1), "v3").unwrap();
+        assert!(f.contains("[v3e1a]") && !f.contains("[v3e0a]"), "{f}");
+    }
+
+    #[test]
+    fn sizes_follow_the_picture_height() {
+        // Blur is the same share of the picture at preview size and full size.
+        assert_eq!(filter(&[fx("blur", 1.0)], (1920, 1080), (30, 1), "a").unwrap(), "gblur=sigma=20");
+        assert_eq!(filter(&[fx("blur", 1.0)], (960, 540), (30, 1), "a").unwrap(), "gblur=sigma=10");
+        // The Game Boy screen is 144 rows at any size.
+        for (w, h) in [(1920, 1080), (960, 540)] {
+            let f = filter(&[fx("gameboy", 1.0)], (w, h), (30, 1), "a").unwrap();
+            assert!(f.starts_with("scale=256:144:flags=area,") && f.ends_with(&format!("scale={w}:{h}:flags=neighbor")), "{f}");
+        }
+    }
+
+    #[test]
+    fn moving_effects_follow_the_source_time() {
+        let at = |start| filter_at(&[fx("shake", 1.0)], (1920, 1080), (30, 1), start, "a").unwrap();
+        assert!(at(0.0).contains("(t+0)"));
+        assert!(at(2.5).contains("(t+2.5)"));
+    }
+
+    #[test]
+    fn a_new_effect_starts_switched_on_with_its_usual_settings() {
+        let t = Effect::new("tint");
+        assert!(t.on && t.amount == 0.5 && t.dial("hue") == 0.07 && t.dials.is_empty());
+        assert_eq!(Effect::new("mirror").amount, 1.0);
+        assert_eq!(Effect::new("glow").name(), "Soft glow");
+    }
+
+    #[test]
+    fn invert_at_full_strength_is_a_plain_negative() {
+        let e = "'val+(255-2*val)*1'";
+        assert_eq!(filter(&[fx("invert", 1.0)], (64, 64), (30, 1), "a").unwrap(), format!("lutyuv=y={e}:u={e}:v={e}"));
+    }
+
+    #[test]
+    fn black_and_white_takes_out_only_the_colour() {
+        let c = "'clip(128+(val-128)*0+0,0,255)'";
+        assert_eq!(filter(&[fx("mono", 1.0)], (64, 64), (30, 1), "a").unwrap(), format!("lutyuv=u={c}:v={c}"));
+        // Halfway keeps half the colour.
+        assert!(filter(&[fx("mono", 0.5)], (64, 64), (30, 1), "a").unwrap().contains("*0.5+0,"));
+    }
+
+    #[test]
+    fn tint_pushes_the_colour_planes_towards_its_hue() {
+        // Orange: less blue (Cb down), more red (Cr up).
+        let f = filter(&[fx("tint", 1.0)], (64, 64), (30, 1), "a").unwrap();
+        assert!(f.starts_with("lutyuv=u='clip(128+(val-128)*0-") && f.contains(":v='clip(128+(val-128)*0+"), "{f}");
+    }
+
+    #[test]
+    fn emboss_fades_in_from_no_change() {
+        let f = filter(&[fx("emboss", 0.3)], (64, 64), (30, 1), "a").unwrap();
+        assert!(f.contains("'-6 -3 0 -3 10 3 0 3 6'"), "{f}");
+    }
+
+    #[test]
+    fn mirror_keeps_an_odd_width() {
+        assert!(filter(&[fx("mirror", 1.0)], (401, 240), (30, 1), "a").unwrap().ends_with("hstack,scale=401:240"));
+    }
+
+    #[test]
+    fn a_drop_shadow_is_left_out_of_the_main_chain_and_follows_the_picture() {
+        let list = [Effect::new("shadow"), fx("blur", 1.0)];
+        assert_eq!(filter(&list, (1920, 1080), (30, 1), "a").unwrap(), "gblur=sigma=20");
+        let f = shadow_filter(&list, (1920, 1080), "o3").unwrap();
+        // 1.5% of 1080 down and right at 135 degrees, 60% dark, from the alpha.
+        assert!(f.contains("lutrgb=r=0:g=0:b=0:a='val*0.6'"), "{f}");
+        assert!(f.contains("pad=iw+11:ih+11:11:11:color=black@0,crop=iw-11:ih-11:0:0"), "{f}");
+        // Padded the same on every side, so the picture keeps its centre.
+        assert!(f.starts_with("format=rgba,pad='trunc((iw+100+1)/2)*2':'trunc((ih+100+1)/2)*2':50:50:"), "{f}");
+        assert_eq!(shadow_filter(&[Effect { on: false, ..Effect::new("shadow") }], (1920, 1080), "o"), None);
+        assert_eq!(shadow_filter(&[fx("blur", 1.0)], (1920, 1080), "o"), None);
+    }
+
+    #[test]
+    fn dials_fall_back_to_their_usual_values_and_stay_in_range() {
+        let mut s = Effect::new("shadow");
+        assert_eq!((s.dial("softness"), s.dial("distance"), s.dial("angle")), (0.4, 1.5, 135.0));
+        assert_eq!(s.colour, Some([0, 0, 0]));
+        s.dials.insert("distance".into(), 99.0);
+        assert_eq!(s.dial("distance"), 10.0);
+        assert!(dials("blur").is_empty());
+    }
+
+    #[test]
+    fn old_projects_without_effects_still_load() {
+        let e: Effect = serde_json::from_str(r#"{"kind":"blur"}"#).unwrap();
+        assert_eq!(e, Effect { kind: "blur".into(), ..Effect::default() });
+    }
+}

@@ -79,14 +79,14 @@ impl Encoder {
     pub fn label(self) -> &'static str {
         match self {
             Encoder::X264 => "H.264 CPU (libx264 CRF 18)",
-            Encoder::X265 => "HEVC CPU (libx265 CRF 20)",
+            Encoder::X265 => "H.265 (HEVC) CPU (libx265 CRF 20)",
             Encoder::Nvenc => "H.264 NVIDIA NVENC (P7 HQ)",
-            Encoder::HevcNvenc => "HEVC NVIDIA NVENC (P7 HQ)",
+            Encoder::HevcNvenc => "H.265 (HEVC) NVIDIA NVENC (P7 HQ)",
             Encoder::Av1Nvenc => "AV1 NVIDIA NVENC (P7 HQ)",
             Encoder::Qsv => "H.264 Intel QuickSync",
-            Encoder::HevcQsv => "HEVC Intel QuickSync",
+            Encoder::HevcQsv => "H.265 (HEVC) Intel QuickSync",
             Encoder::Amf => "H.264 AMD AMF",
-            Encoder::HevcAmf => "HEVC AMD AMF",
+            Encoder::HevcAmf => "H.265 (HEVC) AMD AMF",
             Encoder::ProRes => "Apple ProRes 422 HQ (.mov)",
             Encoder::DnxHr => "Avid DNxHR HQ (.mov)",
         }
@@ -211,7 +211,21 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
     // several inputs but is still one part).
     let n_video = job.plan.video.len();
     filter += &format!("{labels}concat=n={n_video}:v=1:a=0[cat];");
+    let generated = job.backdrop.as_deref().and_then(retrocut_media::background::parse);
     match &job.backdrop {
+        // The moving Anton Retro pattern or a colour, made by ffmpeg.
+        Some(_) if generated.is_some() => {
+            if let Some(bg) = generated {
+                args.extend(retrocut_media::background::input_args(bg, (w, h), (fps_n, fps_d), job.plan.duration.secs() + 1.0, job.overlay_from.secs()));
+            }
+            filter += &format!("[{n_in}:v]setsar=1[bg];[bg][cat]overlay=shortest=1{burn},{finish}[vout]");
+        }
+        // The blurred clip is drawn with each clip (see `decode::segment_graph`);
+        // black shows under transitions and gaps.
+        Some(path) if retrocut_media::background::is_blurred_clip(path) => {
+            add(&mut args, &["-f", "lavfi", "-i", &format!("color=c=black:s={w}x{h}:r={fps_n}/{fps_d}")]);
+            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{burn},{finish}[vout]");
+        }
         Some(path) => {
             add(&mut args, &["-loop", "1", "-i"]);
             args.push(path.clone().into());
@@ -624,12 +638,12 @@ mod tests {
 
     #[test]
     fn graph_has_one_branch_per_segment_and_mixes_sound() {
-        let src = |name: &str, w| VideoSource { path: name.into(), source_in: s(1.0), still: false, width: w, height: 240, grade: None };
+        let src = |name: &str, w| VideoSource { path: name.into(), source_in: s(1.0), still: false, width: w, height: 240, grade: None, effects: Vec::new() };
         let job = ExportJob {
             plan: Plan {
                 video: vec![
-                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None, overlays: Vec::new() },
-                    VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None, overlays: Vec::new() },
+                    VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None, overlays: Vec::new(), blur_behind: false },
+                    VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None, overlays: Vec::new(), blur_behind: false },
                 ],
                 audio: vec![AudioSeg { start: s(0.5), end: s(2.0), path: "a.mp4".into(), source_in: s(1.5), fade_in: None, fade_out: Some((s(1.0), s(2.0))), gain: 1.0, fades: Vec::new(), duck: false, effects: None, lane: 0 }],
                 duration: s(3.0),
@@ -670,5 +684,27 @@ mod tests {
         assert!(loud.contains("[3:a]volume=4.50dB,alimiter="), "{loud}");
         // Captions go on last, over the picture and the backdrop.
         assert!(filter.contains("overlay=shortest=1,ass=caps.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"));
+
+        // The blurred-clip backdrop: the clip is split, one copy blurred
+        // to fill the frame behind the other; black underneath the rest.
+        let mut blur = job.clone();
+        blur.backdrop = Some(retrocut_media::background::BLURRED_CLIP.into());
+        blur.plan.video[0].blur_behind = true;
+        let (args, f) = build(&blur, None);
+        assert!(f.contains("split[bs0][fs0]") && f.contains("boxblur=") && f.contains("[bb0][ff0]overlay"), "{f}");
+        assert!(args.iter().any(|a| a.to_string_lossy().starts_with("color=c=black")));
+        assert!(!args.iter().any(|a| a.to_string_lossy().contains("blurred-clip")));
+    }
+
+    #[test]
+    fn a_background_clip_is_made_not_opened() {
+        let bg = VideoSource { path: "antoncut-bg:color/000000".into(), source_in: s(0.0), still: false, width: 1080, height: 1920, grade: None, effects: Vec::new() };
+        let seg = VideoSeg { start: s(0.0), end: s(4.0), source: Some(bg), blend: None, overlays: Vec::new(), blur_behind: false };
+        let (args, graph, used) = crate::decode::segment_graph(&seg, (1080, 1920), (30, 1), 0, "out");
+        let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(used, 1);
+        assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == "color=c=0x000000:s=1080x1920:r=30/1"), "{args:?}");
+        assert!(!graph.contains("Media offline"));
+        assert!(!crate::decode::is_offline(std::path::Path::new("antoncut-bg:anton-retro")));
     }
 }

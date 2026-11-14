@@ -137,8 +137,8 @@ pub fn read(effects: &[Effect], src: (u32, u32), frame: (u32, u32)) -> Inspector
             118 if e.numbers.contains_key(&59) => out.skipped.push("Dynamic Zoom (Ken Burns move)".into()),
             50 => {
                 let name = match e.plugin.as_deref() {
-                    Some("dropshadow") => "Drop Shadow".to_string(),
-                    Some("gaussianblur") => "Gaussian Blur".to_string(),
+                    // Brought in as AntonCut effects (see `resolvefx`).
+                    Some("dropshadow" | "gaussianblur") => continue,
                     Some("ofx3dkeyer") => "3D Keyer (green screen): the green is not keyed out".to_string(),
                     Some(p) => format!("ResolveFX \"{p}\""),
                     None => "a ResolveFX effect".to_string(),

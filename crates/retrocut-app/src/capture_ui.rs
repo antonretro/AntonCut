@@ -1,6 +1,6 @@
 //! Built-in low-overhead Game & Audio Recorder + "What game is it?" -> Cutting Board.
 
-use crate::{App, Page, ACCENT, BG1, BG2, DIM, TEXT};
+use crate::{App, Page, accent, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, Color32, Vec2};
 use retrocut_playback::capture::{GameCaptureConfig, GameCaptureSession};
 use retrocut_playback::export::Encoder;
@@ -200,7 +200,7 @@ impl App {
                     } else {
                         "● Start Recording   F9".to_string()
                     };
-                    let fill = if recording { Color32::from_rgb(200, 50, 50) } else { ACCENT };
+                    let fill = if recording { Color32::from_rgb(200, 50, 50) } else { accent() };
                     let btn = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE))
                         .fill(fill)
                         .min_size(Vec2::new(ui.available_width(), 32.0));
@@ -252,7 +252,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let save_btn = egui::Button::new(egui::RichText::new("Save & Slice").color(Color32::WHITE))
-                            .fill(ACCENT)
+                            .fill(accent())
                             .min_size(Vec2::new(140.0, 28.0));
                         if ui.add(save_btn).clicked() {
                             let game = safe_name(&self.cap.game_name, "Unsorted");

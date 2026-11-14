@@ -4,8 +4,8 @@
 //! compound clip: everything inside stays editable. Sections show as
 //! coloured bands above the tracks and in a list; click one to jump there.
 
-use crate::{strip, App, ACCENT, BG2, DIM, TEXT};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use crate::{strip, App, accent, BG2, DIM, TEXT};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, GroupId, Time};
 
 pub const COLOURS: [Color32; 8] = [
@@ -38,6 +38,9 @@ pub struct State {
 impl App {
     /// The storyline clips selected now: a Shift+click range, or one clip.
     pub(crate) fn selection(&self) -> Vec<ClipId> {
+        if !self.tracks.multi.is_empty() {
+            return self.tracks.multi.clone();
+        }
         let tl = &self.project.timeline;
         let Some(Ok(b)) = self.selected.map(|id| tl.index_of(id)) else { return self.selected.into_iter().collect() };
         let a = self.s.from.and_then(|id| tl.index_of(id).ok()).unwrap_or(b);
@@ -46,6 +49,29 @@ impl App {
 
     /// A click on a clip. With Shift held on the storyline it extends the selection.
     pub(crate) fn click_clip(&mut self, hit: Option<ClipId>, shift: bool) {
+        // Clips on a locked track can't be selected, so nothing can move,
+        // trim or delete them by way of the selection.
+        let hit = match hit {
+            Some(id) if self.clip_locked(id) => {
+                self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
+                None
+            }
+            h => h,
+        };
+        if shift {
+            if let Some(id) = hit {
+                if self.tracks.multi.is_empty() {
+                    if let Some(prev) = self.selected {
+                        self.tracks.multi.push(prev);
+                    }
+                }
+                if !self.tracks.multi.contains(&id) {
+                    self.tracks.multi.push(id);
+                }
+            }
+        } else {
+            self.tracks.multi.clear();
+        }
         let on_storyline = |id: Option<ClipId>| id.is_some_and(|id| self.project.timeline.index_of(id).is_ok());
         if shift && on_storyline(hit) && on_storyline(self.selected) {
             self.s.from = self.s.from.or(self.selected);
@@ -71,6 +97,27 @@ impl App {
         if let Some(id) = self.edit("Grouped into a section", |t| t.make_group(&name, &clips)) {
             self.s.show = true;
             self.s.renaming = Some((id, name));
+        }
+    }
+
+    /// Create or open a Compound Clip (`Alt+G`, like FCPX).
+    pub(crate) fn compound_selection(&mut self) {
+        let clips: Vec<ClipId> = self.selection().into_iter().filter(|id| self.project.timeline.index_of(*id).is_ok()).collect();
+        if clips.is_empty() {
+            self.status = "Select storyline clips first, then press Alt+G to create a Compound Clip.".into();
+            return;
+        }
+        if let Some(gid) = clips.first().and_then(|c| self.project.timeline.compound_of(*c)).map(|g| g.id) {
+            if self.edit("Opened compound clip", |t| t.set_compound(gid, false)).is_some() {
+                self.status = "Opened Compound Clip back into editable clips".into();
+            }
+            return;
+        }
+        let name = format!("Compound {}", self.project.timeline.groups.len() + 1);
+        if let Some(id) = self.edit("Created compound clip", |t| t.make_compound(&name, &clips)) {
+            self.s.show = true;
+            self.s.renaming = Some((id, name));
+            self.status = "Collapsed into a Compound Clip (Alt+G again to open)".into();
         }
     }
 
@@ -118,11 +165,33 @@ impl App {
         });
     }
 
-    /// Link or unlink the selected connected clip (Ctrl+Alt+L, like Resolve).
+    /// Link or unlink the selected clip (Ctrl+Alt+L, like Resolve):
+    /// if a video clip still has embedded audio attached, detach/unlink its
+    /// audio first; otherwise toggle link to the storyline anchor.
     pub(crate) fn toggle_link(&mut self) {
         let Some(id) = self.selected else { return };
+        if self
+            .project
+            .timeline
+            .clip(id)
+            .is_some_and(|c| !c.audio_detached && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_audio))
+        {
+            self.detach_audio_to_lane(id, -1);
+            return;
+        }
+        if self
+            .project
+            .timeline
+            .connected
+            .iter()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.lane > 0 && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio))
+        {
+            self.detach_connected_audio(id, None, None);
+            return;
+        }
         let Some(now) = self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.linked) else {
-            self.status = "Select a connected clip (music, voice, b-roll) to link or unlink it.".into();
+            self.status = "Select a clip to unlink its audio or link it to the storyline.".into();
             return;
         };
         let what = if now { "Unlinked from its clip" } else { "Linked to its clip: it trims and splits with it now" };
@@ -141,7 +210,11 @@ impl App {
             let c = colour(g.colour);
             let chosen = g.clips.iter().all(|id| sel.contains(id));
             p.rect_filled(band, 3.0, c.linear_multiply(if chosen { 0.95 } else { 0.6 }));
-            p.with_clip_rect(band.shrink2(Vec2::new(4.0, 0.0))).text(band.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, &g.name, FontId::proportional(10.5), Color32::WHITE);
+            if g.compound {
+                p.rect_stroke(band, 3.0, Stroke::new(1.5_f32, Color32::WHITE), StrokeKind::Inside);
+            }
+            let label = if g.compound { format!("▣ {}", g.name) } else { g.name.clone() };
+            p.with_clip_rect(band.shrink2(Vec2::new(4.0, 0.0))).text(band.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, &label, FontId::proportional(10.5), Color32::WHITE);
             // A faint wash over the tracks so the section reads at a glance.
             p.rect_filled(Rect::from_min_max(Pos2::new(a, lanes.top()), Pos2::new(b, lanes.bottom())), 0.0, c.linear_multiply(0.025));
             p.line_segment([Pos2::new(a, row.top()), Pos2::new(a, lanes.bottom())], Stroke::new(1.0_f32, c.linear_multiply(0.45)));
@@ -158,13 +231,19 @@ impl App {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Sections");
         let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
-        let (mut jump, mut zoom, mut up, mut down, mut drop, mut rename) = (None, None, None, None, None, None);
+        let (mut jump, mut zoom, mut up, mut down, mut drop, mut toggle_compound, mut rename) = (None, None, None, None, None, None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let group = egui::Button::new("Group selected clips   G");
-            if ui.add_enabled(self.selected.is_some(), group).on_hover_text("Shift+click clips to select several first").clicked() {
-                self.group_selection();
-            }
+            ui.horizontal(|ui| {
+                let group = egui::Button::new("Group clips  G");
+                if ui.add_enabled(self.selected.is_some(), group).on_hover_text("Shift+click clips to select several first").clicked() {
+                    self.group_selection();
+                }
+                let comp = egui::Button::new("Compound Clip  Alt+G");
+                if ui.add_enabled(self.selected.is_some(), comp).on_hover_text("Collapse selected clips into a single Compound Clip (or open an existing one)").clicked() {
+                    self.compound_selection();
+                }
+            });
             ui.add_space(6.0);
             if groups.is_empty() {
                 ui.label(egui::RichText::new("Group clips into sections like Intro, #10, #9… Outro.\n\nSections stay open: no need to expand them to edit. Click one here to jump straight to it.").color(DIM));
@@ -174,7 +253,7 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
                 let on = here == Some(g.id);
-                p.rect_filled(rect, 3.0, if on { ACCENT.linear_multiply(0.2) } else if resp.hovered() { Color32::from_white_alpha(10) } else { Color32::TRANSPARENT });
+                p.rect_filled(rect, 3.0, if on { accent().linear_multiply(0.2) } else if resp.hovered() { Color32::from_white_alpha(10) } else { Color32::TRANSPARENT });
                 p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(4.0, 6.0), Vec2::new(6.0, 18.0)), 2.0, colour(g.colour));
                 p.text(rect.right_center() - Vec2::new(64.0, 0.0), Align2::RIGHT_CENTER, (span.end - span.start).timecode(), FontId::monospace(10.0), DIM);
                 if let Some((id, text)) = &mut self.s.renaming {
@@ -190,10 +269,18 @@ impl App {
                     }
                 }
                 if self.s.renaming.as_ref().is_none_or(|(id, _)| *id != g.id) {
-                    p.text(rect.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, &g.name, FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
+                    let title = if g.compound { format!("▣ {}", g.name) } else { g.name.clone() };
+                    p.text(rect.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
                 }
-                // Small buttons on the right: move up, move down, ungroup.
+                // Small buttons on the right: collapse/open compound, move up, move down, ungroup.
                 let small = |k: f32| Rect::from_center_size(Pos2::new(rect.right() - 12.0 - k * 20.0, rect.center().y), Vec2::new(18.0, 18.0));
+                let comp_rect = small(3.0);
+                let comp_resp = ui.interact(comp_rect, ui.id().with(("sect-comp", g.id)), Sense::click());
+                let comp_col = if g.compound { accent() } else if comp_resp.hovered() { Color32::WHITE } else { DIM };
+                p.rect_stroke(comp_rect.shrink(4.0), 2.0, Stroke::new(1.5_f32, comp_col), StrokeKind::Inside);
+                if comp_resp.on_hover_text(if g.compound { "Open Compound Clip" } else { "Collapse into Compound Clip (Alt+G)" }).clicked() {
+                    toggle_compound = Some((g.id, !g.compound));
+                }
                 for (k, label, tip) in [(2.0, "▲", "Move this section earlier"), (1.0, "▼", "Move this section later"), (0.0, "✕", "Ungroup (the clips stay)")] {
                     let r = ui.interact(small(k), ui.id().with(("sect", g.id, k as i32)), Sense::click());
                     // Drawn, not typed: the UI font has no arrow or cross glyphs.
@@ -246,6 +333,10 @@ impl App {
         }
         if let Some(id) = drop {
             self.edit("Ungrouped (the clips stay)", |t| t.ungroup(id));
+        }
+        if let Some((id, on)) = toggle_compound {
+            let msg = if on { "Collapsed into Compound Clip" } else { "Opened Compound Clip" };
+            self.edit(msg, |t| t.set_compound(id, on));
         }
         if let Some((id, name, cancelled)) = rename {
             self.s.renaming = None;

@@ -6,7 +6,7 @@
 //! The pieces are part of the project (`Project::pieces`), so the board is
 //! saved with it. This page only picks them out and places them.
 
-use crate::{App, ACCENT, BG0, BG1, BG2, DIM, TEXT};
+use crate::{App, accent, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{MediaId, Piece, Time};
 use retrocut_media::thumbs;
@@ -370,8 +370,8 @@ impl App {
         p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(xa, rect.bottom())), 0.0, shade);
         p.rect_filled(Rect::from_min_max(Pos2::new(xb, rect.top()), rect.max), 0.0, shade);
         let band = Rect::from_min_max(Pos2::new(xa, rect.top()), Pos2::new(xb, rect.bottom()));
-        p.rect_filled(band, 0.0, ACCENT.gamma_multiply(0.12));
-        p.rect_stroke(band, 0.0_f32, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+        p.rect_filled(band, 0.0, accent().gamma_multiply(0.12));
+        p.rect_stroke(band, 0.0_f32, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
         let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
         response.on_hover_text("Drag across the recording to pick the part you want");
 
@@ -411,7 +411,7 @@ impl App {
                 let field = ui.add(egui::TextEdit::singleline(&mut s.name).hint_text("A name for this piece (optional)").desired_width(260.0));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(4.0);
-                if ui.add(egui::Button::new(egui::RichText::new("Keep this piece").color(Color32::BLACK)).fill(ACCENT)).on_hover_text("Adds the picked part to the board below").clicked() || enter {
+                if ui.add(egui::Button::new(egui::RichText::new("Keep this piece").color(Color32::BLACK)).fill(accent())).on_hover_text("Adds the picked part to the board below").clicked() || enter {
                     acts.push(Act::Keep);
                 }
                 if ui.button("Wrong footage, remove it").on_hover_text("Takes this whole recording out of the project. The file on your drive is not deleted.").clicked() {

@@ -23,10 +23,15 @@ pub fn thumb_size(w: u32, h: u32, height: u32) -> (u32, u32) {
 pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Option<Vec<u8>> {
     let mut cmd = command("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]);
-    if !still {
-        cmd.args(["-ss", &format!("{:.3}", at_secs.max(0.0))]);
+    if let Some(bg) = crate::background::parse(path) {
+        // A built-in background has no file: draw it at the thumbnail's size.
+        cmd.args(crate::background::input_args(bg, size, (30, 1), 0.2, at_secs));
+    } else {
+        if !still {
+            cmd.args(["-ss", &format!("{:.3}", at_secs.max(0.0))]);
+        }
+        cmd.arg("-i").arg(path);
     }
-    cmd.arg("-i").arg(path);
     cmd.args(["-frames:v", "1", "-an", "-sn", "-vf", &format!("scale={}:{}", size.0, size.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;

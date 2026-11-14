@@ -4,6 +4,7 @@
 //! and reused by the app, the exporter and the MCP server.
 
 pub mod captions;
+pub mod effects;
 pub mod format;
 pub mod fusion_fx;
 pub mod grade;
@@ -19,12 +20,13 @@ pub mod titles;
 pub mod transitions;
 
 pub use captions::{CaptionOptions, CaptionRules, CaptionStyle, Word};
+pub use effects::Effect;
 pub use format::Format;
 pub use grade::{Grade, Palette};
 pub use history::History;
 pub use motion::{Ease, Keyframe, Motion, Transform};
 pub use project::{MediaItem, Piece, Project, ProjectError};
-pub use sound::{auto_youtube_master, EmotivePreset, Loudness, Mix, Sound};
+pub use sound::{auto_youtube_master, balance_music_and_voice, EmotivePreset, Loudness, Mix, Sound};
 pub use time::Time;
 pub use titles::{Anim, Title, TitleId, TitleLook};
 pub use transitions::{Transition, TransitionId};

@@ -14,7 +14,25 @@ use std::sync::Arc;
 
 /// The one accent colour. Every highlighted, selected or "on" thing uses it,
 /// so changing it here recolours the whole app.
-pub const ACCENT: Color32 = Color32::from_rgb(255, 122, 26);
+/// The accent colour, which the user can change in Preferences. Kept as
+/// 0xRRGGBB in an atomic so any screen can read it without passing it around.
+static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xE60012);
+
+/// The named accent colours offered in Preferences, Anton Retro red (the default) first.
+pub const ACCENT_CHOICES: [(&str, [u8; 3]); 3] = [("Anton Retro red", [230, 0, 18]), ("AntonOS blue", [79, 140, 255]), ("AntonCut orange", [255, 122, 26])];
+
+/// The accent colour now in use.
+pub fn accent() -> Color32 {
+    let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Use another accent colour. Call `apply` afterwards so egui's own widgets
+/// (links, selections) pick it up too.
+pub fn set_accent(rgb: [u8; 3]) {
+    let v = (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32;
+    ACCENT_RGB.store(v, std::sync::atomic::Ordering::Relaxed);
+}
 pub const PLAYHEAD: Color32 = Color32::from_rgb(235, 64, 58);
 /// Viewer, timeline and page backgrounds: the darkest layer.
 pub const BG0: Color32 = Color32::from_rgb(11, 11, 13);
@@ -112,10 +130,10 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = BG0;
     v.faint_bg_color = Color32::from_rgb(25, 25, 29);
     v.override_text_color = Some(TEXT);
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = accent();
     // Selected things wear the accent; the white edge doubles as the focus
     // ring on text fields.
-    v.selection.bg_fill = ACCENT.linear_multiply(0.45);
+    v.selection.bg_fill = accent().linear_multiply(0.45);
     v.selection.stroke = Stroke::new(1.0_f32, Color32::from_gray(245));
 
     v.window_corner_radius = CornerRadius::same(RADIUS_WINDOW);
@@ -187,4 +205,133 @@ pub fn empty_hint(ui: &mut egui::Ui, text: &str) {
     ui.vertical_centered(|ui| {
         ui.label(egui::RichText::new(text).color(DIM));
     });
+}
+
+// ---- settings panels (Inspector, Look, Motion, Sound) ----------------------
+
+/// Width of the dim name column in a settings row, so every control in a
+/// panel starts at the same place.
+pub const LABEL_W: f32 = 92.0;
+/// Room a slider keeps on its right for its number.
+pub const VALUE_W: f32 = 84.0;
+/// Height of a folding section's header band.
+pub const SECTION_H: f32 = 30.0;
+/// Space between one section and the next.
+pub const SECTION_GAP: f32 = 6.0;
+/// Height of the Inspector's tab bar.
+pub const TABS_H: f32 = 26.0;
+
+/// A folding section's header: a band with a chevron, the title, an accent
+/// dot when the section's values aren't the defaults, and a reset button
+/// on the right (only when `differs` is `Some`). Returns (header clicked,
+/// reset clicked).
+pub fn section_header(ui: &mut egui::Ui, id: egui::Id, title: &str, openness: f32, differs: Option<bool>) -> (bool, bool) {
+    let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), SECTION_H), egui::Sense::click());
+    let p = ui.painter();
+    let open = openness > 0.0;
+    // Square bottom corners while open, so the band joins its body.
+    let corners = if open { CornerRadius { nw: RADIUS_CARD, ne: RADIUS_CARD, sw: 0, se: 0 } } else { CornerRadius::same(RADIUS_CARD) };
+    p.rect_filled(row, corners, BG2);
+    if resp.hovered() {
+        p.rect_filled(row, corners, HOVER);
+    }
+    if open {
+        p.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0_f32, LINE));
+    }
+    // The chevron turns from pointing right to pointing down as it opens.
+    let c = egui::pos2(row.left() + 14.0, row.center().y);
+    let a = openness * std::f32::consts::FRAC_PI_2;
+    let turn = |x: f32, y: f32| c + Vec2::new(x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+    let chevron = if resp.hovered() { TEXT } else { DIM };
+    p.line_segment([turn(-2.0, -4.0), turn(2.5, 0.0)], Stroke::new(1.5_f32, chevron));
+    p.line_segment([turn(2.5, 0.0), turn(-2.0, 4.0)], Stroke::new(1.5_f32, chevron));
+    let text = p.text(egui::pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, title, title_font(), TEXT);
+    let changed = differs == Some(true);
+    if changed {
+        p.circle_filled(egui::pos2(text.right() + 8.0, row.center().y), 3.0, accent());
+    }
+    let mut reset = false;
+    if differs.is_some() {
+        let at = Rect::from_center_size(egui::pos2(row.right() - 16.0, row.center().y), Vec2::new(24.0, 22.0));
+        let tip = if changed { format!("Reset {}", title.to_lowercase()) } else { "Already at the defaults".into() };
+        reset = crate::icon_at(ui, at, id.with("reset"), crate::Icon::Undo, &tip, changed, false);
+    }
+    (resp.clicked(), reset)
+}
+
+/// The body under a section header: a slightly darker card joined to it.
+pub fn section_body<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(25, 25, 29))
+        .corner_radius(CornerRadius { nw: 0, ne: 0, sw: RADIUS_CARD, se: RADIUS_CARD })
+        .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 10 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            add(ui)
+        })
+        .inner
+}
+
+/// One settings row: the name in a fixed-width column on the left (bright
+/// when its value is changed, dim when not), the control filling the rest.
+/// Sliders added inside stretch to the row. Returns the name's response
+/// (it can be clicked, e.g. double-clicked to reset) and the control's.
+pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, on: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Response, R) {
+    ui.horizontal(|ui| {
+        let h = ui.spacing().interact_size.y;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(LABEL_W, h), egui::Sense::click());
+        let p = ui.painter().with_clip_rect(rect);
+        p.text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(FONT_BODY), if on { TEXT } else { DIM });
+        ui.spacing_mut().slider_width = (ui.available_width() - VALUE_W).max(40.0);
+        (resp, add(ui))
+    })
+    .inner
+}
+
+/// A number box as wide as the space left in its row.
+pub fn wide_drag(ui: &mut egui::Ui, drag: egui::DragValue) -> egui::Response {
+    let h = ui.spacing().interact_size.y;
+    ui.add_sized([ui.available_width(), h], drag)
+}
+
+/// Two number boxes sharing a row, e.g. X and Y.
+pub fn drag_pair(ui: &mut egui::Ui, a: egui::DragValue, b: egui::DragValue) -> (egui::Response, egui::Response) {
+    let h = ui.spacing().interact_size.y;
+    let w = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(30.0);
+    (ui.add_sized([w, h], a), ui.add_sized([w, h], b))
+}
+
+/// A small dim heading inside a section, for a group of controls.
+pub fn sub_heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).color(DIM).small());
+}
+
+/// Equal-width tabs on a dark strip; the chosen one is filled with the
+/// accent. Returns the index clicked.
+pub fn segmented(ui: &mut egui::Ui, items: &[(&str, &str)], selected: Option<usize>) -> Option<usize> {
+    let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TABS_H), egui::Sense::hover());
+    ui.painter().rect_filled(strip, RADIUS_SMALL + 2, BG0);
+    let n = items.len().max(1) as f32;
+    let inner = strip.shrink(2.0);
+    let w = inner.width() / n;
+    let mut clicked = None;
+    for (i, (name, hint)) in items.iter().enumerate() {
+        let cell = Rect::from_min_size(egui::pos2(inner.left() + w * i as f32, inner.top()), Vec2::new(w, inner.height()));
+        let resp = ui.interact(cell, ui.id().with(("segment", i)), egui::Sense::click());
+        let on = selected == Some(i);
+        let p = ui.painter();
+        if on {
+            p.rect_filled(cell, RADIUS_SMALL, accent().linear_multiply(0.45));
+            p.rect_stroke(cell, RADIUS_SMALL, Stroke::new(1.0_f32, accent().linear_multiply(0.8)), egui::StrokeKind::Inside);
+        } else if resp.hovered() {
+            p.rect_filled(cell, RADIUS_SMALL, HOVER);
+        }
+        let colour = if on || resp.hovered() { Color32::WHITE } else { ICON };
+        p.text(cell.center(), Align2::CENTER_CENTER, *name, FontId::proportional(FONT_BODY), colour);
+        if resp.on_hover_text(*hint).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }

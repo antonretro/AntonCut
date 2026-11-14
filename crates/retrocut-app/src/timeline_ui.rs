@@ -1,8 +1,62 @@
-﻿//! Timeline widget and compact edit toolbar (extracted from main.rs).
+//! Timeline widget and compact edit toolbar (extracted from main.rs).
 
 use crate::*;
 
+/// The zoom range, in pixels per second of video.
+const MIN_PPS: f32 = 4.0;
+const MAX_PPS: f32 = 400.0;
+
+/// The thin bright line drawn down the tracks while something is snapped.
+const SNAP_GUIDE: Color32 = Color32::from_rgb(255, 226, 92);
+
+/// Where the edge a trim drags sat before the drag, so snapping can line up
+/// that edge (not the pointer's offset from it). Slip and Slide move no
+/// edge on the timeline, so they don't snap.
+fn trim_edge(tl: &Timeline, kind: edit_tools::TrimKind, id: ClipId) -> Option<Time> {
+    use edit_tools::TrimKind as K;
+    match kind {
+        K::RippleStart => tl.span_of(id).ok().map(|s| s.start),
+        K::RippleEnd | K::Roll => tl.span_of(id).ok().map(|s| s.end),
+        K::ConnStart | K::ConnEnd => {
+            let c = tl.connected.iter().find(|c| c.id == id)?;
+            let start = tl.connected_start(c)?;
+            Some(if kind == K::ConnStart { start } else { start + c.duration })
+        }
+        K::Slip | K::Slide => None,
+    }
+}
+
 impl App {
+    /// Zoom the timeline by `factor`, keeping one point still on screen:
+    /// `anchor` pixels from the left of the lanes (the pointer, for the
+    /// mouse wheel), or else the playhead, or the middle when the playhead
+    /// is out of view.
+    pub(crate) fn zoom_timeline(&mut self, factor: f32, anchor: Option<f32>) {
+        let old = self.px_per_sec;
+        let new = (old * factor).clamp(MIN_PPS, MAX_PPS);
+        if !factor.is_finite() || (new - old).abs() < 1e-4 {
+            return;
+        }
+        let offset = self.tracks.scroll_x;
+        let width = self.s.view_width;
+        let anchor = anchor.unwrap_or_else(|| {
+            let playhead = self.playhead.secs() as f32 * old - offset;
+            if (0.0..=width).contains(&playhead) { playhead } else { width * 0.5 }
+        });
+        self.px_per_sec = new;
+        self.s.scroll_to = Some(tracks::zoom_offset(offset, anchor, old, new));
+    }
+
+    /// `N` and the Snap button.
+    pub(crate) fn toggle_snapping(&mut self) {
+        self.tracks.snap_off = !self.tracks.snap_off;
+        self.status = if self.tracks.snap_off {
+            "Snapping off (N). Clips and edges go exactly where you drop them.".into()
+        } else {
+            "Snapping on (N). Hold Shift while dragging to place something freely.".into()
+        };
+    }
+
     /// Compact tool strip between the viewer and the timeline.
     pub(crate) fn timeline_tools(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
@@ -48,6 +102,18 @@ impl App {
                 if tool_text(ui, "Trim (T)", self.tool == edit_tools::EditTool::Trim).on_hover_text("Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
                     self.tool = edit_tools::EditTool::Trim;
                 }
+                if tool_text(ui, "Blade", self.tool == edit_tools::EditTool::Blade).on_hover_text("Click any clip to split it right under the pointer (or press B to split at the playhead)").clicked() {
+                    self.tool = edit_tools::EditTool::Blade;
+                }
+                if tool_text(ui, "Range (R)", self.tool == edit_tools::EditTool::Range).on_hover_text("Drag a range on the timeline, then press Delete to ripple-cut that slice (FCPX style)").clicked() {
+                    self.tool = edit_tools::EditTool::Range;
+                }
+                if tool_text(ui, "Pos (P)", self.tool == edit_tools::EditTool::Position).on_hover_text("Position tool (P): drag storyline clips without rippling, leaving Gap Clips behind").clicked() {
+                    self.tool = edit_tools::EditTool::Position;
+                }
+                if tool_text(ui, "Compound", false).on_hover_text("Collapse selected clips into a Compound Clip, or open an existing one (Alt+G)").clicked() {
+                    self.compound_selection();
+                }
                 if tool_text(ui, "Marker (M)", false).on_hover_text("Add a marker / YouTube chapter at the playhead").clicked() {
                     self.add_marker_at_playhead();
                 }
@@ -61,15 +127,40 @@ impl App {
                 if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", self.history.can_redo(), false) {
                     self.redo();
                 }
-                self.transition_controls(ui);
+                // On the Edit page the Inspector shows the transition instead.
+                if self.page != Page::Edit {
+                    self.transition_controls(ui);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_btn(ui, Icon::Plus, "Zoom in", true, false) {
-                        self.px_per_sec = (self.px_per_sec * 1.4).min(400.0);
+                    if icon_btn(ui, Icon::Plus, "Zoom in (Ctrl +, or Ctrl + mouse wheel over the timeline)", true, false) {
+                        self.zoom_timeline(1.4, None);
                     }
                     ui.spacing_mut().slider_width = 110.0;
-                    ui.add(egui::Slider::new(&mut self.px_per_sec, 4.0..=400.0).logarithmic(true).show_value(false));
-                    if icon_btn(ui, Icon::Minus, "Zoom out", true, false) {
-                        self.px_per_sec = (self.px_per_sec / 1.4).max(4.0);
+                    let mut pps = self.px_per_sec;
+                    let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
+                    if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() {
+                        self.zoom_timeline(pps / self.px_per_sec, None);
+                    }
+                    if icon_btn(ui, Icon::Minus, "Zoom out (Ctrl −)", true, false) {
+                        self.zoom_timeline(1.0 / 1.4, None);
+                    }
+                    ui.add_space(6.0);
+                    ui.spacing_mut().slider_width = 64.0;
+                    let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
+                    if h_slider.double_clicked() {
+                        self.tracks.height_scale = 1.0;
+                    }
+                    h_slider.on_hover_text(format!("Track & clip height: {:.0}% (double-click to reset)", self.tracks.height_scale * 100.0));
+                    ui.label(egui::RichText::new("H").color(DIM).small());
+                    ui.add_space(6.0);
+                    let on = !self.tracks.snap_off;
+                    let tip = if on {
+                        "Snapping is on (N): edges, clips and the playhead line up with nearby clips, markers, titles and the playhead. Hold Shift while dragging to place freely"
+                    } else {
+                        "Snapping is off (N): click to turn it back on"
+                    };
+                    if tool_text(ui, "Snap", on).on_hover_text(tip).clicked() {
+                        self.toggle_snapping();
                     }
                 });
             });
@@ -85,15 +176,31 @@ impl App {
     pub(crate) fn timeline(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         self.timeline_tools(ui);
-        const HEAD: f32 = 124.0;
+        const HEAD: f32 = 160.0;
         const RULER: f32 = 28.0;
         const SECT: f32 = 20.0;
         const TITLES: f32 = 24.0;
         let layout = self.track_layout();
-        let pps = self.px_per_sec;
+        // The sub-layer rows open under each track (see `sublayers.rs`).
+        let open = self.open_sublayers(layout);
         let total = self.project.timeline.duration().secs() as f32;
         // Room for every row plus a little below, or the whole panel.
         let height = ui.available_height().max(RULER + SECT + TITLES + layout.height() + 34.0).max(190.0);
+        // The ruler, sections and titles rows: pinned at the top of the view
+        // while the track rows scroll up and down under them.
+        const BANDS: f32 = RULER + SECT + TITLES;
+
+        // Ctrl + mouse wheel over the lanes zooms around the pointer. Done
+        // before anything is drawn so this frame already uses the new zoom.
+        if let Some(lanes) = self.tracks.lanes_view {
+            let (zoom, pointer) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+            if zoom != 1.0 {
+                if let Some(at) = pointer.filter(|p| lanes.contains(*p)) {
+                    self.zoom_timeline(zoom, Some(at.x - lanes.left()));
+                }
+            }
+        }
+        let pps = self.px_per_sec;
 
         egui::ScrollArea::vertical().id_salt("tracks").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -102,24 +209,33 @@ impl App {
 
                 // Track headers: fixed while the lanes scroll sideways, and
                 // scrolled up and down with them so they stay in line.
-                let (hr, hp) = ui.allocate_painter(Vec2::new(HEAD, height), Sense::hover());
+                let (hr, full_hp) = ui.allocate_painter(Vec2::new(HEAD, height), Sense::hover());
                 let h = hr.rect;
-                hp.rect_filled(h, 0.0, BG1);
-                let corner = Rect::from_min_size(h.min, Vec2::new(HEAD, RULER));
+                let visible = ui.clip_rect();
+                let band_top = visible.top().max(h.top());
+                let rows_clip = Rect::from_min_max(Pos2::new(h.left(), band_top + BANDS), Pos2::new(h.right(), visible.bottom().max(band_top + BANDS)));
+                full_hp.rect_filled(h, 0.0, BG1);
+                self.paint_track_headers(&full_hp.with_clip_rect(rows_clip), layout, &open, h.left(), h.top() + BANDS, HEAD);
+                let hp = full_hp;
+                let corner = Rect::from_min_size(Pos2::new(h.left(), band_top), Vec2::new(HEAD, RULER));
                 hp.rect_filled(corner, 0.0, BG2);
                 hp.text(corner.center(), Align2::CENTER_CENTER, self.playhead.timecode(), FontId::monospace(15.0), Color32::WHITE);
-                let sect = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER), Vec2::new(HEAD, SECT));
+                let sect = Rect::from_min_size(Pos2::new(h.left(), band_top + RULER), Vec2::new(HEAD, SECT));
                 hp.rect_filled(sect, 0.0, Color32::from_rgb(23, 23, 27));
                 hp.text(sect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, "Sections", FontId::proportional(10.5), DIM);
-                let trow = Rect::from_min_size(Pos2::new(h.left(), h.top() + RULER + SECT), Vec2::new(HEAD, TITLES));
+                let trow = Rect::from_min_size(Pos2::new(h.left(), band_top + RULER + SECT), Vec2::new(HEAD, TITLES));
                 hp.rect_filled(trow, 0.0, Color32::from_rgb(22, 20, 26));
                 let badge = Rect::from_center_size(Pos2::new(trow.left() + 20.0, trow.center().y), Vec2::new(26.0, 17.0));
                 hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
                 hp.text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(10.5), Color32::WHITE);
                 hp.text(Pos2::new(trow.left() + 40.0, trow.center().y), Align2::LEFT_CENTER, "Titles", FontId::proportional(11.0), TEXT);
-                tracks::paint_headers(&hp, layout, h.left(), h.top() + RULER + SECT + TITLES, HEAD);
+                if band_top > h.top() {
+                    // A soft shadow under the pinned rows, so it reads that the tracks go under them.
+                    let y = band_top + BANDS;
+                    hp.rect_filled(Rect::from_min_max(Pos2::new(h.left(), y), Pos2::new(h.right(), y + 4.0)), 0.0, Color32::from_black_alpha(90));
+                }
                 let plus = Rect::from_min_size(Pos2::new(h.right() - 24.0, sect.top() + 2.0), Vec2::new(20.0, SECT - 4.0));
-                self.track_header_controls(ui, layout, Pos2::new(h.left(), h.top() + RULER + SECT + TITLES), HEAD, plus);
+                self.track_header_controls(ui, layout, Pos2::new(h.left(), h.top() + BANDS), HEAD, plus, rows_clip);
                 hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
 
                 // Keeps its height to the rows, so the outer area scrolls them.
@@ -131,10 +247,23 @@ impl App {
                     self.s.view_width = ui.clip_rect().width();
                     let size = Vec2::new((total * pps + 300.0).max(ui.available_width()), height);
                     let view = ui.clip_rect();
-                    let (resp, p) = ui.allocate_painter(size, Sense::click_and_drag());
+                    let (resp, full) = ui.allocate_painter(size, Sense::click_and_drag());
                     let o = resp.rect.min;
+                    self.tracks.scroll_x = view.left() - o.x;
+                    self.tracks.lanes_view = Some(view);
                     let x_of = |t: Time| o.x + t.secs() as f32 * pps;
-                    p.rect_filled(resp.rect, 0.0, BG0);
+                    full.rect_filled(resp.rect, 0.0, BG0);
+                    // The ruler, sections and titles stay at the top of the
+                    // view; everything on the rows is drawn clipped below them,
+                    // so the rows scroll under the pinned bands.
+                    let band_top = view.top().max(o.y);
+                    let rows_view = Rect::from_min_max(Pos2::new(view.left(), band_top + BANDS), Pos2::new(view.right(), view.bottom().max(band_top + BANDS)));
+                    let p = full.with_clip_rect(rows_view);
+                    let over_rows = |pos: &Pos2| pos.y >= rows_view.top();
+                    // Snapping: on unless turned off (N); holding Shift while
+                    // dragging places freely. (Alt is taken: it starts a Slip.)
+                    let snapping = !self.tracks.snap_off && !ui.input(|i| i.modifiers.shift);
+                    let mut guide: Option<f64> = None;
 
                     // Lanes. Everything that needs a row's place asks `layout`.
                     let rows_top = o.y + RULER + SECT + TITLES;
@@ -144,12 +273,15 @@ impl App {
                         let (top, h) = row_span(t);
                         Rect::from_min_max(Pos2::new(x_of(a), top), Pos2::new(x_of(b), top + h))
                     };
-                    let (v1_top, _) = row_span(tracks::Track::V1);
+                    let (v1_top, v1_h) = row_span(tracks::Track::V1);
                     let (a1_top, a1_h) = row_span(tracks::Track::A1);
-                    let storyline = |pos: &Pos2| pos.y >= v1_top && pos.y <= a1_top + a1_h;
+                    // V1's own row or A1's: not the sub-layers open between them.
+                    let storyline = |pos: &Pos2| ((pos.y >= v1_top && pos.y <= v1_top + v1_h) || (pos.y >= a1_top && pos.y <= a1_top + a1_h)) && over_rows(pos);
 
                     // Ruler: labelled ticks about 90 px apart, with 4 small ticks between.
-                    let ruler = Rect::from_min_size(o, Vec2::new(size.x, RULER));
+                    let p_rows = p;
+                    let p = &full;
+                    let ruler = Rect::from_min_size(Pos2::new(o.x, band_top), Vec2::new(size.x, RULER));
                     p.rect_filled(ruler, 0.0, BG1);
                     p.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0_f32, LINE));
                     let step = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0]
@@ -174,7 +306,10 @@ impl App {
                         n += 1;
                     }
 
+                    let p = p_rows;
                     let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
+                    // Clicks on the pinned bands never reach clips scrolled under them.
+                    let row_click = click.filter(over_rows);
                     let shift = ui.input(|i| i.modifiers.shift);
                     let alt = ui.input(|i| i.modifiers.alt);
                     let sel = self.selection();
@@ -182,7 +317,7 @@ impl App {
                     // Edge-drag trimming on storyline clips and connected clips.
                     let edge_px = 7.0f32;
                     let spans_now = self.project.timeline.spans();
-                    if let Some(hover) = ui.ctx().pointer_hover_pos() {
+                    if let Some(hover) = ui.ctx().pointer_hover_pos().filter(over_rows) {
                         if storyline(&hover) {
                             for s in &spans_now {
                                 let lx = x_of(s.start);
@@ -213,18 +348,21 @@ impl App {
                         }
                     }
                     if resp.drag_started() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
+                        if let Some(pos) = resp.interact_pointer_pos().filter(over_rows) {
                             if storyline(&pos) {
                                 for s in &spans_now {
                                     let lx = x_of(s.start);
                                     let rx = x_of(s.end);
-                                    let kind = if (pos.x - lx).abs() <= edge_px {
+                                    // Prefer the clip whose interior the cursor is on when two clips meet at a cut.
+                                    let near_left = (pos.x - lx).abs() <= edge_px && (s.index == 0 || pos.x >= lx);
+                                    let near_right = (pos.x - rx).abs() <= edge_px && (s.index + 1 == spans_now.len() || pos.x < rx);
+                                    let kind = if near_left {
                                         if s.index > 0 && self.tool == edit_tools::EditTool::Trim {
                                             Some((edit_tools::TrimKind::Roll, self.project.timeline.clips[s.index - 1].id))
                                         } else {
                                             Some((edit_tools::TrimKind::RippleStart, s.id))
                                         }
-                                    } else if (pos.x - rx).abs() <= edge_px {
+                                    } else if near_right {
                                         if s.index + 1 < spans_now.len() && self.tool == edit_tools::EditTool::Trim {
                                             Some((edit_tools::TrimKind::Roll, s.id))
                                         } else {
@@ -237,6 +375,10 @@ impl App {
                                         None
                                     };
                                     if let Some((kind, clip_id)) = kind {
+                                        if self.clip_locked(clip_id) {
+                                            self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
+                                            break;
+                                        }
                                         self.trim_drag = Some(edit_tools::TrimDrag {
                                             kind,
                                             clip_id,
@@ -264,6 +406,10 @@ impl App {
                                             None
                                         };
                                         if let Some(kind) = kind {
+                                            if self.clip_locked(c.id) {
+                                                self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
+                                                break;
+                                            }
                                             let max_len = self.project.media(c.media).map_or(c.source_in + c.duration, Self::media_len);
                                             self.trim_drag = Some(edit_tools::TrimDrag {
                                                 kind,
@@ -281,7 +427,22 @@ impl App {
                     }
                     if resp.dragged() {
                         if let (Some(drag), Some(pos)) = (&self.trim_drag, resp.interact_pointer_pos()) {
-                            let dt = Time::from_secs(((pos.x - drag.start_x) / pps) as f64);
+                            let mut dt = Time::from_secs(((pos.x - drag.start_x) / pps) as f64);
+                            // Line the dragged edge up with a nearby point. Points are
+                            // taken from the timeline as it was before the drag, which
+                            // is what every frame of the trim is worked out from.
+                            if let Some(edge) = trim_edge(&drag.snapshot, drag.kind, drag.clip_id).filter(|_| snapping) {
+                                let mut points = tracks::snap_points(&drag.snapshot, Some(self.playhead), Some(drag.clip_id));
+                                // On the storyline the next clip starts where this edge
+                                // was; snapping to that would only make the edge sticky.
+                                if !matches!(drag.kind, edit_tools::TrimKind::ConnStart | edit_tools::TrimKind::ConnEnd) {
+                                    points.retain(|p| (p - edge.secs()).abs() > 1e-6);
+                                }
+                                if let Some(at) = tracks::snap(edge.secs() + dt.secs(), &points, pps, tracks::SNAP_PX) {
+                                    dt = Time::from_secs(at - edge.secs());
+                                    guide = Some(at);
+                                }
+                            }
                             let mut next = drag.snapshot.clone();
                             let res = match drag.kind {
                                 edit_tools::TrimKind::RippleStart => next.trim_start(drag.clip_id, dt),
@@ -289,7 +450,7 @@ impl App {
                                 edit_tools::TrimKind::Roll => next.roll_edit(drag.clip_id, dt),
                                 edit_tools::TrimKind::Slip => next.slip_clip(drag.clip_id, dt),
                                 edit_tools::TrimKind::Slide => next.slide_clip(drag.clip_id, dt),
-                                edit_tools::TrimKind::ConnStart => next.trim_connected_start(drag.clip_id, dt),
+                                edit_tools::TrimKind::ConnStart => next.trim_connected_start_ext(drag.clip_id, dt, drag.media_duration),
                                 edit_tools::TrimKind::ConnEnd => next.trim_connected_end(drag.clip_id, dt, drag.media_duration),
                             };
                             if res.is_ok() {
@@ -308,10 +469,10 @@ impl App {
                             }
                         }
                     }
-                    let sect_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER), Vec2::new(size.x, SECT));
-                    let lanes_rect = Rect::from_min_max(Pos2::new(o.x, o.y + RULER + SECT + TITLES), resp.rect.max);
-                    let title_row = Rect::from_min_size(Pos2::new(o.x, o.y + RULER + SECT), Vec2::new(size.x, TITLES));
-                    let section_hit = self.paint_sections(&p, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
+                    let sect_row = Rect::from_min_size(Pos2::new(o.x, band_top + RULER), Vec2::new(size.x, SECT));
+                    let lanes_rect = Rect::from_min_max(Pos2::new(o.x, rows_view.top()), resp.rect.max);
+                    let title_row = Rect::from_min_size(Pos2::new(o.x, band_top + RULER + SECT), Vec2::new(size.x, TITLES));
+                    let section_hit = self.paint_sections(&full, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                     let mut hit: Option<ClipId> = None;
                     let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
                         let r = lane.shrink2(Vec2::new(0.5, 2.0));
@@ -319,7 +480,7 @@ impl App {
                         // Darker title band along the top of the clip.
                         let band = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(15.0)));
                         p.rect_filled(band, 3.0, Color32::from_black_alpha(70));
-                        let edge = if selected { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
+                        let edge = if selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
                         p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
                         p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
                             r.left_top() + Vec2::new(6.0, 1.5),
@@ -344,7 +505,7 @@ impl App {
                         }
                         let label = if s.mute { Some("muted".to_string()) } else if s.gain_db != 0.0 { Some(format!("{:+.0} dB", s.gain_db)) } else { None };
                         let label = match (label, s.duck) {
-                            (Some(l), true) => Some(format!("{l} Â· ducks")),
+                            (Some(l), true) => Some(format!("{l} · ducks")),
                             (None, true) => Some("ducks".into()),
                             (l, false) => l,
                         };
@@ -367,7 +528,15 @@ impl App {
                     let graded = |r: Rect| {
                         if r.width() > 24.0 {
                             let c = Pos2::new(r.right() - 9.0, r.top() + 9.0);
-                            p.circle(c, 4.0, ACCENT, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+                            p.circle(c, 4.0, accent(), Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
+                        }
+                    };
+                    // A small "fx" tag on clips with effects (dim when all are off).
+                    let fx_badge = |r: Rect, on: bool| {
+                        if r.width() > 48.0 {
+                            let tag = Rect::from_min_size(Pos2::new(r.right() - 36.0, r.top() + 3.0), Vec2::new(18.0, 12.0));
+                            p.rect_filled(tag, 3.0, Color32::from_black_alpha(170));
+                            p.text(tag.center(), Align2::CENTER_CENTER, "fx", FontId::proportional(9.5), if on { Color32::WHITE } else { Color32::from_gray(130) });
                         }
                     };
                     // What is under the pointer, for right-click menus and
@@ -376,6 +545,7 @@ impl App {
                     let mut a1_detach_rects: Vec<(ClipId, Rect, Time, Time)> = Vec::new();
                     let mut conn_rects: Vec<(ClipId, Rect, i32, bool)> = Vec::new();
                     // Storyline: picture on V1, its sound on A1, always edge to edge.
+                    let story_locked = self.track_locked(tracks::Track::V1) || self.track_locked(tracks::Track::A1);
                     for s in self.project.timeline.spans() {
                         let c = &self.project.timeline.clips[s.index];
                         let (video, audio, still, secs) = match self.project.media(c.media) {
@@ -383,9 +553,12 @@ impl App {
                             None => (true, false, false, 0.0),
                         };
                         let on = sel.contains(&c.id);
-                        for (track, show, fill) in [(tracks::Track::V1, video, if still { CLIP_STILL } else { CLIP_VIDEO }), (tracks::Track::A1, audio && !c.audio_detached, CLIP_AUDIO)] {
+                        let layer = self.project.media(c.media).is_some_and(|m| retrocut_core::effects::is_layer(&m.path));
+                        let picture_fill = if layer { fx_ui::FX_LAYER } else if still { CLIP_STILL } else { CLIP_VIDEO };
+                        for (track, show, fill) in [(tracks::Track::V1, video, picture_fill), (tracks::Track::A1, audio && !c.audio_detached, CLIP_AUDIO)] {
                             if show {
                                 let picture = track == tracks::Track::V1;
+                                let fill = self.track_fill(track, fill);
                                 let rect = lane_rect(track, s.start, s.end);
                                 story_rects.push((c.id, rect));
                                 if !picture && video {
@@ -394,6 +567,9 @@ impl App {
                                 draw(rect, &c.name, fill, on);
                                 if picture && !c.grade.is_neutral() {
                                     graded(rect);
+                                }
+                                if picture && !c.effects.is_empty() {
+                                    fx_badge(rect, c.effects.iter().any(|e| e.on));
                                 }
                                 if picture {
                                     keys(rect, &c.motion);
@@ -409,10 +585,32 @@ impl App {
                                 } else if let Some(peaks) = self.waves.get(&c.media) {
                                     paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
                                 }
-                                if click.is_some_and(|pos| rect.contains(pos)) {
+                                if story_locked {
+                                    sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
+                                }
+                                if row_click.is_some_and(|pos| rect.contains(pos)) {
                                     hit = Some(c.id);
                                 }
                             }
+                        }
+                    }
+                    // Collapsed Compound Clips (Alt+G): drawn as one unified container over their span on V1.
+                    for (g, gspan) in self.project.timeline.groups_in_order() {
+                        if g.compound {
+                            let crect = lane_rect(tracks::Track::V1, gspan.start, gspan.end).shrink2(Vec2::new(0.5, 2.0));
+                            let col = sections::colour(g.colour);
+                            p.rect_filled(crect, 4.0, Color32::from_rgb(34, 38, 48));
+                            let header = Rect::from_min_max(crect.min, Pos2::new(crect.right(), (crect.top() + 18.0).min(crect.bottom())));
+                            p.rect_filled(header, 4.0, col.linear_multiply(0.85));
+                            p.rect_stroke(crect, 4.0, Stroke::new(1.5_f32, col), StrokeKind::Inside);
+                            let label = format!("▣ {}  ({} clips · {})", g.name, g.clips.len(), (gspan.end - gspan.start).timecode());
+                            p.with_clip_rect(crect.shrink2(Vec2::new(6.0, 2.0))).text(
+                                crect.left_top() + Vec2::new(8.0, 3.0),
+                                Align2::LEFT_TOP,
+                                label,
+                                FontId::proportional(11.0),
+                                Color32::WHITE,
+                            );
                         }
                     }
                     // Connected clips, each on its own lane's row, with a short
@@ -420,21 +618,31 @@ impl App {
                     for c in &self.project.timeline.connected {
                         let Some(start) = self.project.timeline.connected_start(c) else { continue };
                         let m = self.project.media(c.media);
-                        let video = m.is_some_and(|m| m.has_video);
+                        let video = m.is_some_and(|m| m.has_video) && c.lane >= 0;
                         let lane = tracks::shown_lane(c.lane, video);
                         let above = lane > 0;
                         let fill = match m {
                             _ if !above => CLIP_AUDIO,
+                            Some(m) if retrocut_core::effects::is_layer(&m.path) => fx_ui::FX_LAYER,
                             Some(m) if m.still => CLIP_STILL,
                             _ => CLIP_VIDEO,
                         };
                         let rect = lane_rect(tracks::Track::Connected(lane), start, start + c.duration);
                         conn_rects.push((c.id, rect, lane, video));
                         // A linked clip lights up with its picture.
-                        let on = self.selected == Some(c.id) || (c.linked && sel.contains(&c.anchor));
-                        draw(rect, &c.name, fill.linear_multiply(0.85), on);
+                        let on = sel.contains(&c.id) || (c.linked && sel.contains(&c.anchor));
+                        let track = tracks::Track::Connected(lane);
+                        // A hidden track's clips are drawn faded: they are left out of the picture.
+                        let fill = self.track_fill(track, fill).linear_multiply(if self.track_hidden(track) { 0.35 } else { 0.85 });
+                        draw(rect, &c.name, fill, on);
+                        if self.track_locked(track) {
+                            sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
+                        }
                         if above && !c.grade.is_neutral() {
                             graded(rect);
+                        }
+                        if above && !c.effects.is_empty() {
+                            fx_badge(rect, c.effects.iter().any(|e| e.on));
                         }
                         if above {
                             keys(rect, &c.motion);
@@ -458,7 +666,7 @@ impl App {
                         let x = rect.left() + 1.0;
                         let stem = if above { [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() + 3.0)] } else { [Pos2::new(x, rect.top() - 3.0), Pos2::new(x, rect.top() + 2.0)] };
                         p.line_segment(stem, Stroke::new(2.0_f32, Color32::from_gray(200)));
-                        if click.is_some_and(|pos| rect.contains(pos)) {
+                        if row_click.is_some_and(|pos| rect.contains(pos)) {
                             hit = Some(c.id);
                         }
                     }
@@ -472,7 +680,14 @@ impl App {
                         let rect = lane_rect(tracks::Track::Connected(row), start, start + c.duration);
                         sound_rects.push((c.id, rect, row));
                         let on = self.selected == Some(c.id);
-                        draw(rect, &c.name, CLIP_AUDIO.linear_multiply(0.85), on);
+                        // Coloured like the picture track it belongs to, or else its own row.
+                        let picture_track = tracks::Track::Connected(tracks::shown_lane(c.lane, true));
+                        let row_track = tracks::Track::Connected(row);
+                        let own = if self.project.tracks.get(&picture_track.short_name()).is_some_and(|s| s.colour.is_some()) { picture_track } else { row_track };
+                        draw(rect, &c.name, self.track_fill(own, CLIP_AUDIO).linear_multiply(0.85), on);
+                        if self.track_locked(picture_track) {
+                            sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
+                        }
                         if !c.sound.is_neutral() {
                             sound_marks(rect, &c.sound);
                         }
@@ -483,7 +698,7 @@ impl App {
                             let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));
                             paint_icon(&p, Icon::Link, mark, Color32::WHITE);
                         }
-                        if click.is_some_and(|pos| rect.contains(pos)) {
+                        if row_click.is_some_and(|pos| rect.contains(pos)) {
                             hit = Some(c.id);
                         }
                     }
@@ -492,8 +707,8 @@ impl App {
                     // A right-click finds them too, for the menu.
                     let right = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked());
                     let rows = [row_span(tracks::Track::V1), row_span(tracks::Track::A1)];
-                    let transition_hit = self.paint_transitions(&p, rows, x_of, click.filter(|_| resp.clicked()).or(right));
-                    let title_hit = self.paint_title_row(&p, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
+                    let transition_hit = self.paint_transitions(&p, rows, x_of, row_click.filter(|_| resp.clicked()).or(right.filter(over_rows)));
+                    let title_hit = self.paint_title_row(&full, title_row, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                     // A transition or media clip dragged from the browser lands on the timeline.
                     let time_at = |x: f32| Time::from_secs(((x - o.x) / pps).max(0.0) as f64);
                     let insert_spot = |x: f32| -> (usize, f32) {
@@ -506,27 +721,45 @@ impl App {
                         let end_x = spans_now.last().map_or(o.x, |s| x_of(s.end));
                         (spans_now.len(), end_x)
                     };
+                    // Where a clip `len` long put at `at` lands: lined up by its
+                    // start or end with a nearby point in `points` while snapping.
+                    let snap_place = |at: Time, len: Time, points: &[f64], guide: &mut Option<f64>| -> Time {
+                        match tracks::snap_span(at.secs(), len.secs(), points, pps, tracks::SNAP_PX).filter(|_| snapping) {
+                            Some((start, point)) => {
+                                *guide = Some(point);
+                                Time::from_secs(start)
+                            }
+                            None => at,
+                        }
+                    };
                     if resp.dnd_hover_payload::<transitions_ui::Dragged>().is_some() {
                         if let Some(pos) = ui.ctx().pointer_hover_pos() {
                             if let Some((_, cut)) = self.project.timeline.cut_near(time_at(pos.x)) {
                                 self.paint_drop_target(&p, x_of(cut), rows_top, rows_top + layout.height());
                             }
                         }
+                    } else if resp.dnd_hover_payload::<fx_ui::Dragged>().is_some() {
+                        // Outline the clip the effect would go on.
+                        if let Some((_, r)) = ui.ctx().pointer_hover_pos().and_then(|pos| self.effect_target(pos, &story_rects, &conn_rects)) {
+                            p.rect_stroke(r.expand(1.0), 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Outside);
+                        }
                     } else if let Some(payload) = resp.dnd_hover_payload::<tracks::MediaDrag>() {
                         if let (Some(pos), Some(m)) = (ui.ctx().pointer_hover_pos(), self.project.media(payload.0)) {
-                            let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
+                            let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r)).filter(|_| over_rows(&pos));
                             let at = time_at(pos.x);
                             let drop = self.main_drop_at(at, m);
+                            let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
                             match track {
                                 Some(tracks::Track::V1) if matches!(drop, tracks::MainDrop::Cover(_)) => {
                                     let lane = if let tracks::MainDrop::Cover(l) = drop { l } else { 1 };
+                                    let at = snap_place(at, m.duration, &points, &mut guide);
                                     let (top, h) = row_span(tracks::Track::Connected(lane));
                                     let ghost = Rect::from_min_max(
                                         Pos2::new(x_of(at), top),
                                         Pos2::new(x_of(at + m.duration), top + h),
                                     ).shrink2(Vec2::new(0.5, 2.0));
-                                    p.rect_filled(ghost, 3.0, ACCENT.linear_multiply(0.18));
-                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                                    p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
+                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
                                 }
                                 Some(tracks::Track::V1) => {
                                     let (_, drop_x) = insert_spot(pos.x);
@@ -535,13 +768,14 @@ impl App {
                                 }
                                 Some(tracks::Track::Connected(l)) => {
                                     let lane = if m.has_video { l.max(1) } else { l.min(-1) };
+                                    let at = snap_place(at, m.duration, &points, &mut guide);
                                     let (top, h) = row_span(tracks::Track::Connected(lane));
                                     let ghost = Rect::from_min_max(
                                         Pos2::new(x_of(at), top),
                                         Pos2::new(x_of(at + m.duration), top + h),
                                     ).shrink2(Vec2::new(0.5, 2.0));
-                                    p.rect_filled(ghost, 3.0, ACCENT.linear_multiply(0.18));
-                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                                    p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
+                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
                                 }
                                 _ => {
                                     let (_, drop_x) = insert_spot(pos.x);
@@ -551,11 +785,31 @@ impl App {
                             }
                         }
                     }
+                    // The open sub-layers: keyframes, effects and captions.
+                    let sub = self.paint_sublayers(ui, &p, &resp, layout, &open, rows_top, o.x, pps, rows_view, snapping);
+                    if sub.guide.is_some() {
+                        guide = sub.guide;
+                    }
                     // Dragging a connected clip moves it in time and/or between rows;
                     // dragging A1 down detaches its audio to A2+;
                     // dragging a storyline clip body reorders it along the storyline.
-                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !alt {
-                        let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !alt && !sub.claimed {
+                        let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).filter(over_rows);
+                        // Clips on a locked track stay where they are.
+                        let locked = from.is_some_and(|pos| {
+                            conn_rects
+                                .iter()
+                                .rev()
+                                .find(|r| r.1.contains(pos))
+                                .map(|r| r.0)
+                                .or_else(|| sound_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
+                                .or_else(|| story_rects.iter().find(|r| r.1.contains(pos)).map(|r| r.0))
+                                .is_some_and(|id| self.clip_locked(id))
+                        });
+                        if locked {
+                            self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
+                        }
+                        let from = from.filter(|_| !locked);
                         if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
                             if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
                                 if let Some(orig_start) = self.project.timeline.connected_start(c) {
@@ -624,16 +878,58 @@ impl App {
                                     target_index: orig_index,
                                     duration,
                                     target_lane: None,
+                                    target_pos_time: None,
                                 });
                                 self.click_clip(Some(id), false);
                                 self.t.selected = None;
                                 self.ti.selected = None;
                             }
+                        } else if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::Select) {
+                            // Dragging in empty space inside the track rows starts a marquee / box selection.
+                            self.tracks.box_select = Some((pos, pos));
+                            if !shift {
+                                self.tracks.multi.clear();
+                                self.selected = None;
+                            }
+                        }
+                    }
+                    if let Some((start_pos, _)) = self.tracks.box_select {
+                        let cur_pos = resp.interact_pointer_pos().unwrap_or(start_pos);
+                        self.tracks.box_select = Some((start_pos, cur_pos));
+                        let box_rect = Rect::from_two_pos(start_pos, cur_pos);
+                        p.rect_filled(box_rect, 2.0, accent().linear_multiply(0.16));
+                        p.rect_stroke(box_rect, 2.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
+                        let mut picked: Vec<ClipId> = Vec::new();
+                        for &(id, r) in &story_rects {
+                            if r.intersects(box_rect) && !self.clip_locked(id) && !picked.contains(&id) {
+                                picked.push(id);
+                            }
+                        }
+                        for &(id, r, _, _) in &conn_rects {
+                            if r.intersects(box_rect) && !self.clip_locked(id) && !picked.contains(&id) {
+                                picked.push(id);
+                            }
+                        }
+                        for &(id, r, _) in &sound_rects {
+                            if r.intersects(box_rect) && !self.clip_locked(id) && !picked.contains(&id) {
+                                picked.push(id);
+                            }
+                        }
+                        self.tracks.multi = picked;
+                        self.selected = self.tracks.multi.first().copied();
+                        if !resp.dragged() {
+                            self.tracks.box_select = None;
                         }
                     }
                     if let (Some(drag), Some(pos)) = (&mut self.tracks.drag, resp.interact_pointer_pos()) {
                         let dt = ((pos.x - drag.start_x) / pps) as f64;
-                        drag.target_time = if drag.from_a1 { drag.orig_start } else { Time::from_secs((drag.orig_start.secs() + dt).max(0.0)) };
+                        drag.target_time = if drag.from_a1 {
+                            drag.orig_start
+                        } else {
+                            let raw = Time::from_secs((drag.orig_start.secs() + dt).max(0.0));
+                            let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                            snap_place(raw, drag.duration, &points, &mut guide)
+                        };
                         drag.to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
                         // A clip with a picture can come down onto the main
                         // track: by its picture onto V1, or by its sound onto A1.
@@ -660,8 +956,8 @@ impl App {
                             Pos2::new(x_of(drag.target_time), top),
                             Pos2::new(x_of(drag.target_time + drag.duration), top + h),
                         ).shrink2(Vec2::new(0.5, 2.0));
-                        p.rect_filled(ghost, 3.0, ACCENT.linear_multiply(0.18));
-                        p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                        p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
+                        p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
                         if !resp.dragged() {
                             self.tracks.drag = None;
                             if let Some(index) = drag.to_main {
@@ -673,12 +969,15 @@ impl App {
                                 if let Some(to) = drag.to {
                                     self.detach_audio_to_lane(drag.id, to);
                                 }
-                            } else {
-                                // Dragged by its sound: a sound row means the matching picture row.
-                                let to = if drag.sound_part { drag.to.map(|row| (-row).max(1)) } else { drag.to };
+                            } else if drag.sound_part {
                                 let time_changed = (drag.target_time.secs() - drag.orig_start.secs()).abs() > 0.01;
-                                if time_changed || to.is_some() {
-                                    self.edit("Moved clip", |t| t.move_connected(drag.id, drag.target_time, to));
+                                if time_changed || drag.to.is_some() {
+                                    self.detach_connected_audio(drag.id, drag.to, Some(drag.target_time));
+                                }
+                            } else {
+                                let time_changed = (drag.target_time.secs() - drag.orig_start.secs()).abs() > 0.01;
+                                if time_changed || drag.to.is_some() {
+                                    self.edit("Moved clip", |t| t.move_connected(drag.id, drag.target_time, drag.to));
                                 }
                             }
                         }
@@ -691,18 +990,34 @@ impl App {
                                 && self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
                             if let Some(tracks::Track::Connected(lane)) = track.filter(|_| can_lift) {
                                 let lane = lane.max(1);
-                                let at = time_at(pos.x);
+                                let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                                let at = snap_place(time_at(pos.x), drag.duration, &points, &mut guide);
                                 drag.target_lane = Some((lane, at));
+                                drag.target_pos_time = None;
                                 self.tracks.story_drag = Some(drag);
                                 let (top, h) = row_span(tracks::Track::Connected(lane));
                                 let ghost = Rect::from_min_max(
                                     Pos2::new(x_of(at), top),
                                     Pos2::new(x_of(at + drag.duration), top + h),
                                 ).shrink2(Vec2::new(0.5, 2.0));
-                                p.rect_filled(ghost, 3.0, ACCENT.linear_multiply(0.18));
-                                p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                                p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
+                                p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                            } else if self.tool == edit_tools::EditTool::Position {
+                                drag.target_lane = None;
+                                let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                                let at = snap_place(time_at(pos.x).max(Time::ZERO), drag.duration, &points, &mut guide);
+                                drag.target_pos_time = Some(at);
+                                self.tracks.story_drag = Some(drag);
+                                let (top, h) = row_span(tracks::Track::V1);
+                                let ghost = Rect::from_min_max(
+                                    Pos2::new(x_of(at), top),
+                                    Pos2::new(x_of(at + drag.duration), top + h),
+                                ).shrink2(Vec2::new(0.5, 2.0));
+                                p.rect_filled(ghost, 3.0, Color32::from_rgb(245, 158, 11).linear_multiply(0.22));
+                                p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(245, 158, 11)), StrokeKind::Inside);
                             } else {
                                 drag.target_lane = None;
+                                drag.target_pos_time = None;
                                 let (idx, drop_x) = insert_spot(pos.x);
                                 let adjusted = if idx > drag.orig_index { idx - 1 } else { idx };
                                 drag.target_index = adjusted;
@@ -715,19 +1030,35 @@ impl App {
                             self.tracks.story_drag = None;
                             if let Some((lane, at)) = drag.target_lane {
                                 self.edit("Moved to overlay track", |t| t.move_storyline_to_connected(drag.id, at, lane));
+                            } else if let Some(at) = drag.target_pos_time {
+                                let orig_start = self.project.timeline.span_of(drag.id).map_or(Time::ZERO, |s| s.start);
+                                if (at.secs() - orig_start.secs()).abs() > 0.01 {
+                                    let gap = self.add_background(retrocut_media::background::Background::Color([0, 0, 0]));
+                                    if let Some(new_id) = self.edit("Positioned clip (with gap)", |t| t.position_clip(drag.id, at, gap)) {
+                                        self.selected = Some(new_id);
+                                    }
+                                }
                             } else if drag.target_index != drag.orig_index {
-                                self.edit("Moved clip", |t| t.move_clip(drag.id, drag.target_index));
+                                if let Some(gid) = self.project.timeline.compound_of(drag.id).map(|g| g.id) {
+                                    self.edit("Moved compound clip", |t| t.move_group(gid, drag.target_index));
+                                } else {
+                                    self.edit("Moved clip", |t| t.move_clip(drag.id, drag.target_index));
+                                }
                             }
                         }
                     }
                     if let Some(pos) = right {
-                        let target = if let Some(id) = transition_hit {
+                        // Clips scrolled under the pinned ruler can't be right-clicked through it.
+                        let on_rows = over_rows(&pos);
+                        let target = if let Some(t) = sub.menu {
+                            t
+                        } else if let Some(id) = transition_hit {
                             tracks::MenuTarget::Transition(id)
-                        } else if let Some(r) = conn_rects.iter().rev().find(|r| r.1.contains(pos)) {
+                        } else if let Some(r) = conn_rects.iter().rev().find(|r| on_rows && r.1.contains(pos)) {
                             tracks::MenuTarget::Connected(r.0)
-                        } else if let Some(r) = sound_rects.iter().find(|r| r.1.contains(pos)) {
+                        } else if let Some(r) = sound_rects.iter().find(|r| on_rows && r.1.contains(pos)) {
                             tracks::MenuTarget::Connected(r.0)
-                        } else if let Some(r) = story_rects.iter().find(|r| r.1.contains(pos)) {
+                        } else if let Some(r) = story_rects.iter().find(|r| on_rows && r.1.contains(pos)) {
                             tracks::MenuTarget::Storyline(r.0, time_at(pos.x))
                         } else {
                             tracks::MenuTarget::Empty(time_at(pos.x))
@@ -737,16 +1068,20 @@ impl App {
                     resp.context_menu(|ui| self.timeline_menu(ui));
                     if let Some(dropped) = resp.dnd_release_payload::<tracks::MediaDrag>() {
                         if let Some(pos) = ui.ctx().pointer_latest_pos() {
-                            let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
+                            let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r)).filter(|_| over_rows(&pos));
                             let at = time_at(pos.x);
                             let drop = self.project.media(dropped.0).cloned().map(|m| self.main_drop_at(at, &m));
+                            // Lands where its outline showed while hovering (snapped the same way).
+                            let len = self.project.media(dropped.0).map_or(Time::ZERO, |m| m.duration);
+                            let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
+                            let placed = snap_place(at, len, &points, &mut guide);
                             match track {
                                 Some(tracks::Track::V1) if matches!(drop, Some(tracks::MainDrop::Cover(_))) => {
                                     let lane = if let Some(tracks::MainDrop::Cover(l)) = drop { l } else { 1 };
-                                    self.cover_with(dropped.0, at, lane);
+                                    self.cover_with(dropped.0, placed, lane);
                                 }
                                 Some(tracks::Track::Connected(lane)) => {
-                                    self.connect_media_at(dropped.0, at, lane);
+                                    self.connect_media_at(dropped.0, placed, lane);
                                 }
                                 Some(tracks::Track::A1) if self.project.media(dropped.0).is_some_and(|m| !m.has_video) => {
                                     self.connect_media_at(dropped.0, at, -1);
@@ -762,6 +1097,11 @@ impl App {
                     } else if let Some(dropped) = resp.dnd_release_payload::<titles_ui::TitleDrag>() {
                         let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
                         self.add_title_at(dropped.0, at);
+                    } else if let Some(dropped) = resp.dnd_release_payload::<fx_ui::Dragged>() {
+                        match ui.ctx().pointer_latest_pos().and_then(|pos| self.effect_target(pos, &story_rects, &conn_rects)) {
+                            Some((clip, _)) => self.add_effect(clip, &dropped.0, &ui.ctx().clone()),
+                            None => self.status = "Drop an effect onto a clip with a picture.".into(),
+                        }
                     } else if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
                         let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
                         if let Some((clip, _)) = self.project.timeline.cut_near(at) {
@@ -775,14 +1115,68 @@ impl App {
                         self.t.selected = Some(id);
                         self.ti.selected = None;
                         self.selected = None;
-                    } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none() && self.tracks.drag.is_none() && self.tracks.story_drag.is_none()) {
-                        let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0));
-                        self.seek(Time::from_secs(secs as f64));
-                        if resp.clicked() {
-                            self.click_clip(hit, shift);
-                            self.t.selected = None;
-                            self.ti.selected = None;
+                    } else if let Some(pos) = click.filter(|_| self.trim_drag.is_none() && self.tracks.drag.is_none() && self.tracks.story_drag.is_none() && self.tracks.box_select.is_none() && !sub.claimed) {
+                        let secs = ((pos.x - o.x) / pps).clamp(0.0, total.max(0.0)) as f64;
+                        if self.tool == edit_tools::EditTool::Blade && resp.clicked() && over_rows(&pos) {
+                            let cut_t = Time::from_secs(secs);
+                            if hit.is_some() {
+                                self.click_clip(hit, false);
+                            }
+                            self.seek(cut_t);
+                            self.split_clip_or_playhead(hit, cut_t);
+                        } else if self.tool == edit_tools::EditTool::Range && over_rows(&pos) {
+                            let t = Time::from_secs(secs);
+                            if resp.drag_started() {
+                                self.tracks.range_anchor = Some(t);
+                                self.tracks.range = Some((t, t));
+                            } else if resp.dragged() {
+                                if let Some(a) = self.tracks.range_anchor {
+                                    self.tracks.range = Some((a.min(t), a.max(t)));
+                                }
+                            } else if resp.clicked() {
+                                self.tracks.range = None;
+                                self.tracks.range_anchor = None;
+                                self.seek(t);
+                            }
+                        } else {
+                            // Scrubbing snaps the playhead to clip edges, markers and titles.
+                            let secs = if resp.dragged() && snapping {
+                                let points = tracks::snap_points(&self.project.timeline, None, None);
+                                match tracks::snap(secs, &points, pps, tracks::SNAP_PX) {
+                                    Some(at) => {
+                                        guide = Some(at);
+                                        at
+                                    }
+                                    None => secs,
+                                }
+                            } else {
+                                secs
+                            };
+                            self.seek(Time::from_secs(secs));
+                            if resp.clicked() {
+                                self.click_clip(hit, shift);
+                                self.t.selected = None;
+                                self.ti.selected = None;
+                            }
                         }
+                    }
+                    if !resp.dragged() {
+                        self.tracks.range_anchor = None;
+                    }
+
+                    // From here on everything sits on the pinned ruler or runs
+                    // down from it, so it is drawn over the rows.
+                    let p = &full;
+                    if band_top > o.y {
+                        // A soft shadow under the pinned rows, so it reads that the tracks go under them.
+                        p.rect_filled(Rect::from_min_size(Pos2::new(view.left(), rows_view.top()), Vec2::new(view.width(), 4.0)), 0.0, Color32::from_black_alpha(90));
+                    }
+
+                    // The precision line: the point a drag has snapped to.
+                    if let Some(at) = guide {
+                        let gx = x_of(Time::from_secs(at)).round() + 0.5;
+                        let bottom = rows_top + layout.height();
+                        p.line_segment([Pos2::new(gx, ruler.bottom()), Pos2::new(gx, bottom.max(ruler.bottom()))], Stroke::new(1.0_f32, SNAP_GUIDE));
                     }
 
                     // Markers along the bottom of the ruler.
@@ -796,23 +1190,61 @@ impl App {
                         p.add(egui::Shape::convex_polygon(flag.to_vec(), Color32::from_rgb(80, 200, 255), Stroke::NONE));
                     }
 
+                    // FCPX-style Range Selection highlight box.
+                    if let Some((ra, rb)) = self.tracks.range {
+                        if rb > ra {
+                            let rx0 = x_of(ra);
+                            let rx1 = x_of(rb);
+                            let rr = Rect::from_min_max(Pos2::new(rx0, rows_view.top()), Pos2::new(rx1, resp.rect.max.y));
+                            p.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(255, 214, 64, 34));
+                            p.rect_stroke(rr, 0.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 214, 64)), StrokeKind::Inside);
+                        }
+                    }
+
+                    // DaVinci-style skimming: hovering over clips shows a faded white line and previews that frame.
+                    let can_skim = !self.player.is_playing()
+                        && self.trim_drag.is_none()
+                        && self.tracks.drag.is_none()
+                        && self.tracks.story_drag.is_none()
+                        && !resp.dragged();
+                    let skim_pos = if can_skim {
+                        ui.ctx().pointer_hover_pos().filter(|pos| {
+                            rows_view.contains(*pos)
+                                && (story_rects.iter().any(|(_, r)| r.contains(*pos))
+                                    || conn_rects.iter().any(|(_, r, ..)| r.contains(*pos)))
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(pos) = skim_pos {
+                        let t = time_at(pos.x).clamp(Time::ZERO, self.project.timeline.duration());
+                        self.skim = Some(t);
+                        let sx = pos.x.round() + 0.5;
+                        p.line_segment(
+                            [Pos2::new(sx, band_top + 10.0), Pos2::new(sx, resp.rect.max.y)],
+                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 115)),
+                        );
+                    } else {
+                        self.skim = None;
+                    }
+
                     // Playhead: red line with a marker on the ruler.
                     let x = x_of(self.playhead);
-                    p.line_segment([Pos2::new(x, o.y + 10.0), Pos2::new(x, resp.rect.max.y)], Stroke::new(1.5_f32, PLAYHEAD));
+                    p.line_segment([Pos2::new(x, band_top + 10.0), Pos2::new(x, resp.rect.max.y)], Stroke::new(1.5_f32, PLAYHEAD));
                     p.add(egui::Shape::convex_polygon(
                         vec![
-                            Pos2::new(x - 6.0, o.y + 2.0),
-                            Pos2::new(x + 6.0, o.y + 2.0),
-                            Pos2::new(x + 6.0, o.y + 10.0),
-                            Pos2::new(x, o.y + 17.0),
-                            Pos2::new(x - 6.0, o.y + 10.0),
+                            Pos2::new(x - 6.0, band_top + 2.0),
+                            Pos2::new(x + 6.0, band_top + 2.0),
+                            Pos2::new(x + 6.0, band_top + 10.0),
+                            Pos2::new(x, band_top + 17.0),
+                            Pos2::new(x - 6.0, band_top + 10.0),
                         ],
                         PLAYHEAD,
                         Stroke::NONE,
                     ));
 
                     if self.project.timeline.clips.is_empty() {
-                        p.text(
+                        p.with_clip_rect(rows_view).text(
                             Pos2::new(o.x + 16.0, v1_top + tracks::Track::V1.height() * 0.5),
                             Align2::LEFT_CENTER,
                             "Double-click a clip in the media pool to start the timeline.",

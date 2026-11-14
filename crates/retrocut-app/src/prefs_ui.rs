@@ -4,7 +4,7 @@
 //! Every change is saved the moment it is made, so there is no OK or Cancel.
 //! Only settings that really do something are listed here.
 
-use crate::{App, ACCENT, DIM};
+use crate::{App, accent, DIM};
 use eframe::egui::{self, Align2, Vec2};
 use retrocut_core::Format;
 
@@ -25,7 +25,7 @@ fn fps_label(fps: Option<(u32, u32)>) -> String {
 
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
-    ui.label(egui::RichText::new(text).strong().color(ACCENT));
+    ui.label(egui::RichText::new(text).strong().color(accent()));
     ui.add_space(2.0);
 }
 
@@ -39,6 +39,7 @@ impl App {
         egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
                 self.prefs_general(ui);
+                self.prefs_appearance(ui, ctx);
                 self.prefs_saving(ui);
                 self.prefs_library(ui, ctx);
 
@@ -52,6 +53,34 @@ impl App {
             });
         });
         self.h.prefs = open;
+    }
+
+    /// The accent colour: three named choices or any colour.
+    fn prefs_appearance(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        heading(ui, "Appearance");
+        ui.label(egui::RichText::new("Accent colour: selected tabs, buttons and highlights").color(DIM));
+        let now = self.x.settings.accent.unwrap_or(crate::theme::ACCENT_CHOICES[0].1);
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            for (name, rgb) in crate::theme::ACCENT_CHOICES {
+                let colour = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let text = egui::RichText::new(format!("\u{25CF} {name}")).color(colour);
+                if ui.selectable_label(now == rgb, text).clicked() {
+                    picked = Some(rgb);
+                }
+            }
+            let mut any = now;
+            if ui.color_edit_button_srgb(&mut any).on_hover_text("Any colour").changed() {
+                picked = Some(any);
+            }
+        });
+        if let Some(rgb) = picked {
+            self.x.settings.accent = Some(rgb);
+            self.x.settings.save();
+            crate::theme::set_accent(rgb);
+            crate::theme::apply(ctx);
+            ctx.request_repaint();
+        }
     }
 
     fn prefs_general(&mut self, ui: &mut egui::Ui) {

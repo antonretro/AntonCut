@@ -14,8 +14,11 @@ retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 retrocut-playback = { path = "../retrocut-playback" }
 retrocut-import = { path = "../retrocut-import" }
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
 serde.workspace = true
 serde_json.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

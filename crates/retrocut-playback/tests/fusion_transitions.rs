@@ -45,7 +45,7 @@ fn viewer(p: &Project, t: f64) -> Vec<u8> {
     let one = seg.from_offset(at - seg.start);
     let mut got = Vec::new();
     decode_video(
-        &VideoJob { path: Path::new(""), still: false, source_time: Time::ZERO, length: Time::from_secs(0.5), source_size: (0, 0), out: (W as u32, H as u32), fps: plan.fps, blend: None, grade: None, layered: Some(&one) },
+        &VideoJob { path: Path::new(""), still: false, source_time: Time::ZERO, length: Time::from_secs(0.5), source_size: (0, 0), out: (W as u32, H as u32), fps: plan.fps, blend: None, grade: None, effects: &[], layered: Some(&one) },
         |_, rgba| {
             got = rgba;
             false

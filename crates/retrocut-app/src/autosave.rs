@@ -6,13 +6,117 @@
 //!   `Documents\AntonCut Projects`, named after the project.
 //! - The first time a file is saved over in a session, the version from
 //!   before is kept next to it as `<name>.backup.rcproj`.
+//! - Every 10 minutes of editing, and on closing, a copy goes into a
+//!   `<name> versions` folder beside the project, stamped with the time.
+//!   The newest 10 are kept. File ▸ Versions… lists and opens them.
 
-use crate::App;
+use crate::{App, DIM, TEXT};
 use eframe::egui;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Seconds after a change before it is written.
 const WAIT: f64 = 1.5;
+/// Editing time between kept versions.
+const VERSION_EVERY: Duration = Duration::from_secs(10 * 60);
+/// Versions kept per project; older ones are deleted.
+const KEEP_VERSIONS: usize = 10;
+
+/// Minutes this PC's clock is ahead of UTC, so version names show the time
+/// on the wall. Learned once at start (see `learn_local_offset`); until
+/// then, and if that fails, names use UTC.
+static UTC_OFFSET_MIN: AtomicI32 = AtomicI32::new(0);
+
+/// Ask Windows for the local time zone's offset, in the background, so
+/// starting up never waits for it. (The standard library has no local time.)
+pub(crate) fn learn_local_offset() {
+    #[cfg(windows)]
+    std::thread::spawn(|| {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalMinutes"]);
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Some(min) = cmd.output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().ok()) {
+            UTC_OFFSET_MIN.store(min, Relaxed);
+        }
+    });
+}
+
+/// "2026-11-13 14-05" for a moment in seconds since 1970 (UTC), shifted by
+/// `offset_min`. Dashes, not colons, so it can be part of a file name; it
+/// sorts in time order as text.
+pub(crate) fn stamp(unix_secs: i64, offset_min: i32) -> String {
+    let local = unix_secs + offset_min as i64 * 60;
+    let (y, m, d) = crate::library::civil(local.div_euclid(86_400));
+    let in_day = local.rem_euclid(86_400);
+    format!("{y}-{m:02}-{d:02} {:02}-{:02}", in_day / 3600, in_day % 3600 / 60)
+}
+
+fn stamp_now() -> String {
+    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    stamp(secs, UTC_OFFSET_MIN.load(Relaxed))
+}
+
+/// The folder a project's versions are kept in: `<folder>\<name> versions`.
+pub(crate) fn versions_dir(project: &Path) -> PathBuf {
+    let stem = project.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    project.parent().unwrap_or(Path::new("")).join(format!("{stem} versions"))
+}
+
+/// A project that is itself a kept version (it sits in a versions folder),
+/// so it doesn't get versions of its own.
+fn is_inside_versions(project: &Path) -> bool {
+    project.parent().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().ends_with(" versions"))
+}
+
+/// `<name> 2026-11-13 14-05.rcproj` for a project named `name`.
+fn is_version_of(file: &str, name: &str) -> bool {
+    let Some(rest) = file.strip_prefix(name).and_then(|r| r.strip_prefix(' ')).and_then(|r| r.strip_suffix(".rcproj")) else { return false };
+    // "dddd-dd-dd dd-dd"
+    rest.len() == 16 && rest.chars().enumerate().all(|(i, c)| match i {
+        4 | 7 | 13 => c == '-',
+        10 => c == ' ',
+        _ => c.is_ascii_digit(),
+    })
+}
+
+/// The versions to delete so only the newest `keep` remain. The time is in
+/// the name, so name order is time order.
+pub(crate) fn to_prune(names: &[String], keep: usize) -> Vec<String> {
+    let mut sorted = names.to_vec();
+    sorted.sort();
+    let extra = sorted.len().saturating_sub(keep);
+    sorted.truncate(extra);
+    sorted
+}
+
+/// A project's kept versions, newest first: (file, its time as named, size in bytes).
+pub(crate) fn list_versions(project: &Path) -> Vec<(PathBuf, String, u64)> {
+    let name = project.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let Ok(dir) = std::fs::read_dir(versions_dir(project)) else { return Vec::new() };
+    let mut found: Vec<(PathBuf, String, u64)> = dir
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if !is_version_of(&file, &name) {
+                return None;
+            }
+            let when = file[name.len() + 1..file.len() - ".rcproj".len()].to_string();
+            Some((e.path(), when, e.metadata().map_or(0, |m| m.len())))
+        })
+        .collect();
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+    found
+}
+
+/// "2026-11-13 14-05" as people write it: "2026-11-13 14:05".
+fn readable(when: &str) -> String {
+    match when.rsplit_once('-') {
+        Some((head, min)) if when.len() == 16 => format!("{head}:{min}"),
+        _ => when.to_string(),
+    }
+}
 
 /// A file name can't hold these.
 fn file_name(project: &str) -> String {
@@ -105,8 +209,91 @@ impl App {
                 }
                 self.path = Some(path);
                 self.dirty = false;
+                // Ten minutes after the first unkept save, keep a version.
+                let since = *self.version_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= VERSION_EVERY {
+                    self.keep_version();
+                }
             }
             Err(e) => self.status = format!("Autosave failed: {e}"),
+        }
+    }
+
+    /// Copy the saved project file into its versions folder, then delete
+    /// all but the newest few. Quiet: a version is a safety net, not news.
+    pub(crate) fn keep_version(&mut self) {
+        self.version_since = None;
+        let Some(path) = self.path.clone().filter(|p| p.is_file() && !is_inside_versions(p)) else { return };
+        let dir = versions_dir(&path);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if std::fs::copy(&path, dir.join(format!("{name} {}.rcproj", stamp_now()))).is_err() {
+            return;
+        }
+        let names: Vec<String> = list_versions(&path).into_iter().filter_map(|(p, ..)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        for old in to_prune(&names, KEEP_VERSIONS) {
+            std::fs::remove_file(dir.join(old)).ok();
+        }
+    }
+
+    /// File ▸ Versions…: the kept versions of the open project.
+    pub(crate) fn versions_window(&mut self, ctx: &egui::Context) {
+        if !self.versions_open {
+            return;
+        }
+        let mut open = true;
+        let mut pick = None;
+        egui::Window::new("Versions").open(&mut open).collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            let Some(path) = self.path.clone() else {
+                ui.label(egui::RichText::new("This project hasn't been saved yet, so it has no versions.").color(DIM));
+                return;
+            };
+            ui.label(egui::RichText::new("A copy is kept every 10 minutes of editing and when AntonCut closes. The newest 10 stay.").color(DIM));
+            ui.add_space(6.0);
+            // Read again only every couple of seconds, not every repaint.
+            let id = egui::Id::new("versions-list");
+            let now = ui.input(|i| i.time);
+            let list = match ui.data(|d| d.get_temp::<(f64, Vec<(PathBuf, String, u64)>)>(id)) {
+                Some((at, list)) if now - at < 2.0 => list,
+                _ => {
+                    let list = list_versions(&path);
+                    ui.data_mut(|d| d.insert_temp(id, (now, list.clone())));
+                    list
+                }
+            };
+            if list.is_empty() {
+                ui.label(egui::RichText::new("None yet. The first one is kept after 10 minutes of editing.").color(TEXT));
+            }
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                egui::Grid::new("versions").num_columns(4).spacing([14.0, 6.0]).show(ui, |ui| {
+                    for (file, when, size) in &list {
+                        ui.label(egui::RichText::new(readable(when)).color(TEXT));
+                        ui.label(egui::RichText::new(crate::library::size_text(*size)).color(DIM));
+                        if ui.button("Open this version").on_hover_text("Opens the copy itself. Your project file is not changed.").clicked() {
+                            pick = Some(file.clone());
+                        }
+                        if ui.button("Show in folder").clicked() {
+                            #[cfg(windows)]
+                            std::process::Command::new("explorer").arg("/select,").arg(file).spawn().ok();
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+        self.versions_open = open;
+        if let Some(file) = pick {
+            // Whatever was being edited is written first, so nothing is lost.
+            self.save_now();
+            self.open(file.clone());
+            if let Some(stem) = file.file_stem() {
+                // The title bar then says which version this is.
+                self.project.name = stem.to_string_lossy().into_owned();
+            }
+            self.status = "Opened a kept version. Changes go into that copy; your project file is untouched.".into();
+            self.versions_open = false;
         }
     }
 }
@@ -128,6 +315,50 @@ mod tests {
         std::fs::write(dir.join("Untitled 2.rcproj"), "x").unwrap();
         assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled 3.rcproj"));
         assert_eq!(backup_path(&dir.join("Top 10.rcproj")), dir.join("Top 10.backup.rcproj"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_the_newest_ten_versions_are_kept() {
+        let names: Vec<String> = (1..=13).rev().map(|m| format!("Vid 2026-11-{m:02} 09-30.rcproj")).collect();
+        let gone = to_prune(&names, 10);
+        assert_eq!(gone, ["Vid 2026-11-01 09-30.rcproj", "Vid 2026-11-02 09-30.rcproj", "Vid 2026-11-03 09-30.rcproj"]);
+        assert!(to_prune(&names[..10], 10).is_empty());
+        assert!(to_prune(&[], 10).is_empty());
+        // Same day: the time decides.
+        let day = ["V 2026-11-13 14-05.rcproj".to_string(), "V 2026-11-13 09-59.rcproj".into()];
+        assert_eq!(to_prune(&day, 1), ["V 2026-11-13 09-59.rcproj"]);
+    }
+
+    #[test]
+    fn versions_are_named_and_found_by_time() {
+        // 2026-11-13 14:05 UTC.
+        let secs = 1_794_578_700;
+        assert_eq!(stamp(secs, 0), "2026-11-13 14-05");
+        assert_eq!(stamp(secs, 60), "2026-11-13 15-05");
+        assert_eq!(stamp(secs, -15 * 60), "2026-11-12 23-05");
+        assert!(is_version_of("My vid 2026-11-13 14-05.rcproj", "My vid"));
+        assert!(!is_version_of("My vid 2.rcproj", "My vid"));
+        assert!(!is_version_of("My video 2026-11-13 14-05.rcproj", "My vid"));
+        assert_eq!(readable("2026-11-13 14-05"), "2026-11-13 14:05");
+        let p = Path::new("C:/p/My vid.rcproj");
+        assert_eq!(versions_dir(p), Path::new("C:/p").join("My vid versions"));
+        assert!(is_inside_versions(&versions_dir(p).join("My vid 2026-11-13 14-05.rcproj")));
+        assert!(!is_inside_versions(p));
+    }
+
+    #[test]
+    fn the_versions_folder_lists_only_versions_newest_first() {
+        let dir = std::env::temp_dir().join(format!("antoncut-versions-{}", std::process::id()));
+        let vdir = dir.join("Clip versions");
+        std::fs::create_dir_all(&vdir).unwrap();
+        for d in 1..=12 {
+            std::fs::write(vdir.join(format!("Clip 2026-10-{d:02} 10-00.rcproj")), "old").unwrap();
+        }
+        std::fs::write(vdir.join("notes.txt"), "not a version").unwrap();
+        let listed = list_versions(&dir.join("Clip.rcproj"));
+        assert_eq!(listed.len(), 12);
+        assert_eq!(listed[0].1, "2026-10-12 10-00");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

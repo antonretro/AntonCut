@@ -8,11 +8,11 @@
 //! to start a new track. "Add a video track" and "Add an audio track" show
 //! more empty rows until the project is closed; they are not saved.
 
-use crate::{App, BG2, CLIP_AUDIO, CLIP_VIDEO, LINE, TEXT};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use crate::App;
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use retrocut_core::transitions::DEFAULT_KIND;
-use retrocut_core::{ClipId, MediaId, Time, TransitionId};
-use std::path::PathBuf;
+use retrocut_core::{ClipId, MediaId, Time, Timeline, TransitionId};
+use std::path::{Path, PathBuf};
 
 /// The furthest lane a clip can be moved or an empty row added to, on each
 /// side (V9 and A9). Rows that clips already sit on always show.
@@ -73,11 +73,24 @@ impl Track {
     }
 }
 
-/// How many connected-clip rows sit above V1 and below A1.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The height of one sub-layer row (keyframes, effects, captions) opened
+/// under a track. Shorter than a track so an open track still reads as one.
+pub const SUB_HEIGHT: f32 = 22.0;
+
+/// Track rows that can open sub-layers. Far more than the timeline shows
+/// (`CAP` each side); kept fixed so `Layout` stays a small `Copy` value.
+const MAX_TRACK_ROWS: usize = 40;
+
+/// How many connected-clip rows sit above V1 and below A1, and how many
+/// sub-layer rows are open under each track row.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Layout {
     pub above: i32,
     pub below: i32,
+    /// Open sub-layer rows, by track row.
+    subs: [u8; MAX_TRACK_ROWS],
+    /// Vertical height multiplier (default 1.0; adjustable via the timeline Height slider).
+    pub scale: f32,
 }
 
 /// The rows needed for these lanes (as drawn, see `shown_lane`), plus one
@@ -91,13 +104,50 @@ pub fn layout(lanes: impl IntoIterator<Item = i32>, extra_video: i32, extra_audi
     }
     let above = top.max((top + 1 + extra_video.max(0)).min(CAP));
     let below = (-bottom).max((-bottom + 1 + extra_audio.max(0)).min(CAP));
-    Layout { above, below }
+    Layout { above, below, subs: [0; MAX_TRACK_ROWS], scale: 1.0 }
 }
 
 impl Layout {
-    /// Rows from top to bottom: V(n) ... V2, V1, A1, A2 ... A(n).
+    /// Track rows from top to bottom: V(n) ... V2, V1, A1, A2 ... A(n).
+    /// Sub-layer rows aren't counted: they belong to the track above them.
     pub fn rows(self) -> usize {
         (self.above + self.below + 2) as usize
+    }
+
+    /// The same rows with `n` sub-layer rows open under `track`.
+    pub fn with_subs(mut self, track: Track, n: usize) -> Layout {
+        if let Some(slot) = self.row_of(track).and_then(|row| self.subs.get_mut(row)) {
+            *slot = n.min(u8::MAX as usize) as u8;
+        }
+        self
+    }
+
+    /// How many sub-layer rows are open under `track`.
+    pub fn subs(self, track: Track) -> usize {
+        self.row_of(track).map_or(0, |row| self.subs_at(row))
+    }
+
+    fn subs_at(self, row: usize) -> usize {
+        self.subs.get(row).copied().unwrap_or(0) as usize
+    }
+
+    /// Scales all track and sub-layer heights by `scale`.
+    pub fn with_scale(mut self, scale: f32) -> Layout {
+        self.scale = scale.clamp(0.6, 2.5);
+        self
+    }
+
+    pub fn track_height(self, track: Track) -> f32 {
+        track.height() * self.scale
+    }
+
+    pub fn sub_height(self) -> f32 {
+        SUB_HEIGHT * self.scale
+    }
+
+    /// A track row and its open sub-layers, top to bottom.
+    fn block(self, row: usize) -> f32 {
+        self.track(row).map_or(0.0, |t| self.track_height(t) + self.subs_at(row) as f32 * self.sub_height())
     }
 
     pub fn track(self, row: usize) -> Option<Track> {
@@ -124,34 +174,72 @@ impl Layout {
         Some(row as usize)
     }
 
-    /// Distance from the top of the first row to the top of `row`.
+    /// Distance from the top of the first row to the top of `row`, counting
+    /// the sub-layers open under the tracks above it.
     pub fn top_of(self, row: usize) -> f32 {
-        (0..row).filter_map(|r| self.track(r)).map(Track::height).sum()
+        (0..row).map(|r| self.block(r)).sum()
     }
 
     pub fn height(self) -> f32 {
         self.top_of(self.rows())
     }
 
-    /// The row at `dy` below the top of the first row, if any.
+    /// The track row at `dy` below the top of the first row, if any. Over a
+    /// sub-layer row there is none: clips can't be dropped there.
     pub fn row_at(self, dy: f32) -> Option<usize> {
         if dy < 0.0 {
             return None;
         }
         let mut top = 0.0;
         for row in 0..self.rows() {
-            let h = self.track(row)?.height();
+            let h = self.track_height(self.track(row)?);
             if dy < top + h {
                 return Some(row);
             }
-            top += h;
+            top += self.block(row);
+            if dy < top {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The sub-layer row at `dy`: its track and its place under it (0 first).
+    pub fn sub_at(self, dy: f32) -> Option<(Track, usize)> {
+        if dy < 0.0 {
+            return None;
+        }
+        let mut top = 0.0;
+        let sub_h = self.sub_height();
+        for row in 0..self.rows() {
+            let track = self.track(row)?;
+            let below = dy - (top + self.track_height(track));
+            let n = self.subs_at(row);
+            if below >= 0.0 && below < n as f32 * sub_h {
+                return Some((track, (below / sub_h) as usize));
+            }
+            top += self.block(row);
         }
         None
     }
 
     /// The (top, height) of a track's row, with the rows starting at `top`.
+    /// Only the track itself, not the sub-layers under it.
     pub fn span(self, track: Track, top: f32) -> Option<(f32, f32)> {
-        self.row_of(track).map(|row| (top + self.top_of(row), track.height()))
+        self.row_of(track).map(|row| (top + self.top_of(row), self.track_height(track)))
+    }
+
+    /// The (top, height) of sub-layer row `i` under `track`.
+    pub fn sub_span(self, track: Track, i: usize, top: f32) -> Option<(f32, f32)> {
+        let row = self.row_of(track)?;
+        let sub_h = self.sub_height();
+        (i < self.subs_at(row)).then(|| (top + self.top_of(row) + self.track_height(track) + i as f32 * sub_h, sub_h))
+    }
+
+    /// The (top, height) of a track with its open sub-layers: what its
+    /// header covers.
+    pub fn block_span(self, track: Track, top: f32) -> Option<(f32, f32)> {
+        self.row_of(track).map(|row| (top + self.top_of(row), self.block(row)))
     }
 }
 
@@ -279,6 +367,7 @@ pub struct StoryDrag {
     pub target_index: usize,
     pub duration: Time,
     pub target_lane: Option<(i32, Time)>,
+    pub target_pos_time: Option<Time>,
 }
 
 /// What was right-clicked on the timeline.
@@ -288,20 +377,67 @@ pub enum MenuTarget {
     Storyline(ClipId, Time),
     Connected(ClipId),
     Transition(TransitionId),
+    /// A keyframe on a Motion sub-layer: the clip and the key's time in the clip.
+    Keyframe(ClipId, Time),
     /// Nothing there: the time clicked.
     Empty(Time),
 }
 
-#[derive(Default)]
 pub struct State {
     /// Empty rows added from the Edit menu, for this project only.
     pub extra_video: i32,
     pub extra_audio: i32,
+    /// Vertical scale for all track and sub-layer heights (default 1.0).
+    pub height_scale: f32,
     /// The project those rows were added to: (load count, file).
     owner: Option<(u64, Option<PathBuf>)>,
     pub drag: Option<LaneDrag>,
     pub story_drag: Option<StoryDrag>,
     pub menu: Option<MenuTarget>,
+    /// Snapping is on unless this is set (`N` toggles it).
+    pub snap_off: bool,
+    /// FCPX-style Range Selection (`R` tool): `[start, end]` on the timeline.
+    pub range: Option<(Time, Time)>,
+    /// Where a Range drag started.
+    pub range_anchor: Option<Time>,
+    /// Active marquee / box selection rectangle `(start_pos, cur_pos)`.
+    pub box_select: Option<(Pos2, Pos2)>,
+    /// Multi-clip selection across any track (`V1`, `V2+`, `A1`, `A2+`).
+    pub multi: Vec<ClipId>,
+    /// How far the lanes are scrolled sideways, in pixels, and where they
+    /// were on screen last frame: zooming keeps a point in place with these.
+    pub scroll_x: f32,
+    pub lanes_view: Option<Rect>,
+    /// A keyframe diamond being dragged along a Motion sub-layer.
+    pub key_drag: Option<crate::sublayers::KeyDrag>,
+    /// A track name being retyped on its header: (short name, text so far).
+    pub renaming: Option<(String, String)>,
+    /// A caption being retyped on the Captions sub-layer: (its line, text so far).
+    pub caption_edit: Option<(retrocut_core::captions::Line, String)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            extra_video: 0,
+            extra_audio: 0,
+            height_scale: 1.0,
+            owner: None,
+            drag: None,
+            story_drag: None,
+            menu: None,
+            snap_off: false,
+            range: None,
+            range_anchor: None,
+            box_select: None,
+            multi: Vec::new(),
+            scroll_x: 0.0,
+            lanes_view: None,
+            key_drag: None,
+            renaming: None,
+            caption_edit: None,
+        }
+    }
 }
 
 impl App {
@@ -314,7 +450,7 @@ impl App {
     /// The lane a connected clip is drawn on and whether it has a picture.
     pub(crate) fn connected_lane(&self, id: ClipId) -> Option<(i32, bool)> {
         let c = self.project.timeline.connected.iter().find(|c| c.id == id)?;
-        let video = self.has_picture(c.media);
+        let video = self.has_picture(c.media) && c.lane >= 0;
         Some((shown_lane(c.lane, video), video))
     }
 
@@ -328,7 +464,9 @@ impl App {
         }
         let mut lanes: Vec<i32> = self.project.timeline.connected.iter().map(|c| shown_lane(c.lane, self.has_picture(c.media))).collect();
         lanes.extend(self.sound_parts().into_iter().map(|(_, lane)| lane));
-        layout(lanes, self.tracks.extra_video, self.tracks.extra_audio)
+        let base = layout(lanes, self.tracks.extra_video, self.tracks.extra_audio).with_scale(self.tracks.height_scale);
+        // Open sub-layers add their rows under their tracks.
+        self.open_sublayers(base).iter().fold(base, |l, (track, rows)| l.with_subs(*track, rows.len()))
     }
 
     /// The row each clip above the main track shows its sound on (see
@@ -396,35 +534,6 @@ impl App {
         }
     }
 
-    /// Right-click menus on the track headers, and the "+" buttons that add
-    /// a video track (top) or an audio track (bottom). `rows_top` is where the
-    /// first row starts; `plus_top` is the button's place in the header above.
-    /// Drawn with `interact` only, so the layout of the timeline is untouched.
-    pub(crate) fn track_header_controls(&mut self, ui: &mut egui::Ui, layout: Layout, rows_top: Pos2, width: f32, plus_top: Rect) {
-        for row in 0..layout.rows() {
-            let Some(track @ Track::Connected(lane)) = layout.track(row) else { continue };
-            let Some((top, height)) = layout.span(track, rows_top.y) else { continue };
-            let rect = Rect::from_min_size(Pos2::new(rows_top.x, top), Vec2::new(width, height));
-            let resp = ui.interact(rect, egui::Id::new(("track-header", lane)), egui::Sense::click());
-            resp.context_menu(|ui| {
-                if ui.button("Delete this track").on_hover_text("Removes every clip on it. Ctrl+Z brings them back.").clicked() {
-                    self.delete_track(lane);
-                    ui.close_menu();
-                }
-            });
-        }
-        let plus_bottom = Rect::from_min_size(Pos2::new(rows_top.x + width - 24.0, rows_top.y + layout.height() + 4.0), plus_top.size());
-        for (rect, video, tip, id) in [(plus_top, true, "Add a video track", "add-video-track"), (plus_bottom, false, "Add an audio track", "add-audio-track")] {
-            let resp = ui.interact(rect, egui::Id::new(id), egui::Sense::click()).on_hover_text(tip);
-            let fill = if resp.hovered() { BG2.linear_multiply(1.6) } else { BG2 };
-            ui.painter().rect_filled(rect, 3.0, fill);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "+", FontId::proportional(14.0), TEXT);
-            if resp.clicked() {
-                self.add_track(video);
-            }
-        }
-    }
-
     /// Move a connected clip to another lane, as one undo step.
     pub(crate) fn move_to_lane(&mut self, id: ClipId, lane: i32) {
         let name = Track::Connected(lane).short_name();
@@ -447,7 +556,7 @@ impl App {
         self.tracks.menu = Some(target);
         match target {
             MenuTarget::Storyline(id, _) if self.selection().contains(&id) => {}
-            MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) => {
+            MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) | MenuTarget::Keyframe(id, _) => {
                 self.click_clip(Some(id), false);
                 self.t.selected = None;
                 self.ti.selected = None;
@@ -518,9 +627,46 @@ impl App {
                 }
             }
             MenuTarget::Connected(id) => {
+                let can_split = self
+                    .project
+                    .timeline
+                    .connected
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| {
+                        self.project
+                            .timeline
+                            .connected_start(c)
+                            .map(|s| s < self.playhead && self.playhead < s + c.duration)
+                    })
+                    .unwrap_or(false);
+                if ui
+                    .add_enabled(can_split, egui::Button::new("Split at the playhead   B"))
+                    .clicked()
+                {
+                    self.split_clip_or_playhead(Some(id), self.playhead);
+                    done = true;
+                }
                 if ui.button("Delete   Del").clicked() {
                     self.delete_selected();
                     done = true;
+                }
+                let can_detach_conn = self
+                    .project
+                    .timeline
+                    .connected
+                    .iter()
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| c.lane > 0 && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio));
+                if can_detach_conn {
+                    if ui.button("Unlink / Detach audio   Ctrl+Alt+L").on_hover_text("Separates this video's sound into an independent audio clip so you can move, trim, or delete it on its own").clicked() {
+                        self.detach_connected_audio(id, None, None);
+                        done = true;
+                    }
+                    if ui.button("Delete audio only (keep video)").on_hover_text("Removes the audio from this video clip while keeping the video").clicked() {
+                        self.delete_connected_audio(id);
+                        done = true;
+                    }
                 }
                 if let Some((from, video)) = self.connected_lane(id) {
                     if ui.add_enabled(lane_move(from, from + 1, video).is_some(), egui::Button::new("Move up a track")).clicked() {
@@ -533,12 +679,16 @@ impl App {
                     }
                 }
                 let linked = self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
-                let link = if linked { "Unlink from its clip   Ctrl+Alt+L" } else { "Link to its clip   Ctrl+Alt+L" };
-                if ui.button(link).on_hover_text("A linked clip is trimmed and split with its clip's picture").clicked() {
-                    self.toggle_link();
+                let link = if linked { "Unlink from main track   Ctrl+Alt+L" } else { "Link to main track   Ctrl+Alt+L" };
+                if ui.button(link).on_hover_text("A linked clip is trimmed and split with its storyline anchor clip").clicked() {
+                    if let Some(now) = self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.linked) {
+                        let what = if now { "Unlinked from its clip" } else { "Linked to its clip: it trims and splits with it now" };
+                        self.edit(what, |t| t.set_linked(id, !now));
+                    }
                     done = true;
                 }
             }
+            MenuTarget::Keyframe(id, at) => done = self.keyframe_menu(ui, id, at),
             MenuTarget::Transition(id) => {
                 if ui.button("Remove   Del").clicked() {
                     self.t.selected = Some(id);
@@ -559,6 +709,14 @@ impl App {
                 }
                 if ui.button("Add an audio track").clicked() {
                     self.add_track(false);
+                    done = true;
+                }
+                if ui.add_enabled(!self.project.timeline.clips.is_empty(), egui::Button::new("Add FX layer"))
+                    .on_disabled_hover_text("Put a clip on the timeline first")
+                    .clicked()
+                {
+                    let id = self.add_fx_layer_media();
+                    self.connect_media_at(id, at, 1);
                     done = true;
                 }
             }
@@ -582,41 +740,222 @@ fn delete_track_status(name: &str, clips: usize, removed_row: bool) -> String {
     }
 }
 
-/// Track headers down the left: a badge ("V3", "A2") and a name per row,
-/// lined up with the rows drawn by `paint_rows`.
-pub fn paint_headers(p: &egui::Painter, layout: Layout, left: f32, top: f32, width: f32) {
-    let mut y = top;
-    for row in 0..layout.rows() {
-        let Some(track) = layout.track(row) else { continue };
-        let r = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, track.height()));
-        p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0_f32, LINE));
-        let badge = Rect::from_center_size(Pos2::new(r.left() + 20.0, r.center().y), Vec2::new(26.0, 17.0));
-        p.rect_filled(badge, 3.0, if track.is_video() { CLIP_VIDEO } else { CLIP_AUDIO }.linear_multiply(0.55));
-        p.text(badge.center(), Align2::CENTER_CENTER, track.short_name(), FontId::proportional(10.5), Color32::WHITE);
-        p.with_clip_rect(r).text(Pos2::new(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, track.long_name(), FontId::proportional(11.0), TEXT);
-        y += track.height();
-    }
-    p.line_segment([Pos2::new(left, y), Pos2::new(left + width, y)], Stroke::new(1.0_f32, LINE));
-}
-
 /// The row backgrounds behind the clips. The storyline's picture row is a
-/// little lighter so the main track stands out.
+/// little lighter so the main track stands out; sub-layer rows are shorter
+/// and darker, so they read as part of the track above them.
 pub fn paint_rows(p: &egui::Painter, layout: Layout, top: f32, x0: f32, x1: f32) {
     let edge = Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43));
     let mut y = top;
+    let sub_h = layout.sub_height();
     for row in 0..layout.rows() {
         let Some(track) = layout.track(row) else { continue };
+        let th = layout.track_height(track);
         let fill = match track {
             Track::V1 => Color32::from_rgb(25, 25, 29),
             Track::Connected(l) if l < 0 => Color32::from_rgb(19, 19, 22),
             _ => Color32::from_rgb(21, 21, 24),
         };
-        let r = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + track.height()));
+        let r = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + th));
         p.rect_filled(r, 0.0, fill);
         p.line_segment([r.left_top(), r.right_top()], edge);
-        y += track.height();
+        y += th;
+        for _ in 0..layout.subs(track) {
+            let r = Rect::from_min_max(Pos2::new(x0, y), Pos2::new(x1, y + sub_h));
+            p.rect_filled(r, 0.0, SUB_FILL);
+            p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(28, 28, 32)));
+            y += sub_h;
+        }
     }
     p.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], edge);
+}
+
+/// The background of a sub-layer row, darker than any track.
+pub const SUB_FILL: Color32 = Color32::from_rgb(15, 15, 18);
+
+// ---- snapping and zoom ----------------------------------------------------
+
+/// How close, on screen, a dragged edge has to come to a point to snap to it.
+pub const SNAP_PX: f32 = 8.0;
+
+/// The point in `candidates` nearest to `t` (all in seconds), if one is
+/// within `tolerance_px` on screen at this zoom. Measuring in pixels keeps
+/// the pull feeling the same however far the timeline is zoomed.
+pub fn snap(t: f64, candidates: &[f64], pixels_per_second: f32, tolerance_px: f32) -> Option<f64> {
+    if pixels_per_second <= 0.0 {
+        return None;
+    }
+    let reach = (tolerance_px / pixels_per_second) as f64;
+    candidates
+        .iter()
+        .copied()
+        .filter(|c| (c - t).abs() <= reach)
+        .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
+}
+
+/// Snaps a clip `len` long starting at `start` by whichever of its ends is
+/// nearer a point. Returns the new start and the point it lined up with.
+/// A clip is never pulled to start before zero.
+pub fn snap_span(start: f64, len: f64, candidates: &[f64], pixels_per_second: f32, tolerance_px: f32) -> Option<(f64, f64)> {
+    let by_start = snap(start, candidates, pixels_per_second, tolerance_px).map(|p| (p, p));
+    let by_end = snap(start + len, candidates, pixels_per_second, tolerance_px).map(|p| (p - len, p)).filter(|(s, _)| *s >= 0.0);
+    match (by_start, by_end) {
+        (Some(a), Some(b)) => Some(if (a.0 - start).abs() <= (b.0 - start).abs() { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Every point worth snapping to, in seconds: the playhead (when given),
+/// the start and end of every clip on every track, markers, and the start
+/// and end of every title. `skip` leaves out the clip being dragged, so it
+/// doesn't stick to where it already is.
+pub fn snap_points(tl: &Timeline, playhead: Option<Time>, skip: Option<ClipId>) -> Vec<f64> {
+    let mut out: Vec<f64> = playhead.map(|t| t.secs()).into_iter().collect();
+    for s in tl.spans().into_iter().filter(|s| Some(s.id) != skip) {
+        out.extend([s.start.secs(), s.end.secs()]);
+    }
+    for c in tl.connected.iter().filter(|c| Some(c.id) != skip) {
+        if let Some(start) = tl.connected_start(c) {
+            out.extend([start.secs(), (start + c.duration).secs()]);
+        }
+    }
+    out.extend(tl.markers.iter().map(|m| m.at.secs()));
+    for t in &tl.titles {
+        if let Some(start) = tl.title_start(t) {
+            out.extend([start.secs(), (start + t.duration).secs()]);
+        }
+    }
+    out
+}
+
+/// The sideways scroll that keeps the point `anchor_px` from the left of
+/// the view in the same place on screen when zooming from `old_pps` to
+/// `new_pps` pixels per second. `offset` is the scroll before zooming.
+pub fn zoom_offset(offset: f32, anchor_px: f32, old_pps: f32, new_pps: f32) -> f32 {
+    if old_pps <= 0.0 {
+        return offset.max(0.0);
+    }
+    ((offset + anchor_px) / old_pps * new_pps - anchor_px).max(0.0)
+}
+
+// ---- media pool groups ------------------------------------------------------
+
+/// The groups the media pool sorts its tiles into, in the order shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PoolGroup {
+    Videos,
+    Pictures,
+    Sound,
+    Backgrounds,
+}
+
+impl PoolGroup {
+    pub const ALL: [PoolGroup; 4] = [PoolGroup::Videos, PoolGroup::Pictures, PoolGroup::Sound, PoolGroup::Backgrounds];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PoolGroup::Videos => "Videos",
+            PoolGroup::Pictures => "Pictures",
+            PoolGroup::Sound => "Sound",
+            PoolGroup::Backgrounds => "Backgrounds",
+        }
+    }
+}
+
+/// Which group a media file goes under. Generated backgrounds (their path
+/// starts with `antoncut-bg:`) get their own group whatever they look like.
+pub fn pool_group(still: bool, has_video: bool, path: &Path) -> PoolGroup {
+    if path.to_string_lossy().starts_with("antoncut-bg:") || retrocut_core::effects::is_layer(path) {
+        PoolGroup::Backgrounds
+    } else if still {
+        PoolGroup::Pictures
+    } else if has_video {
+        PoolGroup::Videos
+    } else {
+        PoolGroup::Sound
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    fn near(points: &[f64], want: f64) -> bool {
+        points.iter().any(|p| (p - want).abs() < 1e-6)
+    }
+
+    #[test]
+    fn snaps_to_the_nearest_point_within_eight_pixels() {
+        // At 100 px a second, 8 px is 0.08 s.
+        assert_eq!(snap(1.05, &[1.0, 2.0], 100.0, 8.0), Some(1.0));
+        assert_eq!(snap(1.95, &[1.0, 2.0], 100.0, 8.0), Some(2.0));
+        // Two in reach: the closer one wins.
+        assert_eq!(snap(1.04, &[1.0, 1.07], 100.0, 8.0), Some(1.07));
+    }
+
+    #[test]
+    fn does_not_snap_when_every_point_is_too_far_on_screen() {
+        assert_eq!(snap(1.1, &[1.0], 100.0, 8.0), None);
+        assert_eq!(snap(1.0, &[], 100.0, 8.0), None);
+        assert_eq!(snap(1.0, &[1.0], 0.0, 8.0), None);
+    }
+
+    #[test]
+    fn zoomed_out_the_same_pixels_reach_further_in_time() {
+        // At 4 px a second, 8 px is two whole seconds.
+        assert_eq!(snap(3.5, &[2.0], 4.0, 8.0), Some(2.0));
+        assert_eq!(snap(3.5, &[2.0], 40.0, 8.0), None);
+    }
+
+    #[test]
+    fn a_moved_clip_snaps_by_whichever_end_is_closer() {
+        // Its end (5.02) is 0.02 s from 5.0; its start 0.05 s from 1.0.
+        let (start, point) = snap_span(1.05, 3.97, &[1.0, 5.0], 100.0, 8.0).unwrap();
+        assert!((start - 1.03).abs() < 1e-9);
+        assert_eq!(point, 5.0);
+        // Only the start is near something.
+        assert_eq!(snap_span(1.05, 2.0, &[1.0], 100.0, 8.0), Some((1.0, 1.0)));
+        assert_eq!(snap_span(9.0, 2.0, &[1.0], 100.0, 8.0), None);
+    }
+
+    #[test]
+    fn a_clip_is_never_snapped_to_start_before_zero() {
+        // Its end is near 1.98, but lining that up would start it at -0.02.
+        assert_eq!(snap_span(0.04, 2.0, &[1.98], 100.0, 8.0), None);
+        assert_eq!(snap_span(0.3, 2.0, &[2.25], 100.0, 8.0), Some((0.25, 2.25)));
+    }
+
+    #[test]
+    fn snap_points_cover_clips_markers_and_the_playhead_but_not_the_dragged_clip() {
+        let mut tl = Timeline::default();
+        tl.append(1, "a", Time::ZERO, Time::from_secs(2.0), Time::from_secs(10.0)).unwrap();
+        let b = tl.append(1, "b", Time::ZERO, Time::from_secs(3.0), Time::from_secs(10.0)).unwrap();
+        tl.add_marker(Time::from_secs(4.5), "", 0);
+        let all = snap_points(&tl, Some(Time::from_secs(1.25)), None);
+        for want in [1.25, 0.0, 2.0, 5.0, 4.5] {
+            assert!(near(&all, want), "missing {want}");
+        }
+        let without_b = snap_points(&tl, None, Some(b));
+        assert!(!near(&without_b, 5.0));
+        assert!(near(&without_b, 2.0));
+        assert!(!near(&without_b, 1.25));
+    }
+
+    #[test]
+    fn zooming_keeps_the_anchor_point_still_on_screen() {
+        // A point 200 px into a view scrolled 100 px is at 300 px = 3 s at 100 px/s.
+        // At 200 px/s it is at 600 px, so the view must scroll to 400 px.
+        assert_eq!(zoom_offset(100.0, 200.0, 100.0, 200.0), 400.0);
+        // Zooming out near the start can't scroll before the beginning.
+        assert_eq!(zoom_offset(0.0, 50.0, 100.0, 10.0), 0.0);
+    }
+
+    #[test]
+    fn media_goes_under_videos_pictures_sound_or_backgrounds() {
+        assert_eq!(pool_group(false, true, Path::new("C:/a.mp4")), PoolGroup::Videos);
+        assert_eq!(pool_group(true, true, Path::new("C:/a.png")), PoolGroup::Pictures);
+        assert_eq!(pool_group(false, false, Path::new("C:/a.wav")), PoolGroup::Sound);
+        assert_eq!(pool_group(false, true, Path::new("antoncut-bg:waves")), PoolGroup::Backgrounds);
+    }
 }
 
 #[cfg(test)]
@@ -672,26 +1011,26 @@ mod tests {
     #[test]
     fn only_v2_and_a2_in_use_shows_them_plus_one_empty_row_each_side() {
         let l = layout([1, -1], 0, 0);
-        assert_eq!(l, Layout { above: 2, below: 2 });
+        assert_eq!((l.above, l.below), (2, 2));
         assert_eq!(order(l), ["V3", "V2", "V1", "A1", "A2", "A3"]);
     }
 
     #[test]
     fn an_empty_timeline_still_shows_v2_and_a2_and_the_spare_rows() {
-        assert_eq!(layout([], 0, 0), Layout { above: 2, below: 2 });
+        assert_eq!((layout([], 0, 0).above, layout([], 0, 0).below), (2, 2));
     }
 
     #[test]
     fn rows_grow_to_the_outermost_lane_in_use() {
         let l = layout([1, 3, -2], 0, 0);
-        assert_eq!(l, Layout { above: 4, below: 3 });
+        assert_eq!((l.above, l.below), (4, 3));
         assert_eq!(order(l), ["V5", "V4", "V3", "V2", "V1", "A1", "A2", "A3", "A4"]);
     }
 
     #[test]
     fn extra_rows_add_up_but_stop_at_the_cap() {
-        assert_eq!(layout([], 2, 1), Layout { above: 4, below: 3 });
-        assert_eq!(layout([], 50, 50), Layout { above: CAP, below: CAP });
+        assert_eq!((layout([], 2, 1).above, layout([], 2, 1).below), (4, 3));
+        assert_eq!((layout([], 50, 50).above, layout([], 50, 50).below), (CAP, CAP));
     }
 
     #[test]
@@ -733,6 +1072,44 @@ mod tests {
         assert_eq!(l.span(Track::V1, 100.0), Some((164.0, 46.0)));
         assert_eq!(l.span(Track::A1, 100.0), Some((210.0, 40.0)));
         assert_eq!(l.span(Track::Connected(-2), 100.0), Some((282.0, 32.0)));
+    }
+
+    #[test]
+    fn open_sub_layers_push_the_tracks_below_them_down() {
+        // V3 32, V2 32 + two sub rows, V1 46, A1 40 + one sub row, A2, A3.
+        let l = layout([1, -1], 0, 0).with_subs(Track::Connected(1), 2).with_subs(Track::A1, 1);
+        assert_eq!(l.subs(Track::Connected(1)), 2);
+        assert_eq!(l.subs(Track::V1), 0);
+        assert_eq!(l.span(Track::Connected(1), 0.0), Some((32.0, 32.0)));
+        assert_eq!(l.sub_span(Track::Connected(1), 0, 0.0), Some((64.0, SUB_HEIGHT)));
+        assert_eq!(l.sub_span(Track::Connected(1), 1, 0.0), Some((64.0 + SUB_HEIGHT, SUB_HEIGHT)));
+        assert_eq!(l.sub_span(Track::Connected(1), 2, 0.0), None);
+        let v1 = 64.0 + 2.0 * SUB_HEIGHT;
+        assert_eq!(l.span(Track::V1, 0.0), Some((v1, 46.0)));
+        assert_eq!(l.block_span(Track::Connected(1), 0.0), Some((32.0, 32.0 + 2.0 * SUB_HEIGHT)));
+        assert_eq!(l.span(Track::Connected(-1), 0.0), Some((v1 + 46.0 + 40.0 + SUB_HEIGHT, 32.0)));
+        assert_eq!(l.height(), 32.0 * 4.0 + 46.0 + 40.0 + 3.0 * SUB_HEIGHT);
+    }
+
+    #[test]
+    fn the_pointer_over_a_sub_layer_finds_it_and_no_track() {
+        let l = layout([1, -1], 0, 0).with_subs(Track::Connected(1), 2);
+        // Over V2 itself, then its two sub rows, then V1.
+        assert_eq!(l.row_at(40.0).and_then(|r| l.track(r)), Some(Track::Connected(1)));
+        assert_eq!(l.row_at(70.0), None);
+        assert_eq!(l.sub_at(70.0), Some((Track::Connected(1), 0)));
+        assert_eq!(l.sub_at(64.0 + SUB_HEIGHT + 1.0), Some((Track::Connected(1), 1)));
+        assert_eq!(l.sub_at(40.0), None);
+        let v1 = 64.0 + 2.0 * SUB_HEIGHT;
+        assert_eq!(l.row_at(v1 + 1.0).and_then(|r| l.track(r)), Some(Track::V1));
+        // Dropping a clip on a sub row doesn't move it to another lane.
+        assert_eq!(drop_lane(l, 70.0, 1, true), None);
+    }
+
+    #[test]
+    fn sub_layers_on_a_track_that_isnt_shown_are_ignored() {
+        let l = layout([], 0, 0).with_subs(Track::Connected(7), 3);
+        assert_eq!(l.height(), layout([], 0, 0).height());
     }
 
     #[test]

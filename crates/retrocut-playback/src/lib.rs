@@ -15,6 +15,7 @@ pub mod export;
 pub mod hw;
 mod plan;
 mod player;
+pub mod quality;
 pub mod record;
 
 pub use plan::{plan, AudioSeg, Blend, Overlay, Plan, VideoSeg, VideoSource};

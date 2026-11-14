@@ -39,6 +39,8 @@ const WANTED: &[(&str, &[&str])] = &[
     ("LEMON MILK Bold Italic", &["LEMONMILK-BoldItalic.otf"]),
     ("LEMON MILK Regular", &["LEMONMILK-Regular.otf"]),
     ("Open Sans Semibold", &["OpenSans-Semibold.ttf", "OpenSans-SemiBold.ttf"]),
+    // His Shorts' captions (Resolve Text titles).
+    ("Open Sans SemiCondensed ExtraBold", &["OpenSans_SemiCondensed-ExtraBold.ttf"]),
     ("Open Sans", &["OpenSans-Regular.ttf"]),
 ];
 

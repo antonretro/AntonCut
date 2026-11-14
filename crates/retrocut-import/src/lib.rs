@@ -8,11 +8,15 @@
 //! How the file is laid out, and what is and isn't brought across, is
 //! written up in `docs/resolve-import.md`.
 
+pub mod autosubs;
 pub mod blob;
 pub mod db;
+pub mod edges;
 pub mod inspector;
 pub mod interchange;
 pub mod map;
+pub mod resolvefx;
+pub mod text;
 
 pub use map::{transition_kind, Imported, Level, Note, Probe, Report};
 use std::io::Write;

@@ -1,7 +1,7 @@
 //! Captions in the app: transcribing the timeline's sound, drawing the
 //! caption over the viewer, and the Captions page.
 
-use crate::{strip, App, ACCENT, BG0, BG1, BG2, DIM, TEXT};
+use crate::{strip, App, accent, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, text::LayoutJob, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, TextFormat, Vec2};
 use retrocut_core::captions::{self, Line, CAPTION_HEIGHT};
 use retrocut_core::{CaptionRules, CaptionStyle, MediaId, Time, Word};
@@ -70,6 +70,11 @@ impl App {
             self.c.lines_rev = Some(self.rev);
             self.c.lines = captions::lines(&self.project);
         }
+    }
+
+    /// The caption lines as they are now (call `refresh_captions` first).
+    pub(crate) fn caption_lines(&self) -> &[Line] {
+        &self.c.lines
     }
 
     /// Draw the caption for the playhead over the viewer's picture, the same
@@ -254,7 +259,7 @@ impl App {
         } else {
             ui.horizontal(|ui| {
                 let label = if waiting > 0 || sources.is_empty() { "Make captions" } else { "Transcribe again" };
-                let button = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(130.0, 28.0));
+                let button = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(130.0, 28.0));
                 if ui.add_enabled(!sources.is_empty(), button).on_disabled_hover_text("Put a clip with sound on the timeline first").clicked() {
                     self.start_transcribe(ctx, waiting == 0);
                 }
@@ -377,8 +382,8 @@ impl App {
                 let p = ui.painter().with_clip_rect(rect);
                 let on = now == Some(i);
                 if on {
-                    p.rect_filled(rect, 3.0, ACCENT.linear_multiply(0.22));
-                    p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, ACCENT);
+                    p.rect_filled(rect, 3.0, accent().linear_multiply(0.22));
+                    p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, accent());
                     if follow {
                         ui.scroll_to_rect(rect, None);
                     }

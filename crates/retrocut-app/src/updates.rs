@@ -5,15 +5,17 @@
 //! It only tells you; it never downloads or installs anything by itself.
 //! It can be switched off in the What's new window.
 
-use crate::{App, ACCENT, DIM, TEXT};
+use crate::{App, accent, DIM, TEXT};
 use eframe::egui::{self, Align2, Vec2};
 use std::sync::mpsc::{channel, Receiver};
 
 /// This build's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const RELEASES_API: &str = "https://api.github.com/repos/antonretro/AntonCut/releases?per_page=10";
-pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut/releases";
+/// The downloads live in a public repo of their own, so the code can stay
+/// private while everyone can still get (and hear about) new versions.
+const RELEASES_API: &str = "https://api.github.com/repos/antonretro/AntonCut-releases/releases?per_page=10";
+pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases/releases";
 
 /// What changed in each version, newest first. Add to the top when the
 /// version in `Cargo.toml` goes up.
@@ -172,7 +174,7 @@ impl App {
                 for (version, lines) in WHATS_NEW {
                     ui.add_space(4.0);
                     let here = if *version == VERSION { "  (this version)" } else { "" };
-                    ui.label(egui::RichText::new(format!("Version {version}{here}")).strong().color(ACCENT));
+                    ui.label(egui::RichText::new(format!("Version {version}{here}")).strong().color(accent()));
                     for line in *lines {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("•").color(DIM));
@@ -191,7 +193,7 @@ impl App {
         let mut keep = true;
         egui::Window::new("A new version is out").open(&mut keep).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0)).show(ctx, |ui| {
             let title = if release.name.is_empty() { release.version.clone() } else { release.name.clone() };
-            ui.label(egui::RichText::new(title).strong().color(ACCENT));
+            ui.label(egui::RichText::new(title).strong().color(accent()));
             ui.label(egui::RichText::new(format!("You have version {VERSION}.")).color(DIM));
             if !release.notes.is_empty() {
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {

@@ -8,6 +8,7 @@
 //! Connected clips (B-roll, titles, music, captions) hang off a storyline clip
 //! at an offset and travel with it.
 
+use crate::effects::Effect;
 use crate::grade::Grade;
 use crate::motion::Motion;
 use crate::sound::{Mix, Sound};
@@ -36,6 +37,9 @@ pub struct Clip {
     /// Position, size, rotation, opacity, crop and keyframes (the Motion page).
     #[serde(default, skip_serializing_if = "Motion::is_identity")]
     pub motion: Motion,
+    /// Effects (the FX tab), run in this order after the grade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
     /// True once this clip's embedded audio has been detached or deleted from A1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audio_detached: bool,
@@ -70,6 +74,8 @@ pub struct Connected {
     pub sound: Sound,
     #[serde(default, skip_serializing_if = "Motion::is_identity")]
     pub motion: Motion,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
 }
 
 pub type GroupId = u64;
@@ -95,6 +101,10 @@ pub struct Group {
     pub colour: u8,
     /// Storyline clips in the group.
     pub clips: Vec<ClipId>,
+    /// Collapsed into a Compound Clip (FCPX Alt+G): drawn and moved as one
+    /// block on the timeline. Opening it turns it back into a plain section.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compound: bool,
 }
 
 /// Where a group sits on the storyline now.
@@ -211,6 +221,18 @@ impl Timeline {
         self.connected.iter_mut().find(|c| c.id == id).map(|c| &mut c.sound)
     }
 
+    /// The effects of a storyline or connected clip.
+    pub fn effects(&self, id: ClipId) -> Option<&Vec<Effect>> {
+        self.clips.iter().find(|c| c.id == id).map(|c| &c.effects).or_else(|| self.connected.iter().find(|c| c.id == id).map(|c| &c.effects))
+    }
+
+    pub fn effects_mut(&mut self, id: ClipId) -> Option<&mut Vec<Effect>> {
+        if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
+            return Some(&mut c.effects);
+        }
+        self.connected.iter_mut().find(|c| c.id == id).map(|c| &mut c.effects)
+    }
+
     pub fn grade_mut(&mut self, id: ClipId) -> Option<&mut Grade> {
         if let Some(c) = self.clips.iter_mut().find(|c| c.id == id) {
             return Some(&mut c.grade);
@@ -270,7 +292,7 @@ impl Timeline {
         let index = index.min(self.clips.len());
         self.clips.insert(
             index,
-            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default(), motion: Motion::default(), audio_detached: false },
+            Clip { id, media, name: name.into(), source_in, duration, media_duration, grade: Grade::default(), sound: Sound::default(), motion: Motion::default(), effects: Vec::new(), audio_detached: false },
         );
         Ok(id)
     }
@@ -344,6 +366,7 @@ impl Timeline {
                     grade: first.grade,
                     sound: first.sound,
                     motion: first.motion,
+                    effects: first.effects,
                     audio_detached: false,
                 };
                 for c in &mut self.connected {
@@ -433,6 +456,27 @@ impl Timeline {
         Ok((left_id, right_id))
     }
 
+    /// Cut a connected clip (`V2+` or `A2+`) at timeline time `t`. Returns the
+    /// ids of the left and right halves.
+    pub fn split_connected_at(&mut self, id: ClipId, t: Time) -> Result<(ClipId, ClipId), EditError> {
+        let i = self.connected.iter().position(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let start = self.connected_start(&self.connected[i]).ok_or(EditError::NoSuchClip(id))?;
+        let at = t - start;
+        if at <= Time::ZERO || at >= self.connected[i].duration {
+            return Err(EditError::OnEdge);
+        }
+        let right_id = self.new_id();
+        let left = &mut self.connected[i];
+        let mut right = left.clone();
+        right.id = right_id;
+        right.offset = left.offset + at;
+        right.source_in = left.source_in + at;
+        right.duration = left.duration - at;
+        left.duration = at;
+        self.connected.insert(i + 1, right);
+        Ok((id, right_id))
+    }
+
     /// Move the start of a clip by `delta` (positive = cut more off the
     /// front). Later clips ripple. Connected clips stay on the same picture.
     pub fn trim_start(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
@@ -441,10 +485,11 @@ impl Timeline {
         if c.duration - delta <= Time::ZERO {
             return Err(EditError::TooShort);
         }
-        if c.source_in + delta < Time::ZERO {
+        let stretchable = c.media_duration >= Time::from_secs(3600.0);
+        if !stretchable && c.source_in + delta < Time::ZERO {
             return Err(EditError::OutOfMedia);
         }
-        c.source_in += delta;
+        c.source_in = (c.source_in + delta).max(Time::ZERO);
         c.duration -= delta;
         for t in self.titles.iter_mut().filter(|t| t.anchor == id) {
             t.offset -= delta; // stays on the same picture
@@ -519,7 +564,8 @@ impl Timeline {
         if left.duration + delta <= Time::ZERO || right.duration - delta <= Time::ZERO {
             return Err(EditError::TooShort);
         }
-        if left.source_out() + delta > left.media_duration || right.source_in + delta < Time::ZERO {
+        let right_stretchable = right.media_duration >= Time::from_secs(3600.0);
+        if left.source_out() + delta > left.media_duration || (!right_stretchable && right.source_in + delta < Time::ZERO) {
             return Err(EditError::OutOfMedia);
         }
         let right_id = right.id;
@@ -602,6 +648,7 @@ impl Timeline {
             grade: Grade::default(),
             sound: Sound::default(),
             motion: Motion::default(),
+            effects: Vec::new(),
         });
         Ok(id)
     }
@@ -692,6 +739,7 @@ impl Timeline {
             c.grade = clip.grade;
             c.sound = clip.sound;
             c.motion = clip.motion;
+            c.effects = clip.effects;
         }
         let moved_to = span.start + offset;
         for (follower, rel) in followers {
@@ -716,24 +764,45 @@ impl Timeline {
         clip.grade = c.grade;
         clip.sound = c.sound;
         clip.motion = c.motion;
+        clip.effects = c.effects;
         Ok(new)
     }
 
     /// Trim the start of a connected clip by `delta` (positive shortens from the
     /// left, negative extends earlier up to `source_in == 0`).
     pub fn trim_connected_start(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
-        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
-        let new_in = c.source_in + delta;
-        let new_dur = c.duration - delta;
-        if new_in < Time::ZERO {
+        self.trim_connected_start_ext(id, delta, Time::ZERO)
+    }
+
+    /// Trim the start of a connected clip, allowing still images and backgrounds
+    /// (`media_duration >= 3600s`) to extend leftward past `source_in == 0`.
+    pub fn trim_connected_start_ext(&mut self, id: ClipId, delta: Time, media_duration: Time) -> Result<(), EditError> {
+        let idx = self.connected.iter().position(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let cur_start = self.connected_start(&self.connected[idx]).ok_or(EditError::NoSuchClip(id))?;
+        let new_start = (cur_start + delta).max(Time::ZERO);
+        let actual_delta = new_start - cur_start;
+        let stretchable = media_duration >= Time::from_secs(3600.0);
+        let c = &self.connected[idx];
+        let new_in = c.source_in + actual_delta;
+        let new_dur = c.duration - actual_delta;
+        if !stretchable && new_in < Time::ZERO {
             return Err(EditError::OutOfMedia);
         }
         if new_dur <= Time::ZERO {
             return Err(EditError::ZeroLength);
         }
-        c.source_in = new_in;
+        let spans = self.spans();
+        let (anchor, offset) = spans
+            .iter()
+            .find(|s| new_start < s.end)
+            .or_else(|| spans.last())
+            .map(|s| (s.id, (new_start - s.start).max(Time::ZERO)))
+            .unwrap_or((self.connected[idx].anchor, (self.connected[idx].offset + actual_delta).max(Time::ZERO)));
+        let c = &mut self.connected[idx];
+        c.source_in = new_in.max(Time::ZERO);
         c.duration = new_dur;
-        c.offset = (c.offset + delta).max(Time::ZERO);
+        c.anchor = anchor;
+        c.offset = offset;
         Ok(())
     }
 
@@ -766,6 +835,7 @@ impl Timeline {
             c.grade = first.grade;
             c.sound = first.sound;
             c.motion = first.motion;
+            c.effects = first.effects;
             c.audio_detached = first.audio_detached;
         }
         Ok(id)
@@ -844,8 +914,118 @@ impl Timeline {
         self.groups.retain(|g| !g.clips.is_empty());
         let id = self.new_id();
         let colour = (self.groups.len() % 8) as u8;
-        self.groups.push(Group { id, name: name.into(), colour, clips: clips.to_vec() });
+        self.groups.push(Group { id, name: name.into(), colour, clips: clips.to_vec(), compound: false });
         Ok(id)
+    }
+
+    /// Collapse a run of storyline clips into a Compound Clip. Every clip
+    /// between the first and last given is included, so the block is whole.
+    pub fn make_compound(&mut self, name: &str, clips: &[ClipId]) -> Result<GroupId, EditError> {
+        let mut idx = Vec::with_capacity(clips.len());
+        for id in clips {
+            idx.push(self.index_of(*id)?);
+        }
+        let (Some(&a), Some(&b)) = (idx.iter().min(), idx.iter().max()) else {
+            return Err(EditError::NothingThere);
+        };
+        let run: Vec<ClipId> = self.clips[a..=b].iter().map(|c| c.id).collect();
+        let id = self.make_group(name, &run)?;
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+            g.compound = true;
+        }
+        Ok(id)
+    }
+
+    /// Collapse (`true`) or open (`false`) a group's Compound Clip.
+    pub fn set_compound(&mut self, id: GroupId, on: bool) -> Result<(), EditError> {
+        let g = self.groups.iter_mut().find(|g| g.id == id).ok_or(EditError::NoSuchClip(id))?;
+        g.compound = on;
+        Ok(())
+    }
+
+    /// The collapsed Compound Clip a storyline clip is inside, if any.
+    pub fn compound_of(&self, clip: ClipId) -> Option<&Group> {
+        self.group_of(clip).filter(|g| g.compound)
+    }
+
+    /// FCPX Position tool: move a storyline clip to timeline time `at`
+    /// without rippling anything. The space it leaves becomes a Gap Clip
+    /// (`gap_media`), and it overwrites whatever it lands on. Clips hanging
+    /// off it travel with it; unlinked clips on what it covers re-attach to
+    /// it so they keep their place. Returns the moved clip's new id.
+    pub fn position_clip(&mut self, id: ClipId, at: Time, gap_media: MediaId) -> Result<ClipId, EditError> {
+        let i = self.index_of(id)?;
+        let at = at.max(Time::ZERO);
+        let moved = self.clips[i].clone();
+        let dur = moved.duration;
+        let riders: Vec<Connected> = self.connected.iter().filter(|c| c.anchor == id).cloned().collect();
+        self.connected.retain(|c| c.anchor != id);
+        let (rider_titles, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.titles).into_iter().partition(|t| t.anchor == id);
+        self.titles = keep;
+        self.transitions.retain(|t| t.after != id);
+        // Leave a gap of the same length in its place (same id, so nothing
+        // after it moves).
+        {
+            let c = &mut self.clips[i];
+            c.media = gap_media;
+            c.name = "Gap".into();
+            c.source_in = Time::ZERO;
+            c.media_duration = dur;
+            c.grade = Grade::default();
+            c.sound = Sound::default();
+            c.motion = Motion::default();
+            c.effects.clear();
+            c.audio_detached = false;
+        }
+        let story = self.storyline_duration();
+        if at > story {
+            self.append(gap_media, "Gap", Time::ZERO, at - story, at - story)?;
+        }
+        let end = at + dur;
+        for cut in [at, end] {
+            if cut < self.storyline_duration() {
+                match self.split_at(cut) {
+                    Ok(_) | Err(EditError::OnEdge) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        let spans = self.spans();
+        let inside: Vec<Span> = spans.iter().filter(|s| s.start >= at && s.end <= end).copied().collect();
+        let index = spans.iter().position(|s| s.start >= at).unwrap_or(self.clips.len());
+        let new_id = self.new_id();
+        for s in &inside {
+            for c in self.connected.iter_mut().filter(|c| c.anchor == s.id && !c.linked) {
+                c.offset = s.start + c.offset - at;
+                c.anchor = new_id;
+            }
+            for t in self.titles.iter_mut().filter(|t| t.anchor == s.id) {
+                t.offset = s.start + t.offset - at;
+                t.anchor = new_id;
+            }
+        }
+        for s in &inside {
+            self.connected.retain(|c| c.anchor != s.id);
+            let idx = self.index_of(s.id)?;
+            self.finish_remove(s.id, idx)?;
+        }
+        let mut clip = moved;
+        clip.id = new_id;
+        self.clips.insert(index.min(self.clips.len()), clip);
+        for mut c in riders {
+            c.anchor = new_id;
+            self.connected.push(c);
+        }
+        for mut t in rider_titles {
+            t.anchor = new_id;
+            self.titles.push(t);
+        }
+        // A gap at the very end does nothing: drop it.
+        while self.clips.len() > 1 && self.clips.last().is_some_and(|c| c.media == gap_media && c.id != new_id) {
+            let gid = self.clips[self.clips.len() - 1].id;
+            self.remove_keep_unlinked(gid)?;
+        }
+        Ok(new_id)
     }
 
     /// Remove the group. Its clips stay where they are.
@@ -980,6 +1160,55 @@ mod tests {
         assert!(t.move_connected_to_storyline(over, 0, Time::from_secs(9.0)).is_err());
     }
     use crate::history::History;
+
+    #[test]
+    fn position_tool_leaves_a_gap_and_overwrites_without_rippling() {
+        let mut t = Timeline::default();
+        let gap = 99;
+        t.append(1, "a", Time::ZERO, s(4.0), s(10.0)).unwrap();
+        let b = t.append(2, "b", Time::ZERO, s(2.0), s(10.0)).unwrap();
+        t.append(3, "c", Time::ZERO, s(4.0), s(10.0)).unwrap();
+        // Move b (4..6) to 1..3: a is overwritten there, b's old place is a gap.
+        let nb = t.position_clip(b, s(1.0), gap).unwrap();
+        t.check().unwrap();
+        let shape: Vec<(u64, Time, Time)> = t.spans().iter().map(|sp| (t.clips[sp.index].media, sp.start, sp.end)).collect();
+        assert_eq!(shape, vec![(1, s(0.0), s(1.0)), (2, s(1.0), s(3.0)), (1, s(3.0), s(4.0)), (gap, s(4.0), s(6.0)), (3, s(6.0), s(10.0))]);
+        assert_eq!(t.span_of(nb).unwrap().start, s(1.0));
+        assert_eq!(t.storyline_duration(), s(10.0));
+    }
+
+    #[test]
+    fn position_tool_past_the_end_pads_with_a_gap_and_trailing_gaps_go() {
+        let mut t = Timeline::default();
+        let gap = 99;
+        let a = t.append(1, "a", Time::ZERO, s(4.0), s(10.0)).unwrap();
+        t.append(2, "b", Time::ZERO, s(2.0), s(10.0)).unwrap();
+        t.position_clip(a, s(8.0), gap).unwrap();
+        t.check().unwrap();
+        let media: Vec<u64> = t.clips.iter().map(|c| c.media).collect();
+        assert_eq!(media, vec![gap, 2, gap, 1]);
+        assert_eq!(t.storyline_duration(), s(12.0));
+        // Moving the last clip back over the gap removes the dangling tail.
+        let last = t.clips.last().unwrap().id;
+        t.position_clip(last, s(0.0), gap).unwrap();
+        t.check().unwrap();
+        assert_eq!(t.clips.last().unwrap().media, 2);
+    }
+
+    #[test]
+    fn compound_clip_takes_the_whole_run_and_can_be_opened() {
+        let mut t = Timeline::default();
+        let a = t.append(1, "a", Time::ZERO, s(1.0), s(10.0)).unwrap();
+        let b = t.append(2, "b", Time::ZERO, s(1.0), s(10.0)).unwrap();
+        let c = t.append(3, "c", Time::ZERO, s(1.0), s(10.0)).unwrap();
+        let g = t.make_compound("Intro", &[c, a]).unwrap();
+        assert_eq!(t.compound_of(b).map(|g| g.id), Some(g));
+        assert_eq!(t.group(g).unwrap().clips.len(), 3);
+        t.set_compound(g, false).unwrap();
+        assert!(t.compound_of(b).is_none());
+        assert!(t.group_of(b).is_some());
+        t.check().unwrap();
+    }
 
     fn s(secs: f64) -> Time {
         Time::from_secs(secs)

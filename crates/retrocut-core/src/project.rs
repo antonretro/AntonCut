@@ -44,6 +44,36 @@ impl Piece {
     }
 }
 
+/// How one timeline track looks and behaves: its own name and colour,
+/// whether its sub-layers are open, and lock / hide. Kept per track by its
+/// short name ("V1", "A2", ...). Mute and solo live in the mixer instead
+/// (`Mix`), so they are undoable and reach the export the same way.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackStyle {
+    /// Empty: the usual name ("Main", "Overlay", "Music & VO").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Tints the header badge and the clips on the track.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[u8; 3]>,
+    /// The sub-layers (keyframes, effects, captions) shown under the track.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// Clips on a locked track can't be selected, moved, trimmed or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// A hidden video track is left out of the viewer and the export.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+impl TrackStyle {
+    pub fn is_default(&self) -> bool {
+        *self == TrackStyle::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
@@ -70,6 +100,10 @@ pub struct Project {
     /// What has been watched on the Check page (see `review.rs`).
     #[serde(default, skip_serializing_if = "crate::review::Review::is_empty")]
     pub review: crate::review::Review,
+    /// Each track's name, colour, open sub-layers, lock and hide, by its
+    /// short name ("V1", "A2"). Tracks left as they are aren't listed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tracks: BTreeMap<String, TrackStyle>,
     #[serde(default)]
     next_piece_id: u64,
     next_media_id: MediaId,
@@ -102,6 +136,7 @@ impl Default for Project {
             script: String::new(),
             pieces: Vec::new(),
             review: Default::default(),
+            tracks: BTreeMap::new(),
             next_piece_id: 0,
             next_media_id: 0,
         }
@@ -160,6 +195,29 @@ impl Project {
         self.pieces.retain(|p| p.media != id);
         self.transcripts.remove(&id);
         Some(self.media.remove(at))
+    }
+
+    /// A track's style by short name ("V2"); the usual one when it has none.
+    pub fn track_style(&self, short: &str) -> TrackStyle {
+        self.tracks.get(short).cloned().unwrap_or_default()
+    }
+
+    /// Change a track's style. A track put back to the usual style is
+    /// dropped from the list, so untouched projects save as they did.
+    pub fn set_track_style(&mut self, short: &str, f: impl FnOnce(&mut TrackStyle)) {
+        let mut style = self.track_style(short);
+        f(&mut style);
+        if style.is_default() {
+            self.tracks.remove(short);
+        } else {
+            self.tracks.insert(short.to_string(), style);
+        }
+    }
+
+    /// Whether the pictures of connected clips on `lane` (1 = V2, 2 = V3,
+    /// ...) are hidden. The main track and sound lanes are never hidden.
+    pub fn lane_hidden(&self, lane: i32) -> bool {
+        lane > 0 && self.tracks.get(&format!("V{}", lane + 1)).is_some_and(|t| t.hidden)
     }
 
     pub fn media(&self, id: MediaId) -> Option<&MediaItem> {
@@ -277,6 +335,30 @@ mod tests {
         let back = Project::load(&path).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(p, back);
+    }
+
+    #[test]
+    fn track_styles_are_saved_and_untouched_tracks_leave_no_trace() {
+        let mut p = Project::default();
+        p.set_track_style("V3", |s| s.hidden = true);
+        p.set_track_style("A2", |s| {
+            s.name = "Voice".into();
+            s.colour = Some([200, 80, 60]);
+        });
+        assert!(p.lane_hidden(2));
+        assert!(!p.lane_hidden(1));
+        // Sound lanes and the main track are never hidden.
+        p.set_track_style("V1", |s| s.hidden = true);
+        assert!(!p.lane_hidden(0));
+        let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.track_style("A2").name, "Voice");
+        // Putting a track back to normal takes it off the list.
+        p.set_track_style("V3", |s| s.hidden = false);
+        assert!(!p.tracks.contains_key("V3"));
+        // A project file from before track styles still opens.
+        let mut old = serde_json::to_value(Project::default()).unwrap();
+        old.as_object_mut().unwrap().remove("tracks");
+        assert!(serde_json::from_value::<Project>(old).unwrap().tracks.is_empty());
     }
 
     #[test]

@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AntonCut — Progress</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e232d;
+    --border: #2a3140;
+    --text: #e6ebf2;
+    --muted: #93a0b4;
+    --green: #2ecc71;
+    --amber: #f39c12;
+    --red: #e74c3c;
+    --blue: #4ea1ff;
+    --purple: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    padding: 28px 32px 20px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, #161a22 0%, #0f1115 100%);
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 24px 32px 64px; }
+  h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 14px; }
+  .summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px;
+    margin: 22px 0;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .card .val { font-size: 28px; font-weight: 700; margin-top: 4px; }
+  .bar-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    margin-bottom: 24px;
+  }
+  .bar-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+  .bar-track {
+    height: 14px;
+    background: #0b0d11;
+    border-radius: 999px;
+    overflow: hidden;
+    display: flex;
+    border: 1px solid var(--border);
+  }
+  .seg-done { background: var(--green); }
+  .seg-partial { background: var(--amber); }
+  .seg-missing { background: #303848; }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 18px;
+  }
+  .btn {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 7px 13px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .btn.active { color: var(--text); border-color: var(--blue); background: rgba(78,161,255,0.12); }
+  input.search {
+    margin-left: auto;
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 13px;
+    min-width: 240px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  th, td {
+    text-align: left;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 13.5px;
+    vertical-align: top;
+  }
+  th {
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  tr:last-child td { border-bottom: none; }
+  .badge {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .done { background: rgba(46,204,113,0.15); color: var(--green); border: 1px solid rgba(46,204,113,0.35); }
+  .partial { background: rgba(243,156,18,0.15); color: var(--amber); border: 1px solid rgba(243,156,18,0.35); }
+  .missing { background: rgba(231,76,60,0.14); color: var(--red); border: 1px solid rgba(231,76,60,0.32); }
+  .research { background: rgba(167,139,250,0.15); color: var(--purple); border: 1px solid rgba(167,139,250,0.35); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    background: #0d1016;
+    padding: 2px 5px;
+    border-radius: 4px;
+    color: #c9d5e8;
+  }
+  .cat { color: var(--blue); font-weight: 600; font-size: 12.5px; }
+  footer { margin-top: 24px; color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap" style="padding-top:0;padding-bottom:0;">
+    <h1>AntonCut progress</h1>
+    <div class="sub">Every feature built or asked for, in the order a video is made &bull; Goal: make the <em>Top 10 Nintendo Switch Games</em> video start to finish &bull; Updated 13 November 2026</div>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="summary-grid" id="summary"></div>
+
+  <div class="bar-wrap">
+    <div class="bar-head">
+      <strong>Overall progress</strong> <span class="sub">(partial counts as half)</span>
+      <span id="pct-label" class="sub"></span>
+    </div>
+    <div class="bar-track">
+      <div class="seg-done" id="seg-done"></div>
+      <div class="seg-partial" id="seg-partial"></div>
+      <div class="seg-missing" id="seg-missing"></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="btn active" data-filter="all">All</button>
+    <button class="btn" data-filter="done">Done</button>
+    <button class="btn" data-filter="partial">Built, not tried by hand</button>
+    <button class="btn" data-filter="missing">To do</button>
+    <button class="btn" data-filter="research">Research</button>
+    <input class="search" id="search" type="search" placeholder="Search features..." />
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Step</th>
+        <th>Feature</th>
+        <th>In DaVinci Resolve</th>
+        <th>In AntonCut</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <footer>
+    &quot;Built, not tried by hand&quot; means it compiles and passes its tests but no person has clicked through it yet.
+  </footer>
+</div>
+
+<script>
+const ITEMS = [
+  // ---- Plan: idea to script to voice
+  { cat: "1. Plan", name: "Ideas board (video and Shorts ideas, Start makes a project, links show where it's published)", resolve: "No equivalent", anton: "ideas.rs. Your 25 ideas are on it. Not yet tried by hand", status: "partial" },
+  { cat: "1. Plan", name: "Script tab (saved with the project, word count, reading time)", resolve: "No equivalent", anton: "script_ui.rs. Not yet tried by hand", status: "partial" },
+  { cat: "1. Plan", name: "Voice recorder with mic check and PEAKING warning", resolve: "Fairlight ADR", anton: "script_ui.rs + record.rs. Not yet tried by hand", status: "partial" },
+  { cat: "1. Plan", name: "Automatic mic level and crash-safe recording", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "1. Plan", name: "Take Picker: find and cut retakes, \"cut\" / \"again\", stumbles", resolve: "No equivalent", anton: "takes.rs + takes_ui.rs on the Captions page. Not yet tried by hand", status: "partial" },
+
+  // ---- Footage
+  { cat: "2. Footage", name: "Library of linked folders (files are never copied)", resolve: "Media Storage", anton: "Done", status: "done" },
+  { cat: "2. Footage", name: "Library as thumbnails, with kind (video, picture, music, voice, effect) and a format tag", resolve: "Media Pool thumbnail view", anton: "List view only today", status: "missing" },
+  { cat: "2. Footage", name: "Footage Library by system and game, organise-for-me, biggest files", resolve: "Bins / Smart Bins", anton: "Not started", status: "missing" },
+  { cat: "2. Footage", name: "Cutting Board: pick the good bits of a long recording, keep them, put them on the timeline", resolve: "Source viewer in/out", anton: "cutting_ui.rs. Not yet tried by hand", status: "partial" },
+  { cat: "2. Footage", name: "Cutting Board: pick several stretches at once (Shift)", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "2. Footage", name: "Cutting Board: remove wrong footage from the project", resolve: "Remove from Media Pool", anton: "Refuses while the file is on the timeline", status: "done" },
+  { cat: "2. Footage", name: "Recorder: screen or game capture plus mic, graphics-card encoder, \"What game is it?\"", resolve: "No equivalent (OBS)", anton: "capture.rs + capture_ui.rs, added by Gemini. Not yet tried by hand", status: "partial" },
+  { cat: "2. Footage", name: "Recorder: capture card and console presets (Wii, Wii U, Switch, 3DS frame)", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "2. Footage", name: "Find moved files automatically (nearby first, every drive on request)", resolve: "Relink", anton: "Done; 8 threads. Speed not measured", status: "done" },
+  { cat: "2. Footage", name: "Media offline card instead of a failed render", resolve: "Media Offline frame", anton: "Done", status: "done" },
+  { cat: "2. Footage", name: "Built-in converter for awkward files (animated WebP, HEIC, AVIF)", resolve: "Transcode", anton: "Still WebP works; animated WebP shows one frame", status: "missing" },
+  { cat: "2. Footage", name: "Trim away unused footage, safely", resolve: "Media Management", anton: "Not started", status: "missing" },
+  { cat: "2. Footage", name: "Proxies for smooth 4K", resolve: "Proxy media", anton: "Not started", status: "missing" },
+
+  // ---- Edit
+  { cat: "3. Edit", name: "Magnetic main track with clips attached above and below", resolve: "Tracks", anton: "Done", status: "done" },
+  { cat: "3. Edit", name: "As many tracks as needed (V3, A3...), + buttons, delete track with Undo", resolve: "Add / delete tracks", anton: "tracks.rs. Not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "Drag clips between tracks", resolve: "Drag between tracks", anton: "tracks.rs. Not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "A clip's sound moves with it: V2's sound shows on A2, V2 back down to V1 puts it on A1", resolve: "Linked audio follows", anton: "Fixed 13 Nov. Not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "A picture dropped on a clip covers it and keeps the clip's sound", resolve: "Overwrite on V1 only", anton: "Fixed 13 Nov. Not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "Lifting a clip to V2 keeps its linked voice (was deleted)", resolve: "n/a", anton: "Fixed 13 Nov", status: "done" },
+  { cat: "3. Edit", name: "Detach a clip's sound onto its own track", resolve: "Unlink audio", anton: "Drag the A1 part down. Added by Gemini", status: "partial" },
+  { cat: "3. Edit", name: "Drag and drop from the media pool onto any track", resolve: "Drag from Media Pool", anton: "Present; not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "Right-click menus on clips, transitions, tracks and empty space", resolve: "Context menus", anton: "tracks.rs. Not yet tried by hand", status: "partial" },
+  { cat: "3. Edit", name: "Ripple, roll, slip, slide trims", resolve: "Trim mode", anton: "Done", status: "done" },
+  { cat: "3. Edit", name: "Split, markers, YouTube chapters", resolve: "Blade, markers", anton: "Done", status: "done" },
+  { cat: "3. Edit", name: "Groups stay open (extend, shorten, split inside)", resolve: "Compound clips must be opened", anton: "Checked in the real app", status: "done" },
+  { cat: "3. Edit", name: "Snapping (clips, playhead, markers, keyframes) with one switch", resolve: "Snapping (N)", anton: "Not checked", status: "missing" },
+  { cat: "3. Edit", name: "Pin the time ruler when tracks scroll", resolve: "n/a", anton: "Ruler scrolls away", status: "missing" },
+  { cat: "3. Edit", name: "Speed changes and freeze frames", resolve: "Retime", anton: "Not started", status: "missing" },
+  { cat: "3. Edit", name: "End-of-video marker (nothing exports past the end screen)", resolve: "Render range", anton: "Not started", status: "missing" },
+  { cat: "3. Edit", name: "Viewer on a second screen", resolve: "Dual screen", anton: "Not started", status: "missing" },
+  { cat: "3. Edit", name: "Resolve and Premiere keyboard shortcuts, with a preset switch", resolve: "Keyboard presets", anton: "Resolve keys done; Premiere preset not started", status: "partial" },
+
+  // ---- Properties
+  { cat: "4. Properties", name: "Inspector like Resolve's: tabs (Video, Color, Audio, Text, Transition), folding sections, reset buttons", resolve: "Inspector", anton: "Today: three pills dumping whole pages. Next up", status: "missing" },
+  { cat: "4. Properties", name: "Position, size, turn, opacity, crop, keyframes, picture in picture", resolve: "Transform / Crop", anton: "Done", status: "done" },
+  { cat: "4. Properties", name: "Keyframes that are easy to hit", resolve: "Keyframe diamonds", anton: "Not started", status: "missing" },
+  { cat: "4. Properties", name: "More one-click animations (bounce, shake, whip, zoom punch)", resolve: "Fusion", anton: "A few exist", status: "missing" },
+  { cat: "4. Properties", name: "Drop shadow, green screen, Dynamic Zoom", resolve: "Inspector + 3D Keyer", anton: "Not drawn", status: "missing" },
+
+  // ---- Look and backgrounds
+  { cat: "5. Look", name: "Colour grading, curves, LUTs, masks, retro looks", resolve: "Color page", anton: "Done", status: "done" },
+  { cat: "5. Look", name: "Video scopes", resolve: "Waveform / Parade", anton: "Not started", status: "missing" },
+  { cat: "5. Look", name: "Backdrop picture behind footage", resolve: "n/a", anton: "Done (still only)", status: "done" },
+  { cat: "5. Look", name: "Scrolling / tiled backdrop (Anton Retro pattern)", resolve: "Generators", anton: "Next after the Inspector", status: "missing" },
+  { cat: "5. Look", name: "Background clips: black, a colour, or the moving pattern by itself", resolve: "Solid Color generator", anton: "Not started", status: "missing" },
+  { cat: "5. Look", name: "73 transitions, 15 rebuilt from Resolve templates", resolve: "Transitions", anton: "All render; Resolve ones not compared with a Resolve render", status: "partial" },
+  { cat: "5. Look", name: "Titles with presets", resolve: "Text+", anton: "Done", status: "done" },
+  { cat: "5. Look", name: "Elements: reusable intro, end screen, subscribe pop-up that update everywhere", resolve: "Power Bins", anton: "Not started", status: "missing" },
+  { cat: "5. Look", name: "Project templates (your Top 10 layout)", resolve: "Templates", anton: "Not started", status: "missing" },
+
+  // ---- Sound and captions
+  { cat: "6. Sound & captions", name: "Mixer, fades, ducking, YouTube loudness, Emotive Mix", resolve: "Fairlight", anton: "Done", status: "done" },
+  { cat: "6. Sound & captions", name: "Sound sorted into Music, Voice and Sound effects", resolve: "Track types", anton: "Not started", status: "missing" },
+  { cat: "6. Sound & captions", name: "Sound effects library the assistant can pick from", resolve: "Sound Library", anton: "Not started", status: "missing" },
+  { cat: "6. Sound & captions", name: "Silence removal", resolve: "Studio-only", anton: "Not started", status: "missing" },
+  { cat: "6. Sound & captions", name: "Local captions in your Anton style, word highlight", resolve: "Transcription", anton: "Checked end to end in the real app", status: "done" },
+  { cat: "6. Sound & captions", name: "Caption pause choices (one click)", resolve: "n/a", anton: "Not yet tried by hand", status: "partial" },
+  { cat: "6. Sound & captions", name: "Caption position, width, ALL CAPS, safe-zone guides for TikTok / Instagram", resolve: "Subtitle style", anton: "Position fixed today", status: "missing" },
+  { cat: "6. Sound & captions", name: "Spelling fixes and no stray spaces in titles and captions", resolve: "Right-click spelling", anton: "Not started", status: "missing" },
+
+  // ---- Check and ship
+  { cat: "7. Check & Ship", name: "Check tab: watched parts turn green, stay green until edited; automatic problem list", resolve: "No equivalent", anton: "review.rs + check_ui.rs. Not yet tried by hand", status: "partial" },
+  { cat: "7. Check & Ship", name: "Picture checks after render: black frames, frozen picture, silence", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "7. Check & Ship", name: "Export with hardware encoders, every frame checked", resolve: "Deliver", anton: "Done", status: "done" },
+  { cat: "7. Check & Ship", name: "Space and open-file checks before export", resolve: "Fails part-way", anton: "Not yet tried by hand", status: "partial" },
+  { cat: "7. Check & Ship", name: "Export the long video and the Short together", resolve: "Render queue", anton: "Not started", status: "missing" },
+  { cat: "7. Check & Ship", name: "Short version kept separate from the long one", resolve: "Duplicate timeline", anton: "Not started", status: "missing" },
+  { cat: "7. Check & Ship", name: "Thumbnail maker", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "7. Check & Ship", name: "Pack a project and its footage into one zip", resolve: "Project archive", anton: "Not started", status: "missing" },
+
+  // ---- App
+  { cat: "8. App", name: "Autosave, backup copy, save on close", resolve: "Live Save", anton: "Not yet tried by hand", status: "partial" },
+  { cat: "8. App", name: "Preferences window", resolve: "Preferences", anton: "prefs_ui.rs. Not yet tried by hand", status: "partial" },
+  { cat: "8. App", name: "About, What's New, update check", resolve: "Help menu", anton: "About fixed after your picture", status: "done" },
+  { cat: "8. App", name: "Menus: File, Edit, View, Go, Help", resolve: "Menu bar", anton: "No Window menu yet", status: "partial" },
+  { cat: "8. App", name: "Visual pass: one theme file, Segoe UI, consistent controls", resolve: "n/a", anton: "Only 4 pages looked at", status: "partial" },
+  { cat: "8. App", name: "Shared Antonware look with AntonOS and antonretro.com", resolve: "n/a", anton: "Accent colour still to decide", status: "missing" },
+  { cat: "8. App", name: "Game juice: small animations, reduce-motion switch", resolve: "n/a", anton: "Not started", status: "missing" },
+  { cat: "8. App", name: "Benchmark against Resolve", resolve: "n/a", anton: "Not run", status: "missing" },
+
+  // ---- Assistant and import
+  { cat: "9. Assistant & import", name: "Your own AI assistant drives the editor (about 50 commands)", resolve: "Studio-only scripting", anton: "Done", status: "done" },
+  { cat: "9. Assistant & import", name: "Assistant briefing: one call that explains the whole video", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "9. Assistant & import", name: "Presets the assistant can make and you can share (.antonpreset)", resolve: "Fusion macros", anton: "Not started", status: "missing" },
+  { cat: "9. Assistant & import", name: "Open DaVinci Resolve projects", resolve: "Project.db", anton: "Done; colour grades not read", status: "partial" },
+  { cat: "9. Assistant & import", name: "FCPXML / OTIO / EDL / Premiere import and export", resolve: "Interchange", anton: "Little test cover", status: "partial" },
+
+  // ---- Later
+  { cat: "Later (fun extras)", name: "MIDI music with SoundFonts", resolve: "No equivalent", anton: "Not started", status: "missing" },
+  { cat: "Later (fun extras)", name: "Anton Media Player randomised retro backgrounds", resolve: "No equivalent", anton: "Idea only", status: "missing" },
+  { cat: "Later (fun extras)", name: "Stereoscopic 3D export (3DS)", resolve: "Studio-only", anton: "Idea only", status: "missing" }
+];
+
+const LABELS = {
+  done: ["Done", "done"],
+  partial: ["Built, untested", "partial"],
+  missing: ["To do", "missing"],
+  research: ["Research", "research"]
+};
+
+function render() {
+  const activeFilter = document.querySelector(".btn.active").dataset.filter;
+  const q = document.getElementById("search").value.trim().toLowerCase();
+
+  const counts = { done: 0, partial: 0, missing: 0, research: 0 };
+  for (const it of ITEMS) counts[it.status]++;
+  const total = ITEMS.length;
+  const weighted = Math.round(((counts.done + counts.partial * 0.5) / total) * 100);
+
+  document.getElementById("summary").innerHTML = `
+    <div class="card"><div class="label">Total Tracked</div><div class="val">${total}</div></div>
+    <div class="card"><div class="label">Implemented</div><div class="val" style="color:var(--green)">${counts.done}</div></div>
+    <div class="card"><div class="label">In Progress</div><div class="val" style="color:var(--amber)">${counts.partial}</div></div>
+    <div class="card"><div class="label">Missing / Research</div><div class="val" style="color:var(--red)">${counts.missing + counts.research}</div></div>
+  `;
+
+  document.getElementById("pct-label").textContent = `${weighted}% done (${counts.done} done, ${counts.partial} partial, ${counts.missing + counts.research} remaining)`;
+  document.getElementById("seg-done").style.width = `${(counts.done / total) * 100}%`;
+  document.getElementById("seg-partial").style.width = `${(counts.partial / total) * 100}%`;
+  document.getElementById("seg-missing").style.width = `${((counts.missing + counts.research) / total) * 100}%`;
+
+  const filtered = ITEMS.filter(it => {
+    if (activeFilter !== "all" && it.status !== activeFilter) return false;
+    if (!q) return true;
+    return `${it.cat} ${it.name} ${it.resolve} ${it.anton}`.toLowerCase().includes(q);
+  });
+
+  document.getElementById("rows").innerHTML = filtered.map(it => {
+    const [lbl, cls] = LABELS[it.status];
+    return `
+      <tr>
+        <td class="cat">${it.cat}</td>
+        <td><strong>${it.name}</strong></td>
+        <td>${it.resolve}</td>
+        <td>${it.anton}</td>
+        <td><span class="badge ${cls}">${lbl}</span></td>
+      </tr>
+    `;
+  }).join("");
+}
+
+document.querySelectorAll(".btn").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".btn").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    render();
+  });
+});
+document.getElementById("search").addEventListener("input", render);
+render();
+</script>
+</body>
+</html>

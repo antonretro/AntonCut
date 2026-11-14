@@ -40,7 +40,7 @@ fn viewer(p: &Project, t: f64) -> Vec<u8> {
     let one = seg.from_offset(at - seg.start);
     let mut got = Vec::new();
     decode_video(
-        &VideoJob { path: Path::new(""), still: false, source_time: Time::ZERO, length: Time::from_secs(0.5), source_size: (0, 0), out: (W as u32, H as u32), fps: plan.fps, blend: None, grade: None, layered: Some(&one) },
+        &VideoJob { path: Path::new(""), still: false, source_time: Time::ZERO, length: Time::from_secs(0.5), source_size: (0, 0), out: (W as u32, H as u32), fps: plan.fps, blend: None, grade: None, effects: &[], layered: Some(&one) },
         |_, rgba| {
             got = rgba;
             false
@@ -100,7 +100,7 @@ fn a_missing_file_is_a_media_offline_card_in_the_viewer_and_the_export() {
     assert!(out.is_file());
     let mut frame = Vec::new();
     decode_video(
-        &VideoJob { path: &out, still: false, source_time: Time::from_secs(3.5), length: Time::from_secs(0.2), source_size: (W as u32, H as u32), out: (W as u32, H as u32), fps: (30, 1), blend: None, grade: None, layered: None },
+        &VideoJob { path: &out, still: false, source_time: Time::from_secs(3.5), length: Time::from_secs(0.2), source_size: (W as u32, H as u32), out: (W as u32, H as u32), fps: (30, 1), blend: None, grade: None, effects: &[], layered: None },
         |_, rgba| {
             frame = rgba;
             false

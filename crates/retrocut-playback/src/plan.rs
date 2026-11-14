@@ -4,7 +4,8 @@
 //! the storyline clip (real compositing comes with the Look page).
 //! Sound: every clip with audio plays, mixed together.
 
-use retrocut_core::{Grade, MediaItem, Mix, Motion, Project, Sound, Time};
+use retrocut_core::{Effect, Grade, MediaItem, Mix, Motion, Project, Sound, Time};
+use retrocut_media::background;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,21 +18,32 @@ pub struct VideoSource {
     pub height: u32,
     /// The clip's grade; `None` when neutral.
     pub grade: Option<Grade>,
+    /// The clip's effects (the FX tab), switched-off ones included.
+    pub effects: Vec<Effect>,
 }
 
 impl VideoSource {
-    /// The grade's ffmpeg filters for this source fitted inside `frame`,
-    /// followed by a comma, or nothing.
-    pub fn grade_filter(&self, frame: (u32, u32), tag: &str) -> String {
+    /// The grade's ffmpeg filters, then the effects', for this source fitted
+    /// inside `frame`, followed by a comma, or nothing.
+    pub fn grade_filter(&self, frame: (u32, u32), fps: (u32, u32), tag: &str) -> String {
         let size = crate::decode::fit_inside(self.width, self.height, frame);
-        self.grade.as_ref().and_then(|g| g.filter(size, tag)).map(|f| f + ",").unwrap_or_default()
+        let grade = self.grade.as_ref().and_then(|g| g.filter(size, tag));
+        // Moving effects follow the source's own time, so they look the
+        // same wherever the segment (or playback) starts.
+        let fx = retrocut_core::effects::filter_at(&self.effects, size, fps, self.source_in.secs(), tag);
+        [grade, fx].into_iter().flatten().map(|f| f + ",").collect()
+    }
+
+    /// Whether the picture is changed by a grade or an effect.
+    pub fn has_look(&self) -> bool {
+        self.grade.is_some() || self.effects.iter().any(|e| e.on)
     }
 
     /// The size the viewer decodes this source at. A graded source is
     /// drawn at its place in the frame, the same shape as in the export, so
-    /// big pixels and scanlines match.
+    /// big pixels, scanlines and effects match.
     pub fn preview_size(&self, canvas: (u32, u32)) -> (u32, u32) {
-        if self.grade.is_some() {
+        if self.has_look() {
             crate::decode::fit_inside(self.width, self.height, canvas)
         } else {
             crate::decode::fit(self.width, self.height, crate::PREVIEW_MAX)
@@ -74,9 +86,20 @@ pub struct VideoSeg {
     pub source: Option<VideoSource>,
     pub blend: Option<Blend>,
     pub overlays: Vec<Overlay>,
+    /// Draw the clip itself, blurred, behind it where it doesn't fill the
+    /// frame (the "blurred clip" backdrop). Set only when that is so.
+    pub blur_behind: bool,
 }
 
 impl VideoSeg {
+    /// Whether the whole frame has to be drawn by ffmpeg's filter graph
+    /// (see `decode::segment_graph`) rather than just the clip.
+    pub fn layered(&self) -> bool {
+        // A drop shadow falls outside the clip, so the whole frame is drawn.
+        let shadow = self.source.as_ref().is_some_and(|s| s.effects.iter().any(|e| e.on && e.is_shadow()));
+        !self.overlays.is_empty() || self.blur_behind || shadow
+    }
+
     /// The same segment starting `off` later (for starting mid-way).
     pub fn from_offset(&self, off: Time) -> VideoSeg {
         let mut one = self.clone();
@@ -169,6 +192,7 @@ struct Layer<'a> {
     media: &'a MediaItem,
     source_in: Time,
     grade: &'a Grade,
+    effects: &'a [Effect],
     sound: &'a Sound,
     motion: &'a Motion,
     /// The clip's own start and end, for its fades.
@@ -186,14 +210,14 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end) });
+            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end) });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration) };
+        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration) };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -251,7 +275,9 @@ pub fn plan(project: &Project) -> Plan {
         audio.push(seg);
     }
 
-    let is_video = |l: &Layer| l.media.has_video && l.lane >= 0;
+    // A hidden video track (the eye on its header) keeps its sound but
+    // shows no picture, in the viewer and the export alike.
+    let is_video = |l: &Layer| l.media.has_video && l.lane >= 0 && !project.lane_hidden(l.lane);
     let mut bounds = vec![Time::ZERO, duration];
     for l in layers.iter().filter(|l| is_video(l)) {
         bounds.extend([l.start, l.end]);
@@ -259,13 +285,19 @@ pub fn plan(project: &Project) -> Plan {
     for w in &windows {
         bounds.extend([w.start, w.end]);
     }
+    let frame = (f.width.max(2), f.height.max(2));
+    // A built-in background is drawn at the frame's own shape, whatever
+    // shape the project had when it was added.
+    let size_of = |m: &MediaItem| if background::is_generated(&m.path) || retrocut_core::effects::is_layer(&m.path) { frame } else { (m.width, m.height) };
+    let blur = project.backdrop.as_deref().is_some_and(background::is_blurred_clip);
     let source_of = |l: &Layer, at: Time| VideoSource {
         path: l.media.path.clone(),
         source_in: l.source_in + (at - l.start),
         still: l.media.still,
-        width: l.media.width,
-        height: l.media.height,
+        width: size_of(l.media).0,
+        height: size_of(l.media).1,
         grade: (!l.grade.is_neutral()).then(|| l.grade.clone()),
+        effects: l.effects.to_vec(),
     };
     bounds.sort();
     bounds.dedup();
@@ -281,7 +313,12 @@ pub fn plan(project: &Project) -> Plan {
         let mut over: Vec<usize> = Vec::new();
         let mut top = None;
         for i in active.iter().rev() {
-            if layers[*i].motion.is_identity() {
+            // An FX layer has no picture of its own, so it never hides what
+            // is below it.
+            if layers[*i].motion.is_identity()
+                && !retrocut_core::effects::is_layer(&layers[*i].media.path)
+                && !layers[*i].effects.iter().any(|effect| effect.on && (effect.is_chroma_key() || effect.moves_overlay()))
+            {
                 top = Some(*i);
                 break;
             }
@@ -321,8 +358,12 @@ pub fn plan(project: &Project) -> Plan {
         }
         last = Some(key);
         let seg = match blend {
-            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend), overlays },
-            None => VideoSeg { start: a, end: b, source: top.map(|i| source_of(&layers[i], a)), blend: None, overlays },
+            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend), overlays, blur_behind: false },
+            None => {
+                let source = top.map(|i| source_of(&layers[i], a));
+                let blur_behind = blur && source.as_ref().is_some_and(|s| crate::decode::fit_inside(s.width, s.height, frame) != frame);
+                VideoSeg { start: a, end: b, source, blend: None, overlays, blur_behind }
+            }
         };
         video.push(seg);
     }
@@ -396,6 +437,23 @@ mod tests {
     }
 
     #[test]
+    fn a_background_takes_the_frames_shape_and_the_blurred_backdrop_marks_clips_that_dont_fill() {
+        let mut p = Project::default();
+        let (a, bg) = (media(&mut p, "a.mp4", true, true), media(&mut p, "antoncut-bg:anton-retro", true, false));
+        p.timeline.append(a, "a", s(0.0), s(2.0), s(10.0)).unwrap();
+        p.timeline.append(bg, "bg", s(5.0), s(2.0), s(24.0 * 3600.0)).unwrap();
+        p.backdrop = Some(background::BLURRED_CLIP.into());
+        let f = p.format();
+        let plan = plan(&p);
+        let bg_src = plan.video[1].source.as_ref().unwrap();
+        // Added as 400x240 but drawn at the frame's own shape, carrying on from its source time.
+        assert_eq!(((bg_src.width, bg_src.height), bg_src.source_in), ((f.width, f.height), s(5.0)));
+        // a.mp4 (5:3) doesn't fill a 16:9 frame; the background does.
+        assert_eq!(plan.video.iter().map(|v| v.blur_behind).collect::<Vec<_>>(), vec![true, false]);
+        assert!(plan.video[0].layered());
+    }
+
+    #[test]
     fn audio_only_storyline_clip_has_no_picture_and_music_mixes_in() {
         let mut p = Project::default();
         let (vo, music) = (media(&mut p, "vo.wav", false, true), media(&mut p, "music.mp3", false, true));
@@ -403,7 +461,7 @@ mod tests {
         // Music extends past the main clip and plays to its full end.
         p.timeline.connect(clip, s(1.0), music, "music", s(0.0), s(9.0), -1).unwrap();
         let plan = plan(&p);
-        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(10.0), source: None, blend: None, overlays: Vec::new() }]);
+        assert_eq!(plan.video, vec![VideoSeg { start: s(0.0), end: s(10.0), source: None, blend: None, overlays: Vec::new(), blur_behind: false }]);
         assert_eq!(plan.audio.len(), 2);
         assert_eq!((plan.audio[1].start, plan.audio[1].end), (s(1.0), s(10.0)));
     }

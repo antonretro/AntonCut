@@ -3,7 +3,7 @@
 //!
 //! It works from the captions' words, so "Make captions" comes first.
 
-use crate::{App, ACCENT, DIM, TEXT};
+use crate::{App, accent, DIM, TEXT};
 use eframe::egui::{self, Color32};
 use retrocut_core::captions;
 use retrocut_core::takes::{pick, Phrase, Said, Verdict};
@@ -59,7 +59,7 @@ impl App {
     pub(crate) fn take_picker(&mut self, ui: &mut egui::Ui) {
         let have_words = !self.project.transcripts.is_empty();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Take Picker").strong().color(ACCENT));
+            ui.label(egui::RichText::new("Take Picker").strong().color(accent()));
             if ui.add_enabled(have_words, egui::Button::new("Find retakes")).on_hover_text("Finds lines you said more than once, anything followed by \"cut\" or \"again\", and stumbles").on_disabled_hover_text("Make captions first: Take Picker works from the words").clicked() {
                 self.find_takes();
             }

@@ -309,8 +309,9 @@ impl Grade {
         self.grain = other.grain;
     }
 
-    /// The colour matrix for exposure, white balance and saturation.
-    fn matrix(&self) -> [[f32; 3]; 3] {
+    /// The colour matrix for exposure, white balance and saturation
+    /// (rows are output channels). Shared with the viewer's GPU grade.
+    pub fn matrix(&self) -> [[f32; 3]; 3] {
         let e = 2f32.powf(self.exposure.clamp(-4.0, 4.0));
         let t = self.temperature.clamp(-1.0, 1.0);
         let m = self.tint.clamp(-1.0, 1.0);

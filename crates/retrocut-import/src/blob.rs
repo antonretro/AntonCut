@@ -444,7 +444,7 @@ pub fn tools(lua: &str) -> Vec<Tool> {
 }
 
 /// Index of the `}` matching the `{` at `open`, skipping strings.
-fn match_brace(b: &[u8], open: usize) -> Option<usize> {
+pub(crate) fn match_brace(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0;
     let mut k = open;
     let mut in_str = false;

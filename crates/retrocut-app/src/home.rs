@@ -1,7 +1,7 @@
 //! The Home screen, first-run setup, the guided tour, the shortcuts list
 //! and the About window.
 
-use crate::{paint_cover, App, Page, ACCENT, BG0, BG1, BG2, DIM, LINE, TEXT};
+use crate::{paint_cover, App, Page, accent, BG0, BG1, BG2, DIM, LINE, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{Project, Time};
 use std::collections::HashMap;
@@ -63,7 +63,7 @@ const STARTS: [(&str, &str, &str); 4] = [
 
 /// Shortcuts that work today, grouped. Kept in step with `shortcuts()` in main.rs.
 pub const KEYS: &[(&str, &[(&str, &str)])] = &[
-    ("Playback", &[("Space", "Play / pause"), ("Home / End", "Go to start / end")]),
+    ("Playback", &[("Space", "Play / pause"), ("Home / End", "Go to start / end"), ("F11", "Full screen on / off")]),
     (
         "Editing",
         &[
@@ -113,7 +113,7 @@ fn load_card(path: PathBuf, tx: Sender<Loaded>, ctx: egui::Context) {
         let info = (p.name.clone(), p.timeline.duration(), p.timeline.clips.len(), p.format().name.clone());
         // The first frame of the first clip with a picture.
         let thumb = p.timeline.clips.iter().find_map(|c| {
-            let m = p.media(c.media).filter(|m| m.has_video && m.path.is_file())?;
+            let m = p.media(c.media).filter(|m| m.has_video && (m.path.is_file() || retrocut_media::background::is_generated(&m.path)))?;
             let size = retrocut_media::thumbs::thumb_size(m.width, m.height, 124);
             let rgba = retrocut_media::thumbs::thumbnail(&m.path, m.still, c.source_in.secs(), size)?;
             Some((size, rgba))
@@ -168,7 +168,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Anton").size(30.0).strong().color(Color32::WHITE));
                 ui.add_space(-6.0);
-                ui.label(egui::RichText::new("Cut").size(30.0).strong().color(ACCENT));
+                ui.label(egui::RichText::new("Cut").size(30.0).strong().color(accent()));
             });
             ui.label(egui::RichText::new("Fast, free, open-source video editing").color(DIM));
             ui.add_space(26.0);
@@ -183,7 +183,7 @@ impl App {
                 let f = self.project.formats.iter().find(|f| f.name == format).map_or(16.0 / 9.0, |f| f.aspect());
                 let box_h = 28.0;
                 let shape = Rect::from_center_size(Pos2::new(rect.left() + 28.0, rect.center().y), Vec2::new((box_h * f).min(40.0), if f > 1.4 { box_h * f.min(1.43) / f } else { box_h }));
-                p.rect_stroke(shape, 2.0, Stroke::new(1.5_f32, if resp.hovered() { ACCENT } else { Color32::from_gray(150) }), StrokeKind::Inside);
+                p.rect_stroke(shape, 2.0, Stroke::new(1.5_f32, if resp.hovered() { accent() } else { Color32::from_gray(150) }), StrokeKind::Inside);
                 p.text(Pos2::new(rect.left() + 58.0, rect.center().y - 7.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), Color32::WHITE);
                 p.text(Pos2::new(rect.left() + 58.0, rect.center().y + 9.0), Align2::LEFT_CENTER, note, FontId::proportional(10.5), DIM);
                 if resp.clicked() {
@@ -249,7 +249,7 @@ impl App {
                             let card = self.h.cards.get(path).and_then(Option::as_ref);
                             p.rect_filled(rect, 8.0, if resp.hovered() && !missing { Color32::from_rgb(40, 40, 47) } else { BG1 });
                             if resp.hovered() && !missing {
-                                p.rect_stroke(rect, 8.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                                p.rect_stroke(rect, 8.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
                             }
                             let thumb = Rect::from_min_size(rect.min + Vec2::splat(8.0), Vec2::new(W - 16.0, (W - 16.0) * 9.0 / 16.0));
                             p.rect_filled(thumb, 5.0, Color32::BLACK);
@@ -329,7 +329,7 @@ impl App {
                 ui.horizontal(|ui| {
                     for i in 0..3 {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 4.0), Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, if i <= step { ACCENT } else { LINE });
+                        ui.painter().rect_filled(r, 2.0, if i <= step { accent() } else { LINE });
                     }
                 });
                 ui.add_space(14.0);
@@ -344,8 +344,8 @@ impl App {
                             let on = self.x.settings.makes.as_deref() == Some(key);
                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
                             let p = ui.painter();
-                            p.rect_filled(rect, 6.0, if on { ACCENT.linear_multiply(0.3) } else if resp.hovered() { Color32::from_rgb(52, 52, 60) } else { BG2 });
-                            p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, if on { ACCENT } else { LINE }), StrokeKind::Inside);
+                            p.rect_filled(rect, 6.0, if on { accent().linear_multiply(0.3) } else if resp.hovered() { Color32::from_rgb(52, 52, 60) } else { BG2 });
+                            p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, if on { accent() } else { LINE }), StrokeKind::Inside);
                             p.text(Pos2::new(rect.left() + 14.0, rect.center().y - 6.0), Align2::LEFT_CENTER, label, FontId::proportional(13.0), Color32::WHITE);
                             p.text(Pos2::new(rect.left() + 14.0, rect.center().y + 9.0), Align2::LEFT_CENTER, note, FontId::proportional(10.5), DIM);
                             if resp.clicked() {
@@ -407,7 +407,7 @@ impl App {
                         let last = step == 2;
                         let label = if last { "Start editing" } else { "Next" };
                         let ready = step != 0 || self.x.settings.makes.is_some();
-                        if ui.add_enabled(ready, egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(120.0, 30.0))).clicked() {
+                        if ui.add_enabled(ready, egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(120.0, 30.0))).clicked() {
                             next = if last { None } else { Some(step + 1) };
                         }
                         if step > 0 && ui.button("Back").clicked() {
@@ -480,7 +480,7 @@ impl App {
             .pivot(anchor)
             .fixed_pos(offset.to_pos2())
             .show(ctx, |ui| {
-                egui::Frame::new().fill(BG1).stroke(Stroke::new(1.5_f32, ACCENT)).corner_radius(8.0).inner_margin(16.0).show(ui, |ui| {
+                egui::Frame::new().fill(BG1).stroke(Stroke::new(1.5_f32, accent())).corner_radius(8.0).inner_margin(16.0).show(ui, |ui| {
                     ui.set_width(320.0);
                     ui.label(egui::RichText::new(format!("{} of {}", step + 1, TOUR.len())).small().color(DIM));
                     ui.label(egui::RichText::new(title).size(16.0).strong().color(Color32::WHITE));
@@ -489,7 +489,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         let last = step + 1 == TOUR.len();
-                        if ui.add(egui::Button::new(egui::RichText::new(if last { "Done" } else { "Next" }).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85))).clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new(if last { "Done" } else { "Next" }).color(Color32::WHITE)).fill(accent().linear_multiply(0.85))).clicked() {
                             next = if last { None } else { Some(step + 1) };
                         }
                         if step > 0 && ui.button("Back").clicked() {
@@ -542,7 +542,7 @@ impl App {
         egui::Window::new("Keyboard shortcuts").open(&mut keys).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             for (group, list) in KEYS {
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(*group).strong().color(ACCENT));
+                ui.label(egui::RichText::new(*group).strong().color(accent()));
                 egui::Grid::new(("keys", *group)).num_columns(2).spacing([18.0, 5.0]).min_col_width(130.0).show(ui, |ui| {
                     for (k, what) in *list {
                         key_cap(ui, k);
@@ -564,7 +564,7 @@ impl App {
                 // One label, so the two colours sit together with no gap.
                 let mut word = egui::text::LayoutJob::default();
                 word.append("Anton", 0.0, egui::TextFormat { font_id: FontId::proportional(40.0), color: Color32::WHITE, ..Default::default() });
-                word.append("Cut", 0.0, egui::TextFormat { font_id: FontId::proportional(40.0), color: ACCENT, ..Default::default() });
+                word.append("Cut", 0.0, egui::TextFormat { font_id: FontId::proportional(40.0), color: accent(), ..Default::default() });
                 ui.label(word);
                 ui.label(egui::RichText::new(format!("Version {}", crate::updates::VERSION)).color(DIM));
                 ui.add_space(8.0);
@@ -580,7 +580,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 14.0;
                         ui.hyperlink_to("Website", "https://www.antonretro.com");
-                        ui.hyperlink_to("Source code", env!("CARGO_PKG_REPOSITORY"));
+                        ui.hyperlink_to("Downloads", crate::updates::RELEASES_PAGE);
                         if ui.link("What's new").clicked() {
                             self.show_whats_new();
                         }
@@ -630,7 +630,7 @@ fn dim(ctx: &egui::Context, hole: Option<Rect>) {
             ] {
                 p.rect_filled(r, 0.0, shade);
             }
-            p.rect_stroke(h, 4.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Outside);
+            p.rect_stroke(h, 4.0, Stroke::new(2.0_f32, accent()), StrokeKind::Outside);
         }
         None => {
             p.rect_filled(screen, 0.0, shade);

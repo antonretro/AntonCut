@@ -174,7 +174,7 @@ impl EmotivePreset {
             EmotivePreset::LoFiChill => (2.5, -2.5, 0.15, true, 9.0),
             EmotivePreset::CinematicTrailer => (4.0, 2.0, 0.20, true, 10.0),
         };
-        timeline.mix.duck_db = duck_db;
+        timeline.mix.duck_db = f32::max(duck_db, 18.0);
         timeline.mix.loudness = Loudness::Web;
         let has_linked_voice = timeline.connected.iter().any(|c| c.linked && c.lane < 0);
         for c in &mut timeline.connected {
@@ -185,9 +185,10 @@ impl EmotivePreset {
                     c.sound.bass = bass;
                     c.sound.treble = treble;
                     c.sound.duck = false;
+                    c.sound.gain_db = c.sound.gain_db.max(0.0);
                 } else {
                     c.sound.duck = true;
-                    c.sound.gain_db = c.sound.gain_db.min(-3.0);
+                    c.sound.gain_db = c.sound.gain_db.min(-20.0);
                 }
             }
         }
@@ -197,8 +198,33 @@ impl EmotivePreset {
                 c.sound.denoise = denoise;
                 c.sound.bass = bass;
                 c.sound.treble = treble;
+                c.sound.gain_db = c.sound.gain_db.max(0.0);
             }
         }
+    }
+}
+
+/// Drops music clips to -20 dB or lower, ducks them under speech, and keeps
+/// voice clips louder so dialogue always sits cleanly on top of music.
+pub fn balance_music_and_voice(timeline: &mut crate::Timeline) {
+    timeline.mix.duck_db = timeline.mix.duck_db.max(20.0);
+    let has_linked_voice = timeline.connected.iter().any(|c| c.linked && c.lane < 0);
+    for c in &mut timeline.connected {
+        if c.lane < 0 {
+            if c.linked || (!has_linked_voice && c.duration.secs() < 30.0 && c.sound.voice) {
+                c.sound.voice = true;
+                c.sound.duck = false;
+                c.sound.gain_db = c.sound.gain_db.max(0.0);
+            } else {
+                c.sound.duck = true;
+                c.sound.gain_db = c.sound.gain_db.min(-20.0);
+            }
+        }
+    }
+    for c in &mut timeline.clips {
+        c.sound.voice = true;
+        c.sound.duck = false;
+        c.sound.gain_db = c.sound.gain_db.max(0.0);
     }
 }
 

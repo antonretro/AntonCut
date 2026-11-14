@@ -5,7 +5,7 @@
 //! Drag a transition onto a cut, double-click one to put it on the cut
 //! nearest the playhead, or press Ctrl+T for a cross dissolve (like Resolve).
 
-use crate::{App, ACCENT, BG2, DIM, TEXT};
+use crate::{App, accent, BG2, DIM, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::transitions::{self, DEFAULT_KIND, DEFAULT_SECS, FAVOURITES, KINDS};
 use retrocut_core::{ClipId, Time, TransitionId};
@@ -148,7 +148,7 @@ impl App {
                 let r = Rect::from_min_max(Pos2::new(x_of(w.start), top + 3.0), Pos2::new(x_of(w.end), top + height - 3.0));
                 p.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(28, 28, 34, 225));
                 p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0_f32, Color32::from_gray(120)));
-                let edge = if on { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_gray(150)) };
+                let edge = if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(150)) };
                 p.rect_stroke(r, 4.0, edge, StrokeKind::Inside);
                 if k == 0 && r.width() > 40.0 {
                     p.with_clip_rect(r.shrink(2.0)).text(r.center(), Align2::CENTER_CENTER, transitions::name_of(&t.kind), FontId::proportional(10.0), Color32::WHITE);
@@ -163,23 +163,76 @@ impl App {
 
     /// While a transition is dragged over the timeline: mark the cut it would land on.
     pub(crate) fn paint_drop_target(&self, p: &egui::Painter, cut_x: f32, top: f32, bottom: f32) {
-        p.line_segment([Pos2::new(cut_x, top), Pos2::new(cut_x, bottom)], Stroke::new(3.0_f32, ACCENT));
-        p.circle_filled(Pos2::new(cut_x, top + 4.0), 5.0, ACCENT);
+        p.line_segment([Pos2::new(cut_x, top), Pos2::new(cut_x, bottom)], Stroke::new(3.0_f32, accent()));
+        p.circle_filled(Pos2::new(cut_x, top + 4.0), 5.0, accent());
     }
 
-    /// The selected transition's controls, in the timeline tool strip.
+    /// The selected transition's controls in the timeline tool strip, on
+    /// the pages without the Inspector.
     pub(crate) fn transition_controls(&mut self, ui: &mut egui::Ui) {
-        let Some(id) = self.t.selected else { return };
-        let Some(t) = self.project.timeline.transition(id).cloned() else {
+        let Some(id) = self.t.selected.filter(|id| self.project.timeline.transition(*id).is_some()) else {
             self.t.selected = None;
             return;
         };
-        let window = self.project.timeline.transition_windows().into_iter().find(|w| w.id == id);
         ui.add_space(6.0);
         ui.separator();
         ui.label(egui::RichText::new("Transition").color(DIM));
+        self.transition_look(ui, id, 150.0);
+        self.transition_length(ui, id);
+        if ui.small_button("Remove").on_hover_text("Delete").clicked() {
+            self.delete_selected_transition();
+        }
+    }
+
+    /// The selected transition as folding sections, for the Inspector.
+    pub(crate) fn transition_sections(&mut self, ui: &mut egui::Ui, id: TransitionId) {
+        let Some(t) = self.project.timeline.transition(id).cloned() else { return };
+        for (i, part) in TransitionPart::ALL.into_iter().enumerate() {
+            let open = crate::inspector_ui::starts_open(false, i);
+            let reset = crate::inspector_ui::section(ui, "inspector-transition", part.title(), open, Some(part.differs(&t)), |ui| match part {
+                TransitionPart::Look => {
+                    crate::theme::prop_row(ui, "Look", true, |ui| {
+                        let w = ui.available_width() - 8.0;
+                        self.transition_look(ui, id, w);
+                    });
+                }
+                TransitionPart::Length => {
+                    crate::theme::prop_row(ui, "Length", true, |ui| {
+                        // Leave room for the Sound tick box beside the slider.
+                        ui.spacing_mut().slider_width = (ui.spacing().slider_width - 70.0).max(40.0);
+                        self.transition_length(ui, id);
+                    });
+                }
+            });
+            if reset {
+                let mut x = t.clone();
+                part.reset(&mut x);
+                self.change_transition(id, &x.kind, x.duration, x.audio);
+            }
+        }
+        ui.add_space(6.0);
+        if ui.button("Remove transition").clicked() {
+            self.delete_selected_transition();
+        }
+    }
+
+    /// Put a new look, length and sound on a transition, as one undo step.
+    fn change_transition(&mut self, id: TransitionId, kind: &str, len: Time, audio: bool) {
+        let Some(clip) = self.project.timeline.transition(id).map(|t| t.after) else { return };
+        self.edit("Changed transition", |tl| {
+            let id = tl.set_transition(clip, kind, len)?;
+            if let Some(x) = tl.transitions.iter_mut().find(|x| x.id == id) {
+                x.audio = audio;
+            }
+            Ok(())
+        });
+    }
+
+    /// The menu of transition looks.
+    fn transition_look(&mut self, ui: &mut egui::Ui, id: TransitionId, width: f32) {
+        let Some(t) = self.project.timeline.transition(id).cloned() else { return };
         let mut kind = t.kind.clone();
-        egui::ComboBox::from_id_salt("tr-kind").selected_text(transitions::name_of(&kind)).width(150.0).height(400.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("tr-kind").selected_text(transitions::name_of(&kind)).width(width).height(400.0).show_ui(ui, |ui| {
             let mut group = "";
             for (k, name, g) in KINDS {
                 if *g != group {
@@ -189,6 +242,15 @@ impl App {
                 ui.selectable_value(&mut kind, k.to_string(), *name);
             }
         });
+        if kind != t.kind {
+            self.change_transition(id, &kind, t.duration, t.audio);
+        }
+    }
+
+    /// The length slider and whether the sound crossfades too.
+    fn transition_length(&mut self, ui: &mut egui::Ui, id: TransitionId) {
+        let Some(t) = self.project.timeline.transition(id).cloned() else { return };
+        let window = self.project.timeline.transition_windows().into_iter().find(|w| w.id == id);
         let mut secs = t.duration.secs() as f32;
         let slider = ui.add(egui::Slider::new(&mut secs, 0.1..=4.0).suffix(" s").max_decimals(2).step_by(0.05)).on_hover_text("Length. It can't take more than half of either clip.");
         let mut audio = t.audio;
@@ -196,22 +258,11 @@ impl App {
         if let Some(w) = window.filter(|w| (w.end - w.start) < t.duration) {
             ui.label(egui::RichText::new(format!("shown {:.2} s", (w.end - w.start).secs())).color(DIM)).on_hover_text("A clip next to it is short, so the transition is shortened to fit");
         }
-        if ui.small_button("Remove").on_hover_text("Delete").clicked() {
-            self.delete_selected_transition();
-            return;
-        }
         let new_len = Time::from_secs(secs as f64);
         // Dragging the slider makes one undo step, not one per frame.
         let changed_len = slider.drag_stopped() || (slider.changed() && !slider.dragged());
-        if kind != t.kind || changed_len || audio != t.audio {
-            let (clip, len) = (t.after, if changed_len { new_len } else { t.duration });
-            self.edit("Changed transition", |tl| {
-                let id = tl.set_transition(clip, &kind, len)?;
-                if let Some(x) = tl.transitions.iter_mut().find(|x| x.id == id) {
-                    x.audio = audio;
-                }
-                Ok(())
-            });
+        if changed_len || audio != t.audio {
+            self.change_transition(id, &t.kind, if changed_len { new_len } else { t.duration }, audio);
         } else if slider.dragged() {
             // Live while dragging, recorded on release.
             if let Some(x) = self.project.timeline.transitions.iter_mut().find(|x| x.id == id) {
@@ -314,17 +365,80 @@ impl App {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let media = !self.t.browsing && !self.ti.browsing;
+                let media = !self.t.browsing && !self.ti.browsing && !self.bg.browsing && !self.fx.browsing;
                 if ui.selectable_label(media, "Media").clicked() {
-                    (self.t.browsing, self.ti.browsing) = (false, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, false, false);
                 }
                 if ui.selectable_label(self.t.browsing, "Transitions").clicked() {
-                    (self.t.browsing, self.ti.browsing) = (true, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (true, false, false, false);
                 }
                 if ui.selectable_label(self.ti.browsing, "Titles").clicked() {
-                    (self.t.browsing, self.ti.browsing) = (false, true);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, true, false, false);
+                }
+                if ui.selectable_label(self.bg.browsing, "Backgrounds").clicked() {
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, true, false);
+                }
+                if ui.selectable_label(self.fx.browsing, "FX").on_hover_text("Effects: drag one onto a clip").clicked() {
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, false, true);
                 }
             });
         });
+    }
+}
+
+/// The parts of a transition, one folding section each.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum TransitionPart {
+    Look,
+    Length,
+}
+
+impl TransitionPart {
+    pub(crate) const ALL: [TransitionPart; 2] = [TransitionPart::Look, TransitionPart::Length];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            TransitionPart::Look => "Look",
+            TransitionPart::Length => "Length and sound",
+        }
+    }
+
+    /// Put this part back to a new transition's: a one-second cross
+    /// dissolve that crossfades the sound.
+    pub(crate) fn reset(self, t: &mut retrocut_core::transitions::Transition) {
+        match self {
+            TransitionPart::Look => t.kind = DEFAULT_KIND.into(),
+            TransitionPart::Length => (t.duration, t.audio) = (Time::from_secs(DEFAULT_SECS), true),
+        }
+    }
+
+    pub(crate) fn differs(self, t: &retrocut_core::transitions::Transition) -> bool {
+        let mut d = t.clone();
+        self.reset(&mut d);
+        d != *t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use retrocut_core::transitions::Transition;
+
+    fn dissolve() -> Transition {
+        Transition { id: 1, after: 1, kind: DEFAULT_KIND.into(), duration: Time::from_secs(DEFAULT_SECS), audio: true }
+    }
+
+    #[test]
+    fn a_new_cross_dissolve_has_no_changed_sections() {
+        assert!(TransitionPart::ALL.iter().all(|p| !p.differs(&dissolve())));
+    }
+
+    #[test]
+    fn a_longer_silent_transition_marks_length_and_sound() {
+        let mut t = Transition { duration: Time::from_secs(2.0), audio: false, ..dissolve() };
+        assert!(TransitionPart::Length.differs(&t));
+        assert!(!TransitionPart::Look.differs(&t));
+        TransitionPart::Length.reset(&mut t);
+        assert_eq!(t, dissolve());
     }
 }

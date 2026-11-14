@@ -67,7 +67,7 @@ fn a_cut_off_a_keyframe_lands_on_the_right_frame() {
             out,
             fps: plan.fps,
             blend: None,
-            grade: None,
+            grade: None, effects: &[],
             layered: None,
         },
         |_, rgba| {
@@ -149,7 +149,7 @@ fn a_cross_dissolve_mixes_the_two_clips_on_the_right_frames() {
             out,
             fps: plan.fps,
             blend: Some((src, blend)),
-            grade: None,
+            grade: None, effects: &[],
             layered: None,
         },
         |_, rgba| {

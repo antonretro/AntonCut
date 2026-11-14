@@ -6,6 +6,7 @@
 
 use crate::plan::{Blend, Overlay, VideoSeg, VideoSource};
 use retrocut_core::Time;
+use retrocut_media::background;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
@@ -59,7 +60,14 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
     let mut graph = String::new();
     let (w, h) = size;
     for (k, src) in [from, &blend.to].into_iter().enumerate() {
-        if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &s(blend.window + Time::from_secs(0.2))) {
+        let bg_speed = src
+            .effects
+            .iter()
+            .find(|e| e.on && e.kind == "speed")
+            .map_or(1.0, |e| f64::from(e.amount.clamp(0.05, 8.0)));
+        if let Some(bg) = background::parse(&src.path) {
+            args.extend(background::input_args_with_speed(bg, size, fps, (blend.window + Time::from_secs(0.2)).secs(), src.source_in.secs(), bg_speed));
+        } else if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &s(blend.window + Time::from_secs(0.2))) {
             args.extend(card);
         } else {
             if src.still {
@@ -74,7 +82,7 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-        let grade = src.grade_filter((w, h), &format!("x{}", first + k));
+        let grade = src.grade_filter((w, h), fps, &format!("x{}", first + k));
         graph += &format!(
             "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=gbrap,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
@@ -101,7 +109,7 @@ fn secs(t: Time) -> String {
 /// Whether a clip's file can't be found (moved, renamed, or on a drive that
 /// isn't plugged in).
 pub fn is_offline(path: &Path) -> bool {
-    !path.is_file()
+    !path.is_file() && !background::is_generated(path)
 }
 
 /// ffmpeg input that stands in for a file that can't be found: a dark red
@@ -121,8 +129,17 @@ fn offline_card(path: &Path, size: (u32, u32), fps: (u32, u32), len: &str) -> Op
     Some(["-f", "lavfi", "-t", len, "-i", &card].map(OsString::from).to_vec())
 }
 
-/// Input arguments for one source, `len` long from its `source_in`.
-fn source_input(src: &VideoSource, len: Time, fps: (u32, u32)) -> Vec<OsString> {
+/// Input arguments for one source, `len` long from its `source_in`. A
+/// built-in background is drawn at `frame`, the size it will be shown at.
+fn source_input(src: &VideoSource, len: Time, fps: (u32, u32), frame: (u32, u32)) -> Vec<OsString> {
+    if let Some(bg) = background::parse(&src.path) {
+        let bg_speed = src
+            .effects
+            .iter()
+            .find(|e| e.on && e.kind == "speed")
+            .map_or(1.0, |e| f64::from(e.amount.clamp(0.05, 8.0)));
+        return background::input_args_with_speed(bg, frame, fps, len.secs(), src.source_in.secs(), bg_speed);
+    }
     if let Some(card) = offline_card(&src.path, (src.width, src.height), fps, &secs(len)) {
         return card;
     }
@@ -150,13 +167,18 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     let now = m.at(o.offset);
     let (fw, fh) = fit_inside(o.src.width, o.src.height, size);
     let flags = if o.src.width > 0 && o.src.width < 640 { "neighbor" } else { "lanczos" };
-    let grade = o.src.grade_filter(size, &format!("o{input}"));
+    let grade = o.src.grade_filter(size, fps, &format!("o{input}"));
     let mut f = format!(
         "[{input}:v]fps={}/{},trim=duration={},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba",
         fps.0,
         fps.1,
         secs(len)
     );
+    if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()) {
+        let color = if key.kind == "green-screen" { "0x00ff00" } else { "0x0000ff" };
+        let similarity = 0.05 + 0.30 * key.amount.clamp(0.0, 1.0);
+        f += &format!(",colorkey={color}:{similarity:.4}:0.075");
+    }
     // Crop (as it is at the segment's start).
     // Each side up to 98%, and never all of the picture across or down.
     let [cl, ct, cr, cb] = now.crop.map(|c| c.clamp(0.0, 0.98));
@@ -199,10 +221,28 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         let d = even((cw * cw + ch * ch).sqrt() * m.max_scale().max(sx).max(sy) + 4.0);
         f += &format!(",rotate=a='({rotation})*PI/180':ow={d}:oh={d}:c=black@0");
     }
+    // The drop shadow goes on last, so it matches the picture as it is
+    // moved, sized and turned on screen.
+    if let Some(shadow) = retrocut_core::effects::shadow_filter(&o.src.effects, size, &format!("o{input}")) {
+        f += ",";
+        f += &shadow;
+    }
     f += &format!("[o{input}];");
-    let x = m.expr(o.offset, "t", |t| t.pos[0]);
-    let y = m.expr(o.offset, "t", |t| t.pos[1]);
-    let eval = if animated { "frame" } else { "init" };
+    let mut x = m.expr(o.offset, "t", |t| t.pos[0]);
+    let mut y = m.expr(o.offset, "t", |t| t.pos[1]);
+    let movement = o.src.effects.iter().find(|effect| effect.on && effect.moves_overlay());
+    if let Some(effect) = movement {
+        let time = format!("(t+{:.6})", o.src.source_in.secs());
+        let amount = f64::from(effect.amount.clamp(0.0, 1.0)) * 0.025;
+        let (phase, horizontal, vertical) = if effect.kind == "float" {
+            (time, 2.1, 2.8)
+        } else {
+            (format!("(floor({time}*9)/9)"), 29.0, 31.0)
+        };
+        x = format!("({x})+{amount:.5}*sin({phase}*{horizontal})");
+        y = format!("({y})+{amount:.5}*cos({phase}*{vertical})");
+    }
+    let eval = if animated || movement.is_some() { "frame" } else { "init" };
     f += &format!(
         "[{under}][o{input}]overlay=x='{w}/2+({x})*{w}-overlay_w/2':y='{h}/2+({y})*{h}-overlay_h/2':eval={eval}:format=auto,format=rgba[{out}]"
     );
@@ -233,15 +273,33 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             n += 2;
         }
         (Some(src), None) => {
-            args.extend(source_input(src, len, fps));
+            args.extend(source_input(src, len, fps, size));
             // Small (retro) sources are scaled up with sharp pixels.
             let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-            let grade = src.grade_filter(size, &format!("v{n}"));
-            graph += &format!(
-                "[{n}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
-                 setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
-                 trim=duration={l},setpts=PTS-STARTPTS[{base}]"
-            );
+            let grade = src.grade_filter(size, fps, &format!("v{n}"));
+            if seg.blur_behind && fit_inside(src.width, src.height, size) != size && !background::is_generated(&src.path) {
+                // The "blurred clip" backdrop: the clip itself filling the
+                // frame, blurred and darkened, behind the clip. Blurred at a
+                // quarter size, which is quicker and softer.
+                let (qw, qh) = (even(w as f32 / 4.0), even(h as f32 / 4.0));
+                let r = (qw.min(qh) / 36).max(1);
+                graph += &format!(
+                    "[{n}:v]fps={fps_n}/{fps_d},setsar=1,split[bs{n}][fs{n}];\
+                     [bs{n}]scale={qw}:{qh}:force_original_aspect_ratio=increase:flags=bilinear,crop={qw}:{qh},boxblur={r}:2,\
+                     colorchannelmixer=rr=0.7:gg=0.7:bb=0.7,scale={w}:{h}:flags=bilinear,setsar=1,format=rgba[bb{n}];\
+                     [fs{n}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=rgba[ff{n}];\
+                     [bb{n}][ff{n}]overlay=(W-w)/2:(H-h)/2:format=rgb,format=rgba,trim=duration={l},setpts=PTS-STARTPTS[{base}]"
+                );
+            } else {
+                // A drop shadow on a clip that doesn't fill the frame falls
+                // on what is around it, and is cut back to the frame.
+                let shadow = retrocut_core::effects::shadow_filter(&src.effects, size, &format!("v{n}")).map(|s| format!("{s},crop={w}:{h},")).unwrap_or_default();
+                graph += &format!(
+                    "[{n}:v]fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
+                     setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,{shadow}\
+                     trim=duration={l},setpts=PTS-STARTPTS[{base}]"
+                );
+            }
             n += 1;
         }
         _ => {
@@ -252,12 +310,21 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
     }
     let mut under = base;
     for (k, o) in seg.overlays.iter().enumerate() {
-        args.extend(source_input(&o.src, len, fps));
-        let next = if k + 1 == seg.overlays.len() { out.to_string() } else { format!("u{n}") };
+        // Named by the segment's first input and the layer's place, which
+        // stays unique even for FX layers, which take no input.
+        let next = if k + 1 == seg.overlays.len() { out.to_string() } else { format!("u{first}k{k}") };
         graph += ";";
-        graph += &overlay_chain(o, size, fps, len, n, &under, &next);
+        if retrocut_core::effects::is_layer(&o.src.path) {
+            // An FX layer has no picture: everything drawn so far, below it,
+            // goes through its effects; nothing above it does.
+            let fx = retrocut_core::effects::filter_at(&o.src.effects, size, fps, o.offset, &format!("l{first}k{k}")).unwrap_or_else(|| "null".into());
+            graph += &format!("[{under}]{fx},format=rgba[{next}]");
+        } else {
+            args.extend(source_input(&o.src, len, fps, size));
+            graph += &overlay_chain(o, size, fps, len, n, &under, &next);
+            n += 1;
+        }
         under = next;
-        n += 1;
     }
     (args, graph, n - first)
 }
@@ -278,6 +345,8 @@ pub struct VideoJob<'a> {
     pub blend: Option<(&'a VideoSource, &'a Blend)>,
     /// The clip's grade filters (ignored for transitions, which carry their own).
     pub grade: Option<&'a retrocut_core::Grade>,
+    /// The clip's effects, run after the grade (ignored like the grade).
+    pub effects: &'a [retrocut_core::Effect],
     /// A segment with moved clips on top, already started where wanted:
     /// drawn whole at `out` (the frame shape) by [`segment_graph`].
     pub layered: Option<&'a VideoSeg>,
@@ -301,11 +370,13 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
         cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
         return run_frames(cmd, job.out, on_frame);
     }
-    if let Some(card) = offline_card(job.path, job.source_size, job.fps, &secs(job.length)) {
+    if let Some(bg) = background::parse(job.path) {
+        cmd.args(background::input_args(bg, job.out, job.fps, job.length.secs(), job.source_time.secs()));
+    } else if let Some(card) = offline_card(job.path, job.source_size, job.fps, &secs(job.length)) {
         cmd.args(card);
     } else {
-        // Hardware decoding costs start-up time, so only use it on big sources.
-        if job.source_size.0 * job.source_size.1 > 1280 * 720 && !job.still {
+        // Hardware decoding costs start-up time, so only use it on 720p+ sources.
+        if job.source_size.0 * job.source_size.1 >= 1280 * 720 && !job.still {
             cmd.args(["-hwaccel", "auto"]);
         }
         if job.still {
@@ -317,9 +388,13 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     }
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
     // A graded source is scaled the way the export scales it, so it matches.
-    let (flags, grade) = match job.grade.and_then(|g| g.filter(job.out, "g")) {
-        Some(f) => (if job.source_size.0 > 0 && job.source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" }, format!(",{f}")),
-        None => ("", String::new()),
+    // Moving effects read the source's own time, as in the export.
+    let start = if job.still { 0.0 } else { job.source_time.secs() };
+    let look: Vec<String> = [job.grade.and_then(|g| g.filter(job.out, "g")), retrocut_core::effects::filter_at(job.effects, job.out, job.fps, start, "g")].into_iter().flatten().collect();
+    let (flags, grade) = if look.is_empty() {
+        ("", String::new())
+    } else {
+        (if job.source_size.0 > 0 && job.source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" }, format!(",{}", look.join(",")))
     };
     cmd.args(["-an", "-sn", "-vf", &format!("fps={}/{},scale={}:{}{flags}{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
@@ -392,6 +467,109 @@ impl AudioReader {
         for (i, (d, b)) in dst.iter_mut().zip(self.bytes[..got - got % 4].chunks_exact(4)).enumerate() {
             *d += f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * gain(i / 2);
         }
+    }
+}
+
+/// A persistent, hardware-accelerated (`-hwaccel auto`) video decoder session
+/// kept warm across sequential frame steps, J/K/L shuttling, and forward
+/// scrubbing so `Scrubber` does not respawn `ffmpeg.exe` on every frame.
+pub struct VideoReader {
+    _proc: Proc,
+    out: ChildStdout,
+    path: std::path::PathBuf,
+    out_size: (u32, u32),
+    fps: (u32, u32),
+    grade_sig: Option<String>,
+    base_time: Time,
+    frames_read: i64,
+    done: bool,
+}
+
+impl VideoReader {
+    pub fn open(
+        path: &Path,
+        source_time: Time,
+        source_size: (u32, u32),
+        out_size: (u32, u32),
+        fps: (u32, u32),
+        grade: Option<&retrocut_core::Grade>,
+    ) -> std::io::Result<VideoReader> {
+        let mut cmd = retrocut_media::command("ffmpeg");
+        cmd.args(["-v", "error", "-nostdin"]);
+        if source_size.0 * source_size.1 >= 1280 * 720 {
+            cmd.args(["-hwaccel", "auto"]);
+        }
+        cmd.args(["-ss", &format!("{:.6}", source_time.secs().max(0.0))]);
+        cmd.arg("-i").arg(path);
+        cmd.args(["-t", "30"]);
+        let grade_sig = grade.and_then(|g| g.filter(out_size, "g"));
+        let (flags, g_part) = match &grade_sig {
+            None => ("", String::new()),
+            Some(g) => (
+                if source_size.0 > 0 && source_size.0 < 640 { ":flags=neighbor" } else { ":flags=lanczos" },
+                format!(",{g}"),
+            ),
+        };
+        cmd.args([
+            "-an",
+            "-sn",
+            "-vf",
+            &format!("fps={}/{},scale={}:{}{flags}{g_part}", fps.0, fps.1, out_size.0, out_size.1),
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut proc = Proc(cmd.spawn()?);
+        let out = proc.0.stdout.take().expect("stdout is piped");
+        Ok(VideoReader {
+            _proc: proc,
+            out,
+            path: path.to_path_buf(),
+            out_size,
+            fps,
+            grade_sig,
+            base_time: source_time,
+            frames_read: 0,
+            done: false,
+        })
+    }
+
+    pub fn current_time(&self) -> Time {
+        self.base_time + Time::from_frames(self.frames_read, self.fps.0.max(1) as i64, self.fps.1.max(1) as i64)
+    }
+
+    pub fn can_serve(
+        &self,
+        path: &Path,
+        target: Time,
+        out_size: (u32, u32),
+        fps: (u32, u32),
+        grade_sig: &Option<String>,
+    ) -> bool {
+        if self.done || self.path != path || self.out_size != out_size || self.fps != fps || &self.grade_sig != grade_sig {
+            return false;
+        }
+        let step = Time::from_frames(1, fps.0.max(1) as i64, fps.1.max(1) as i64);
+        let cur = self.current_time();
+        target >= Time(cur.0 - step.0 / 2) && (target - cur).secs() <= 1.0
+    }
+
+    pub fn next_frame(&mut self) -> Option<(Time, Vec<u8>)> {
+        if self.done {
+            return None;
+        }
+        let t = self.current_time();
+        let size = self.out_size.0 as usize * self.out_size.1 as usize * 4;
+        let mut buf = vec![0u8; size];
+        if self.out.read_exact(&mut buf).is_err() {
+            self.done = true;
+            return None;
+        }
+        self.frames_read += 1;
+        Some((t, buf))
     }
 }
 

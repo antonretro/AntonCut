@@ -113,7 +113,7 @@ export. Changes are saved to the project file, and a AntonCut window with
 that project open reloads it, so edits show up live.
 
 ```bash
-claude mcp add retrocut -- "C:/path/to/retrocut.exe" --mcp
+claude mcp add retrocut -- "C:/path/to/AntonCut.exe" --mcp
 ```
 
 ## Build

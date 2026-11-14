@@ -1,17 +1,23 @@
 //! The Check tab: watch the video through before shipping it. The parts
 //! played here turn green on a bar, so it is plain what has and hasn't been
 //! looked at. Changing a clip later turns just that clip back to unwatched
-//! (see `retrocut_core::review`). Under the bar is a list of things the
-//! export would get wrong, found without rendering.
+//! (see `retrocut_core::review`). Under the bar is a list of problems,
+//! grouped by kind: the edit checks, found without rendering, and after
+//! "Check the finished video", what the last export itself shows (black or
+//! frozen picture, silence, loudness; see `retrocut_playback::quality`).
 
 use crate::{App, BG0, BG1, BG2, DIM, PLAYHEAD, TEXT};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use retrocut_core::review::{self, Problem};
+use retrocut_core::review::{self, Problem, Severity};
 use retrocut_core::Time;
+use retrocut_playback::quality::{self, RenderCheck};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
 
 const GREEN: Color32 = Color32::from_rgb(110, 210, 120);
 const AMBER: Color32 = Color32::from_rgb(240, 190, 70);
 const RED: Color32 = Color32::from_rgb(240, 120, 110);
+const BLUE: Color32 = Color32::from_rgb(130, 170, 230);
 const BAR_H: f32 = 30.0;
 /// A playhead step longer than this between two frames is a jump (a seek
 /// or a stall), not something that was watched.
@@ -37,6 +43,49 @@ pub struct State {
     /// Problems found, and the (timeline revision, time) they were found at.
     problems: Vec<Problem>,
     problems_at: Option<(u64, f64)>,
+    /// The check of the finished video running now, and how far it is.
+    render_rx: Option<Receiver<RenderMsg>>,
+    render_progress: f32,
+    /// What the last check of the finished video found.
+    render: Option<Rendered>,
+}
+
+enum RenderMsg {
+    Progress(f32),
+    Done(Result<RenderCheck, String>),
+}
+
+/// A check of an exported file, and the timeline revision it was made at,
+/// so the list can say when the edit has changed since.
+struct Rendered {
+    file: PathBuf,
+    rev: u64,
+    outcome: Result<RenderCheck, String>,
+}
+
+/// The colour for how bad a problem is.
+fn colour(s: Severity) -> Color32 {
+    match s {
+        Severity::Serious => RED,
+        Severity::Warning => AMBER,
+        Severity::Info => BLUE,
+    }
+}
+
+/// Problems grouped under their headings: the worst groups first, then by
+/// where their first problem is.
+fn grouped(problems: &[Problem]) -> Vec<(&'static str, Vec<&Problem>)> {
+    let mut groups: Vec<(&'static str, Vec<&Problem>)> = Vec::new();
+    for p in problems {
+        let heading = review::kind_heading(p.kind);
+        match groups.iter_mut().find(|g| g.0 == heading) {
+            Some(g) => g.1.push(p),
+            None => groups.push((heading, vec![p])),
+        }
+    }
+    let worst = |g: &[&Problem]| g.iter().map(|p| p.severity).max().unwrap_or(Severity::Info);
+    groups.sort_by(|a, b| worst(&b.1).cmp(&worst(&a.1)).then(a.1[0].at.total_cmp(&b.1[0].at)));
+    groups
 }
 
 /// "72%": rounded down, so 100% only shows when nothing is left.
@@ -76,6 +125,7 @@ enum Act {
     PlayNext,
     MarkAll,
     StartOver,
+    CheckRender,
 }
 
 impl App {
@@ -84,10 +134,66 @@ impl App {
     fn check_problems(&mut self, now: f64) -> &[Problem] {
         let fresh = self.h.check.problems_at.is_some_and(|(rev, at)| rev == self.rev && now - at < RECHECK_SECS);
         if !fresh {
-            self.h.check.problems = review::problems(&self.project, &|p| p.exists());
+            self.h.check.problems = review::problems(&self.project, &|p| p.exists() || retrocut_media::background::is_generated(p) || retrocut_core::effects::is_layer(p));
             self.h.check.problems_at = Some((self.rev, now));
         }
         &self.h.check.problems
+    }
+
+    /// The edit problems and, once the finished video has been checked,
+    /// what that found too.
+    fn all_problems(&mut self, now: f64) -> Vec<Problem> {
+        let mut all = self.check_problems(now).to_vec();
+        if let Some(Rendered { outcome: Ok(found), .. }) = &self.h.check.render {
+            quality::merge(&mut all, found.problems.clone());
+        }
+        all
+    }
+
+    /// Check the last export in the background.
+    fn start_render_check(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.last_export() else {
+            self.status = "Export the video first on the Ship page, then check it here.".into();
+            return;
+        };
+        let plan = retrocut_playback::plan(&self.project);
+        let target = self.project.timeline.mix.loudness.lufs().unwrap_or(-14.0);
+        let (tx, rx) = channel();
+        self.h.check.render_rx = Some(rx);
+        self.h.check.render_progress = 0.0;
+        self.h.check.render = Some(Rendered { file: file.clone(), rev: self.rev, outcome: Err("checking".into()) });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = quality::check_file(&file, Some(&plan), target, |p| {
+                tx.send(RenderMsg::Progress(p as f32)).ok();
+                ctx.request_repaint();
+                true
+            });
+            tx.send(RenderMsg::Done(result)).ok();
+            ctx.request_repaint();
+        });
+    }
+
+    /// Pick up progress and the result of a check of the finished video.
+    fn poll_render_check(&mut self) {
+        let Some(rx) = &self.h.check.render_rx else { return };
+        let mut done = None;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                RenderMsg::Progress(p) => self.h.check.render_progress = p,
+                RenderMsg::Done(r) => done = Some(r),
+            }
+        }
+        if let Some(result) = done {
+            self.h.check.render_rx = None;
+            self.status = match &result {
+                Ok(r) => format!("Checked the finished video in {:.1} s: {}.", r.took, if r.problems.is_empty() { "nothing wrong".to_string() } else { plural(r.problems.len(), "problem") }),
+                Err(why) => format!("Couldn't check the finished video: {why}"),
+            };
+            if let Some(r) = &mut self.h.check.render {
+                r.outcome = result;
+            }
+        }
     }
 
     /// Note what was just played. Only forward play at normal speed counts.
@@ -135,6 +241,7 @@ impl App {
             self.h.check.tidied_rev = Some(self.rev);
         }
         self.record_watching();
+        self.poll_render_check();
 
         let mut acts = Vec::new();
         let frame = egui::Frame::new().fill(BG1).inner_margin(egui::Margin::symmetric(14, 10));
@@ -165,6 +272,7 @@ impl App {
                     self.dirty = true;
                     self.status = "Starting the check over: nothing is marked as watched now.".into();
                 }
+                Act::CheckRender => self.start_render_check(ctx),
             }
         }
     }
@@ -174,7 +282,7 @@ impl App {
         let ranges = review::watched_ranges(&self.project);
         let fraction = if total > 0.0 { (ranges.iter().map(|r| r.1 - r.0).sum::<f64>() / total).clamp(0.0, 1.0) } else { 0.0 };
         let now = ui.input(|i| i.time);
-        let problems = self.check_problems(now).to_vec();
+        let problems = self.all_problems(now);
 
         ui.label(egui::RichText::new("Check").size(16.0).strong().color(Color32::WHITE));
         ui.label(egui::RichText::new("Watch the video through before you ship it. What you play here turns green; if you change a clip later, only that clip goes back to unwatched.").color(DIM));
@@ -191,7 +299,7 @@ impl App {
         for pr in &problems {
             let px = x(pr.at);
             let tick = Rect::from_min_max(Pos2::new(px - 1.5, rect.top()), Pos2::new(px + 1.5, rect.top() + 9.0));
-            p.rect_filled(tick, 0.0, if pr.serious { RED } else { AMBER });
+            p.rect_filled(tick, 0.0, colour(pr.severity));
         }
         let head = x(self.playhead.secs());
         p.line_segment([Pos2::new(head, rect.top()), Pos2::new(head, rect.bottom())], Stroke::new(2.0_f32, PLAYHEAD));
@@ -222,20 +330,73 @@ impl App {
 
         ui.add_space(8.0);
         ui.separator();
+        self.render_check_row(ui, acts);
         if problems.is_empty() {
-            ui.label(egui::RichText::new("No problems found. Nothing is missing and nothing runs past the end.").color(DIM));
+            ui.label(egui::RichText::new("No problems found.").color(DIM));
             return;
         }
-        ui.label(egui::RichText::new(plural(problems.len(), "problem")).strong().color(TEXT));
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            for pr in &problems {
-                let colour = if pr.serious { RED } else { AMBER };
-                let text = egui::RichText::new(format!("{}   {}", Time::from_secs(pr.at).timecode(), pr.text)).color(colour);
-                if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Jump there").clicked() {
-                    acts.push(Act::Seek(pr.at));
+        let count = |s: Severity| problems.iter().filter(|p| p.severity == s).count();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(plural(problems.len(), "problem")).strong().color(TEXT));
+            for s in [Severity::Serious, Severity::Warning, Severity::Info] {
+                if count(s) > 0 {
+                    ui.label(egui::RichText::new(format!("{} {}", count(s), s.name())).color(colour(s)));
                 }
             }
         });
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            for (heading, list) in grouped(&problems) {
+                let worst = list.iter().map(|p| p.severity).max().unwrap_or(Severity::Info);
+                let title = egui::RichText::new(format!("{heading} ({})", list.len())).strong().color(colour(worst));
+                egui::CollapsingHeader::new(title).id_salt(heading).default_open(worst > Severity::Info || list.len() <= 3).show(ui, |ui| {
+                    for pr in list {
+                        let text = egui::RichText::new(format!("{}   {}", review::clock(pr.at), pr.text)).color(colour(pr.severity));
+                        let hover = match &pr.fix {
+                            Some(f) => format!("Jump there. To fix: {}", f.text),
+                            None => "Jump there".to_string(),
+                        };
+                        if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hover).clicked() {
+                            acts.push(Act::Seek(pr.at));
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /// The "Check the finished video" button, and how that check went.
+    fn render_check_row(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let running = self.h.check.render_rx.is_some();
+        let file = self.last_export();
+        ui.horizontal(|ui| {
+            if running {
+                ui.add(egui::ProgressBar::new(self.h.check.render_progress).desired_width(200.0).text("Checking the finished video…"));
+            } else {
+                let button = ui
+                    .add_enabled(file.is_some(), egui::Button::new("Check the finished video"))
+                    .on_hover_text("Look through the last export for black or frozen picture, silence and the sound level")
+                    .on_disabled_hover_text("Export the video on the Ship page first");
+                if button.clicked() {
+                    acts.push(Act::CheckRender);
+                }
+            }
+            match &self.h.check.render {
+                Some(Rendered { file, rev, outcome }) if !running => {
+                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let note = match outcome {
+                        Ok(r) => format!("{name}: {} found in {:.1} s", plural(r.problems.len(), "problem"), r.took),
+                        Err(why) => format!("{name}: couldn't be checked ({why})"),
+                    };
+                    let stale = if *rev != self.rev { ". The edit has changed since; export again to check the latest" } else { "" };
+                    ui.label(egui::RichText::new(format!("{note}{stale}")).small().color(DIM));
+                }
+                _ if file.is_none() && !running => {
+                    ui.label(egui::RichText::new("Export first to check the finished file too.").small().color(DIM));
+                }
+                _ => {}
+            }
+        });
+        ui.add_space(4.0);
     }
 
     /// One line on the Ship page: how much has been watched and how many
@@ -246,7 +407,8 @@ impl App {
         }
         let fraction = review::fraction(&self.project);
         let now = ui.input(|i| i.time);
-        let found = self.check_problems(now).len();
+        // Notes (info) are for the Check tab; the Ship page counts what is likely wrong.
+        let found = self.all_problems(now).iter().filter(|p| p.severity > Severity::Info).count();
         let colour = if fraction < 1.0 || found > 0 { AMBER } else { DIM };
         ui.label(egui::RichText::new(summary(fraction, found)).small().color(colour)).on_hover_text("Watch it through and see the problems on the Check tab");
         ui.add_space(6.0);

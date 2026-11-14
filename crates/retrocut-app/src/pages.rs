@@ -4,8 +4,9 @@
 use crate::library::{self, Kind, LibFile};
 use crate::relink;
 use crate::settings::Settings;
-use crate::{strip, App, ACCENT, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, TEXT};
+use crate::{strip, App, accent, BG0, BG1, BG2, CLIP_AUDIO, CLIP_STILL, CLIP_VIDEO, DIM, LINE, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
+use retrocut_media::background::{self, Background};
 use retrocut_playback::export::{self, export, Encoder, ExportJob, Report};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -58,11 +59,48 @@ pub struct State {
     checked: Instant,
 }
 
+/// The Ship page's one-click shapes: (button, format name, width, height,
+/// added to the file name).
+const SHIP_PRESETS: [(&str, &str, u32, u32, &str); 4] = [
+    ("YouTube", "YouTube 16:9", 1920, 1080, ""),
+    ("YouTube 4K", "YouTube 4K 16:9", 3840, 2160, " (4K)"),
+    ("Shorts / Reels / TikTok", "Shorts 9:16", 1080, 1920, " (Short)"),
+    ("Square", "Square 1:1", 1080, 1080, " (Square)"),
+];
+
+/// The output file for a preset: in the same folder as `current`, named
+/// after the project with the preset's `suffix`.
+/// Prefer the quality-focused H.264 software encoder for platform uploads,
+/// falling back to a detected H.264 hardware encoder if needed.
+fn platform_encoder(available: &[Encoder]) -> Encoder {
+    [Encoder::X264, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf]
+        .into_iter()
+        .find(|encoder| available.contains(encoder))
+        .unwrap_or(Encoder::X264)
+}
+
+fn preset_output(current: &str, project: &str, suffix: &str) -> String {
+    let dir = Path::new(current.trim()).parent().map(Path::to_path_buf).unwrap_or_default();
+    let name: String = project.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let name = match name.trim() {
+        "" => "Video",
+        n => n,
+    };
+    dir.join(format!("{name}{suffix}.mp4")).display().to_string()
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 fn file_name(path: &Path) -> String {
+    // Built-in backdrops have a name, not a file.
+    if let Some(bg) = retrocut_media::background::parse(path) {
+        return bg.name();
+    }
+    if retrocut_media::background::is_blurred_clip(path) {
+        return "Blurred clip".into();
+    }
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
@@ -160,11 +198,21 @@ impl App {
         if self.project.backdrop != self.x.backdrop_for {
             self.x.backdrop_for = self.project.backdrop.clone();
             self.x.backdrop = None;
-            if let Some(path) = self.project.backdrop.clone() {
+            // The blurred clip is drawn with each frame, so it has no picture here.
+            if let Some(path) = self.project.backdrop.clone().filter(|p| !background::is_blurred_clip(p)) {
                 let (tx, ctx) = (self.x.picture_tx.clone(), ctx.clone());
+                let f = self.project.format();
+                let frame = (f.width, f.height);
                 std::thread::spawn(move || {
-                    let Ok(info) = retrocut_media::probe(&path) else { return };
-                    let size = retrocut_playback::decode::fit(info.width, info.height, (1280, 720));
+                    // A built-in backdrop is drawn at the frame's shape (still, in the viewer).
+                    let source = match background::parse(&path) {
+                        Some(_) => frame,
+                        None => {
+                            let Ok(info) = retrocut_media::probe(&path) else { return };
+                            (info.width, info.height)
+                        }
+                    };
+                    let size = retrocut_playback::decode::fit(source.0, source.1, (1280, 720));
                     if let Some(rgba) = retrocut_media::thumbs::thumbnail(&path, true, 0.0, size) {
                         tx.send((path, size, rgba)).ok();
                         ctx.request_repaint();
@@ -360,6 +408,16 @@ impl App {
             if ui.selectable_label(self.project.backdrop.is_none(), "None (black)").clicked() {
                 choice = Some(None);
             }
+            let retro = Background::AntonRetro { size: background::DEFAULT_SIZE }.path();
+            let on = self.project.backdrop.as_deref().and_then(background::parse).is_some_and(|b| b.animated());
+            if ui.selectable_label(on, "Anton Retro (moving)").on_hover_text("The moving Anton Retro pattern from the website").clicked() {
+                choice = Some(Some(retro));
+            }
+            let blur = PathBuf::from(background::BLURRED_CLIP);
+            if ui.selectable_label(self.project.backdrop.as_ref() == Some(&blur), "Blurred clip").on_hover_text("The clip itself, filling the frame, blurred and darker").clicked() {
+                choice = Some(Some(blur));
+            }
+            ui.separator();
             for picture in &self.x.settings.backdrops {
                 let on = self.project.backdrop.as_ref() == Some(picture);
                 if ui.selectable_label(on, file_name(picture)).on_hover_text(picture.display().to_string()).clicked() {
@@ -501,7 +559,7 @@ impl App {
                     let p = ui.painter().with_clip_rect(rect);
                     let on = self.x.picked.as_ref() == Some(&f.path);
                     if on {
-                        p.rect_filled(rect, 0.0, ACCENT.linear_multiply(0.28));
+                        p.rect_filled(rect, 0.0, accent().linear_multiply(0.28));
                     } else if resp.hovered() {
                         p.rect_filled(rect, 0.0, Color32::from_white_alpha(10));
                     } else if row % 2 == 1 {
@@ -558,9 +616,12 @@ impl App {
     // ---- ship page -------------------------------------------------------
 
     fn default_output(&self) -> String {
-        let dir = match &self.path {
-            Some(p) => p.parent().map(Path::to_path_buf),
-            None => std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Videos")),
+        // The folder the last export went to, while it's still there.
+        let last = self.x.settings.export_dir.clone().filter(|d| d.is_dir());
+        let dir = match (&last, &self.path) {
+            (Some(d), _) => Some(d.clone()),
+            (None, Some(p)) => p.parent().map(Path::to_path_buf),
+            (None, None) => std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Videos")),
         }
         .unwrap_or_default();
         let format = self.project.format().name.split_whitespace().next().unwrap_or("video").to_string();
@@ -604,8 +665,49 @@ impl App {
         ui.add_space(6.0);
     }
 
+    /// One of the Ship page's one-click shapes: switch the format (adding
+    /// it to the project if it isn't there, like 4K), pick the best encoder
+    /// for compatible high-quality uploads, and name the file after it.
+    fn apply_ship_preset(&mut self, i: usize) {
+        let Some(&(label, format, width, height, suffix)) = SHIP_PRESETS.get(i) else { return };
+        let index = match self.project.formats.iter().position(|f| f.name == format) {
+            Some(index) => index,
+            None => {
+                // Same frame rate as the rest of the project.
+                let rate = self.project.format().clone();
+                self.project.formats.push(retrocut_core::Format { name: format.into(), width, height, fps_num: rate.fps_num, fps_den: rate.fps_den });
+                self.project.formats.len() - 1
+            }
+        };
+        if self.project.active_format != index {
+            self.stop_playback();
+            self.project.active_format = index;
+            self.rev += 1;
+            self.dirty = true;
+        }
+        self.x.encoder = platform_encoder(&retrocut_playback::hw::system_profile().available_encoders);
+        self.x.out = preset_output(&self.x.out, &self.project.name, suffix);
+        self.status = format!("Set up for {label}: {width}×{height}, {}", self.x.encoder.label());
+    }
+
+    /// The file the last export in this session made, if it worked and is
+    /// still there (the Check tab checks it).
+    pub(crate) fn last_export(&self) -> Option<PathBuf> {
+        match &self.x.result {
+            Some(Ok(report)) if report.path.is_file() => Some(report.path.clone()),
+            _ => None,
+        }
+    }
+
     fn start_export(&mut self, ctx: &egui::Context) {
         self.stop_playback();
+        // The Ship page starts in this folder next time.
+        if let Some(dir) = Path::new(self.x.out.trim()).parent().filter(|d| d.is_dir()) {
+            if self.x.settings.export_dir.as_deref() != Some(dir) {
+                self.x.settings.export_dir = Some(dir.to_path_buf());
+                self.x.settings.save();
+            }
+        }
         let mut proj = self.project.clone();
         if self.x.seamless_loop {
             let _ = proj.timeline.append_seamless_loop_tail(retrocut_core::Time::from_secs(self.x.loop_secs as f64));
@@ -642,7 +744,6 @@ impl App {
         if self.x.out.is_empty() {
             self.x.out = self.default_output();
         }
-        let f = self.project.format().clone();
         let length = self.project.timeline.duration();
         let running = self.x.export_rx.is_some();
         ui.vertical_centered(|ui| {
@@ -650,7 +751,24 @@ impl App {
             ui.add_space(36.0);
             ui.label(egui::RichText::new("Ship").size(22.0).color(Color32::WHITE));
             ui.label(egui::RichText::new("Render the timeline to a video file").color(DIM));
-            ui.add_space(18.0);
+            ui.add_space(14.0);
+            // One click sets the shape, the encoder and the file name.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mut pick = None;
+                for (i, (label, format, w, h, _)) in SHIP_PRESETS.iter().enumerate() {
+                    let on = self.project.format().name == *format;
+                    let button = egui::Button::new(egui::RichText::new(*label).color(if on { Color32::WHITE } else { TEXT })).selected(on).min_size(Vec2::new(0.0, 28.0));
+                    if ui.add_enabled(!running, button).on_hover_text(format!("{w}×{h} · high-quality H.264 MP4 with AAC audio · keeps the timeline frame rate")).clicked() {
+                        pick = Some(i);
+                    }
+                }
+                if let Some(i) = pick {
+                    self.apply_ship_preset(i);
+                }
+            });
+            let f = self.project.format().clone();
+            ui.add_space(12.0);
             egui::Frame::new().fill(BG2).corner_radius(6.0).inner_margin(16.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("ship").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
@@ -675,16 +793,22 @@ impl App {
                     let rec = prof.recommend();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new(&rec.summary).small().color(TEXT));
-                        if ui.small_button("Use Best Settings").on_hover_text("Pick the fastest high-quality encoder for this PC & GPU").clicked() {
-                            self.x.encoder = rec.encoder;
+                        if ui.add_enabled(!running, egui::Button::new("Use recommended upload settings").small())
+                            .on_hover_text("Select high-quality H.264 for uploading")
+                            .clicked()
+                        {
+                            self.x.encoder = platform_encoder(&prof.available_encoders);
                         }
                     });
                     ui.end_row();
-                    ui.label(egui::RichText::new("Encoder").color(DIM));
+                    ui.label(egui::RichText::new("Video codec").color(DIM));
                     egui::ComboBox::from_id_salt("ship_encoder")
                         .selected_text(self.x.encoder.label())
                         .width(330.0)
                         .show_ui(ui, |ui| {
+                            ui.label("H.264 is the recommended upload format.");
+                            ui.label("H.265 (HEVC) suits destinations that support it.");
+                            ui.separator();
                             for enc in &prof.available_encoders {
                                 ui.selectable_value(&mut self.x.encoder, *enc, enc.label());
                             }
@@ -745,7 +869,7 @@ impl App {
                 self.export_checks(ui, length);
                 self.check_summary(ui);
                 let ready = length > retrocut_core::Time::ZERO && !self.x.out.trim().is_empty();
-                let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(180.0, 34.0));
+                let button = egui::Button::new(egui::RichText::new("Export video").size(14.0).color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(180.0, 34.0));
                 if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {
                     self.start_export(ctx);
                 }
@@ -758,10 +882,16 @@ impl App {
                         ui.label(egui::RichText::new("✔ Exported and checked").strong().color(Color32::from_rgb(130, 230, 160)));
                         ui.label(report.path.display().to_string());
                         ui.label(egui::RichText::new(report.summary()).color(DIM));
-                        if ui.button("Show in folder").clicked() {
-                            #[cfg(windows)]
-                            std::process::Command::new("explorer").arg("/select,").arg(&report.path).spawn().ok();
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Play it").on_hover_text("Open the video in this PC's usual video player").clicked() {
+                                #[cfg(windows)]
+                                std::process::Command::new("explorer").arg(&report.path).spawn().ok();
+                            }
+                            if ui.button("Open folder").on_hover_text("Show the video in its folder").clicked() {
+                                #[cfg(windows)]
+                                std::process::Command::new("explorer").arg("/select,").arg(&report.path).spawn().ok();
+                            }
+                        });
                     });
                 }
                 Some(Err(why)) if why == "cancelled" => {
@@ -778,5 +908,29 @@ impl App {
                 None => {}
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_name_the_file_after_the_project_in_the_same_folder() {
+        let out = preset_output(r"D:\Exports\Old name - YouTube.mp4", "My trip", " (Short)");
+        assert_eq!(PathBuf::from(out), Path::new(r"D:\Exports").join("My trip (Short).mp4"));
+        let plain = preset_output("", "Top 10: games?", "");
+        assert_eq!(plain, "Top 10  games.mp4");
+        assert_eq!(preset_output("", "  ", " (4K)"), "Video (4K).mp4");
+    }
+
+    #[test]
+    fn every_preset_has_a_distinct_shape_and_suffix() {
+        for (i, a) in SHIP_PRESETS.iter().enumerate() {
+            for b in &SHIP_PRESETS[i + 1..] {
+                assert_ne!(a.1, b.1);
+                assert_ne!(a.4, b.4);
+            }
+        }
     }
 }

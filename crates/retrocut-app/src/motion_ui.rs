@@ -4,7 +4,7 @@
 //! A clip with motion is drawn over what is below it (picture in picture).
 //! The viewer and the export both draw it with the same ffmpeg filters.
 
-use crate::{App, ACCENT, BG2, DIM, TEXT};
+use crate::{App, accent, BG2, DIM, TEXT};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use retrocut_core::{ClipId, Ease, Motion, Time, Timeline, Transform};
 
@@ -25,10 +25,6 @@ enum Handle {
     Turn,
 }
 
-fn n(v: &mut f32, ui: &mut egui::Ui, range: std::ops::RangeInclusive<f32>, speed: f32, suffix: &str) -> bool {
-    ui.add(egui::DragValue::new(v).range(range).speed(speed).suffix(suffix).max_decimals(3)).changed()
-}
-
 /// A small editor for a custom ease: drag the two control points.
 fn bezier_editor(ui: &mut egui::Ui, p: &mut [f32; 4]) -> bool {
     let side = 150.0;
@@ -45,7 +41,7 @@ fn bezier_editor(ui: &mut egui::Ui, p: &mut [f32; 4]) -> bool {
         let x = k as f32 / 48.0;
         to(x, e.at(x))
     }).collect();
-    painter.add(egui::Shape::line(line, Stroke::new(2.0_f32, ACCENT)));
+    painter.add(egui::Shape::line(line, Stroke::new(2.0_f32, accent())));
     let mut changed = false;
     for (i, start) in [(0usize, to(0.0, 0.0)), (2usize, to(1.0, 1.0))] {
         let at = to(p[i], p[i + 1]);
@@ -116,7 +112,7 @@ impl App {
         if self.mo.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             let before = self.mo.before.take().unwrap();
             if before != self.project.timeline {
-                self.history.record(before);
+                self.history.record_named(before, "Changed the motion");
                 self.status = "Changed the motion".into();
             }
         }
@@ -148,13 +144,13 @@ impl App {
         let p = ui.painter().with_clip_rect(canvas.expand(40.0));
         let mut outline = corners.clone();
         outline.push(corners[0]);
-        p.add(egui::Shape::line(outline, Stroke::new(1.5_f32, ACCENT)));
+        p.add(egui::Shape::line(outline, Stroke::new(1.5_f32, accent())));
         let size_at = corners[2];
         let turn_at = c + rot(Vec2::new(0.0, -half.y - 22.0));
-        p.line_segment([c + rot(Vec2::new(0.0, -half.y)), turn_at], Stroke::new(1.0_f32, ACCENT));
+        p.line_segment([c + rot(Vec2::new(0.0, -half.y)), turn_at], Stroke::new(1.0_f32, accent()));
         p.circle(size_at, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
-        p.circle(turn_at, 6.0, ACCENT, Stroke::new(1.0_f32, Color32::BLACK));
-        p.circle(c, 3.0, ACCENT, Stroke::NONE);
+        p.circle(turn_at, 6.0, accent(), Stroke::new(1.0_f32, Color32::BLACK));
+        p.circle(c, 3.0, accent(), Stroke::NONE);
 
         let body = ui.interact(Rect::from_center_size(c, (half * 2.0).abs().max(Vec2::splat(20.0))).intersect(canvas.expand(40.0)), ui.id().with("mo-body"), Sense::drag());
         let size = ui.interact(Rect::from_center_size(size_at, Vec2::splat(18.0)), ui.id().with("mo-size"), Sense::drag());
@@ -207,6 +203,8 @@ impl App {
         self.tweak_motion(id, m);
     }
 
+    /// The Motion page's panel: the selected clip's (or the one under the
+    /// playhead's) motion sections, all open.
     pub(crate) fn motion_inspector(&mut self, ui: &mut egui::Ui) {
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         let target = self.motion_target();
@@ -215,150 +213,46 @@ impl App {
             tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())).unwrap_or_default()
         });
         crate::theme::panel_title(ui.painter(), head, name.as_ref().map_or("Motion".into(), |n| format!("Motion  ·  {n}")));
-        let (Some(id), Some((start, len))) = (target, target.and_then(|id| self.clip_span(id))) else {
+        let Some(id) = target.filter(|id| self.clip_span(*id).is_some()) else {
             egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new("Click a video clip on the timeline (or move the playhead over one) to move, size, turn or animate it. Clips on V2 with motion sit on top of the main picture: picture in picture.").color(DIM)).wrap());
             });
             return;
         };
-        let old = self.project.timeline.motion(id).cloned().unwrap_or_default();
-        let mut m = old.clone();
-        let local = (self.playhead - start).max(Time::ZERO).min(len);
-        let now = m.at(local.secs());
-        let mut v = now;
-        let mut seek: Option<Time> = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new("Quick moves").color(TEXT).strong());
-                ui.horizontal_wrapped(|ui| {
-                    for p in Motion::presets() {
-                        if ui.button(p).clicked() {
-                            if let Some(x) = Motion::preset(p, len) {
-                                m = x;
-                            }
-                        }
-                    }
-                });
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new(if m.keys.is_empty() { "Picture" } else { "Picture at the playhead" }).color(TEXT).strong());
-                egui::Grid::new("motion-values").num_columns(2).spacing([10.0, 7.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Position").color(DIM));
-                    ui.horizontal(|ui| {
-                        let (mut x, mut y) = (v.pos[0] * 100.0, v.pos[1] * 100.0);
-                        let a = n(&mut x, ui, -150.0..=150.0, 0.2, " %");
-                        let b = n(&mut y, ui, -150.0..=150.0, 0.2, " %");
-                        if a || b {
-                            v.pos = [x / 100.0, y / 100.0];
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Size").color(DIM));
-                    let mut s = v.scale * 100.0;
-                    if ui.add(egui::Slider::new(&mut s, 2.0..=300.0).suffix(" %").logarithmic(true)).changed() {
-                        v.scale = s / 100.0;
-                    }
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Turn").color(DIM));
-                    ui.add(egui::DragValue::new(&mut v.rotation).range(-3600.0..=3600.0).speed(0.5).suffix("°"));
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Opacity").color(DIM));
-                    let mut o = v.opacity * 100.0;
-                    if ui.add(egui::Slider::new(&mut o, 0.0..=100.0).suffix(" %")).changed() {
-                        v.opacity = o / 100.0;
-                    }
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Crop").color(DIM));
-                    ui.horizontal(|ui| {
-                        for (i, tip) in ["Left", "Top", "Right", "Bottom"].iter().enumerate() {
-                            let mut c = v.crop[i] * 100.0;
-                            if ui.add(egui::DragValue::new(&mut c).range(0.0..=45.0).speed(0.2).suffix(" %")).on_hover_text(*tip).changed() {
-                                v.crop[i] = c / 100.0;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                });
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Or drag the box in the viewer: inside to move, the white corner to size, the orange dot to turn (Shift for 15° steps).").color(DIM).small());
-                ui.add_space(10.0);
-
-                ui.label(egui::RichText::new("Keyframes").color(TEXT).strong());
-                let on_key = m.keys.iter().any(|k| (k.at - local).secs().abs() < 1e-3);
-                ui.horizontal(|ui| {
-                    let prev = m.keys.iter().rev().find(|k| k.at < local - Time::from_secs(1e-3)).map(|k| k.at);
-                    let next = m.keys.iter().find(|k| k.at > local + Time::from_secs(1e-3)).map(|k| k.at);
-                    if ui.add_enabled(prev.is_some(), egui::Button::new("<")).on_hover_text("Previous keyframe").clicked() {
-                        seek = prev;
-                    }
-                    if on_key {
-                        if ui.button("Remove keyframe").clicked() {
-                            m.remove_key(local);
-                        }
-                    } else if ui.button("Add keyframe here").on_hover_text("Remember the picture as it is at the playhead. With two or more, it moves between them").clicked() {
-                        if m.keys.is_empty() && local > Time::ZERO {
-                            // Start from how it is now at the clip's start.
-                            m.add_key(Time::ZERO, now);
-                        }
-                        m.add_key(local, v);
-                    }
-                    if ui.add_enabled(next.is_some(), egui::Button::new(">")).on_hover_text("Next keyframe").clicked() {
-                        seek = next;
-                    }
-                });
-                if m.keys.is_empty() {
-                    ui.label(egui::RichText::new("No keyframes: the picture stays the same for the whole clip.").color(DIM).small());
-                } else {
-                    ui.label(egui::RichText::new("Changes at the playhead go into a keyframe there.").color(DIM).small());
-                }
-                let mut remove: Option<usize> = None;
-                let count = m.keys.len();
-                for i in 0..count {
-                    let k = m.keys[i].clone();
-                    ui.horizontal(|ui| {
-                        let here = (k.at - local).secs().abs() < 1e-3;
-                        let label = egui::RichText::new(format!("Key {:.2} s", k.at.secs())).color(if here { ACCENT } else { TEXT }).monospace();
-                        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text("Go to this keyframe").clicked() {
-                            seek = Some(k.at);
-                        }
-                        if i + 1 < count {
-                            let mut ease = k.ease;
-                            egui::ComboBox::from_id_salt(("ease", i)).selected_text(ease.name()).width(110.0).show_ui(ui, |ui| {
-                                for (e, name) in Ease::PRESETS {
-                                    ui.selectable_value(&mut ease, e, name);
-                                }
-                                if ui.selectable_label(matches!(ease, Ease::Bezier(_)), "Custom curve").clicked() {
-                                    ease = Ease::Bezier(ease.points());
-                                }
-                            });
-                            if ease != k.ease {
-                                m.keys[i].ease = ease;
-                            }
-                        } else {
-                            ui.label(egui::RichText::new("end").color(DIM).small());
-                        }
-                        if ui.small_button("Delete").on_hover_text("Delete this keyframe").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                    if let Ease::Bezier(mut pts) = m.keys[i].ease {
-                        if i + 1 < count && bezier_editor(ui, &mut pts) {
-                            m.keys[i].ease = Ease::Bezier(pts);
-                        }
-                    }
-                }
-                if let Some(i) = remove {
-                    let at = m.keys[i].at;
-                    m.remove_key(at);
-                }
-                ui.add_space(12.0);
-                if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).clicked() {
-                    m = Motion::default();
-                }
+                self.motion_sections(ui, id, true);
             });
         });
-        if v != now {
-            m.set_at(local, v);
+    }
+
+    /// A clip's motion as folding sections, for the Inspector's Video tab and
+    /// the Motion page. Changes are made at the playhead.
+    pub(crate) fn motion_sections(&mut self, ui: &mut egui::Ui, id: ClipId, on_page: bool) {
+        let (Some((start, len)), Some(old)) = (self.clip_span(id), self.project.timeline.motion(id).cloned()) else { return };
+        let local = (self.playhead - start).max(Time::ZERO).min(len);
+        let scope = if on_page { "motion-page" } else { "inspector-video" };
+        let mut m = old.clone();
+        let mut seek: Option<Time> = None;
+        for (i, part) in MotionPart::ALL.into_iter().enumerate() {
+            let open = crate::inspector_ui::starts_open(on_page, i);
+            let differs = part.differs(&m);
+            let reset = crate::inspector_ui::section(ui, scope, part.title(), open, Some(differs), |ui| match part {
+                MotionPart::Transform => motion_transform(ui, &mut m, local, on_page),
+                MotionPart::Crop => motion_crop(ui, &mut m, local),
+                MotionPart::Opacity => motion_opacity(ui, &mut m, local),
+                MotionPart::Animation => seek = motion_animation(ui, &mut m, local, len),
+            });
+            if reset {
+                let now = m.at(local.secs());
+                part.reset(&mut m, now);
+            }
+        }
+        self.clip_speed_and_duration_section(ui, id, len, scope);
+        ui.add_space(6.0);
+        if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).on_hover_text("Put every part of the clip's motion back").clicked() {
+            m = Motion::default();
         }
         if m != old {
             self.tweak_motion(id, m);
@@ -366,5 +260,495 @@ impl App {
         if let Some(at) = seek {
             self.seek(start + at);
         }
+    }
+
+    fn clip_speed_and_duration_section(&mut self, ui: &mut egui::Ui, id: ClipId, len: Time, scope: &str) {
+        let media_id = self
+            .project
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.media)
+            .or_else(|| self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.media));
+        let media_item = media_id.and_then(|mid| self.project.media(mid)).cloned();
+        let bg = media_item.as_ref().and_then(|m| retrocut_media::background::parse(&m.path));
+        let cur_speed = self
+            .project
+            .timeline
+            .effects(id)
+            .and_then(|fx| fx.iter().find(|e| e.on && e.kind == "speed"))
+            .map_or(1.0_f32, |e| e.amount.clamp(0.05, 8.0));
+        let differs = (cur_speed - 1.0).abs() > 0.01;
+        let mut new_dur_secs = len.secs();
+        let mut dur_changed = false;
+        let mut new_speed = cur_speed;
+        let mut speed_changed = false;
+        let mut new_bg: Option<retrocut_media::background::Background> = None;
+
+        let reset = crate::inspector_ui::section(ui, scope, "Speed & Duration", true, Some(differs), |ui| {
+            crate::theme::prop_row(ui, "Duration", false, |ui| {
+                let max_s = media_item.as_ref().map_or(3600.0, |m| Self::media_len(m).secs());
+                let resp = crate::theme::wide_drag(
+                    ui,
+                    egui::DragValue::new(&mut new_dur_secs)
+                        .range(0.2..=max_s.max(0.2))
+                        .speed(0.1)
+                        .suffix(" s")
+                        .max_decimals(2),
+                );
+                if resp.changed() {
+                    dur_changed = true;
+                }
+            });
+            if bg.is_some() || media_item.as_ref().is_some_and(|m| m.still) {
+                crate::theme::prop_row(ui, "Quick length", false, |ui| {
+                    ui.horizontal(|ui| {
+                        for secs in [5.0, 10.0, 30.0, 60.0] {
+                            if ui.small_button(format!("{secs:.0}s")).clicked() {
+                                new_dur_secs = secs;
+                                dur_changed = true;
+                            }
+                        }
+                    });
+                });
+            }
+            if let Some(cur_bg) = bg {
+                if cur_bg.animated() {
+                    crate::theme::prop_row(ui, "Motion speed", (new_speed - 1.0).abs() > 0.01, |ui| {
+                        let mut pct = new_speed * 100.0;
+                        if ui.add(egui::Slider::new(&mut pct, 10.0..=400.0).suffix(" %")).changed() {
+                            new_speed = (pct / 100.0).clamp(0.1, 4.0);
+                            speed_changed = true;
+                        }
+                    });
+                    crate::theme::prop_row(ui, "Presets", false, |ui| {
+                        ui.horizontal(|ui| {
+                            for (label, mult) in [("0.5×", 0.5_f32), ("1×", 1.0), ("1.5×", 1.5), ("2×", 2.0), ("4×", 4.0)] {
+                                if ui.selectable_label((new_speed - mult).abs() < 0.03, label).clicked() {
+                                    new_speed = mult;
+                                    speed_changed = true;
+                                }
+                            }
+                        });
+                    });
+                }
+                match cur_bg {
+                    retrocut_media::background::Background::AntonRetro { size } => {
+                        let mut s = size;
+                        crate::theme::prop_row(ui, "Pattern size", s != retrocut_media::background::DEFAULT_SIZE, |ui| {
+                            if ui.add(egui::Slider::new(&mut s, 400..=3000).suffix(" px")).changed() {
+                                new_bg = Some(retrocut_media::background::Background::AntonRetro { size: s });
+                            }
+                        });
+                    }
+                    retrocut_media::background::Background::CrumpledPaper { moving } => {
+                        crate::theme::prop_row(ui, "Animation", false, |ui| {
+                            let mut mv = moving;
+                            if ui.checkbox(&mut mv, "Animated stop-motion").changed() {
+                                new_bg = Some(retrocut_media::background::Background::CrumpledPaper { moving: mv });
+                            }
+                        });
+                    }
+                    retrocut_media::background::Background::Wood { moving } => {
+                        crate::theme::prop_row(ui, "Animation", false, |ui| {
+                            let mut mv = moving;
+                            if ui.checkbox(&mut mv, "Drifting camera").changed() {
+                                new_bg = Some(retrocut_media::background::Background::Wood { moving: mv });
+                            }
+                        });
+                    }
+                    retrocut_media::background::Background::Starburst { preset, moving } => {
+                        crate::theme::prop_row(ui, "Animation", false, |ui| {
+                            let mut mv = moving;
+                            if ui.checkbox(&mut mv, "Spinning rays").changed() {
+                                new_bg = Some(retrocut_media::background::Background::Starburst { preset, moving: mv });
+                            }
+                        });
+                    }
+                    retrocut_media::background::Background::Gradient { preset, moving } => {
+                        crate::theme::prop_row(ui, "Animation", false, |ui| {
+                            let mut mv = moving;
+                            if ui.checkbox(&mut mv, "Drifting gradient").changed() {
+                                new_bg = Some(retrocut_media::background::Background::Gradient { preset, moving: mv });
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if reset {
+            new_speed = 1.0;
+            speed_changed = true;
+        }
+        if dur_changed {
+            let delta = Time::from_secs(new_dur_secs) - len;
+            if delta.secs().abs() > 0.005 {
+                let max_len = media_item.as_ref().map_or(Time::from_secs(3600.0), Self::media_len);
+                let _ = self.edit("Changed clip duration", |t| {
+                    if t.index_of(id).is_ok() {
+                        t.trim_end(id, delta)
+                    } else {
+                        t.trim_connected_end(id, delta, max_len)
+                    }
+                });
+            }
+        }
+        if speed_changed {
+            if let Some(fx) = self.project.timeline.effects_mut(id) {
+                if (new_speed - 1.0).abs() < 0.01 {
+                    fx.retain(|e| e.kind != "speed");
+                } else if let Some(existing) = fx.iter_mut().find(|e| e.kind == "speed") {
+                    existing.amount = new_speed;
+                    existing.on = true;
+                } else {
+                    fx.push(retrocut_core::Effect {
+                        kind: "speed".into(),
+                        amount: new_speed,
+                        on: true,
+                        ..Default::default()
+                    });
+                }
+                self.rev += 1;
+                self.dirty = true;
+            }
+        }
+        if let Some(target_bg) = new_bg {
+            let new_media_id = self.add_background(target_bg);
+            let new_name = target_bg.name();
+            if let Some(c) = self.project.timeline.clips.iter_mut().find(|c| c.id == id) {
+                c.media = new_media_id;
+                c.name = new_name;
+                self.rev += 1;
+                self.dirty = true;
+            } else if let Some(c) = self.project.timeline.connected.iter_mut().find(|c| c.id == id) {
+                c.media = new_media_id;
+                c.name = new_name;
+                self.rev += 1;
+                self.dirty = true;
+            }
+        }
+    }
+}
+
+/// The parts of a clip's motion, one folding section each.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum MotionPart {
+    Transform,
+    Crop,
+    Opacity,
+    Animation,
+}
+
+impl MotionPart {
+    pub(crate) const ALL: [MotionPart; 4] = [MotionPart::Transform, MotionPart::Crop, MotionPart::Opacity, MotionPart::Animation];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            MotionPart::Transform => "Transform",
+            MotionPart::Crop => "Crop",
+            MotionPart::Opacity => "Opacity",
+            MotionPart::Animation => "Animation",
+        }
+    }
+
+    /// Put this part of one picture back to the default.
+    fn reset_in(self, t: &mut Transform) {
+        let d = Transform::default();
+        match self {
+            // Uneven zoom and flips come in from Resolve and belong with
+            // the size, so they go back with it.
+            MotionPart::Transform => (t.pos, t.scale, t.rotation, t.stretch, t.flip) = (d.pos, d.scale, d.rotation, d.stretch, d.flip),
+            MotionPart::Crop => t.crop = d.crop,
+            MotionPart::Opacity => t.opacity = d.opacity,
+            MotionPart::Animation => {}
+        }
+    }
+
+    /// True when this part isn't at its default somewhere in the clip.
+    pub(crate) fn differs(self, m: &Motion) -> bool {
+        if self == MotionPart::Animation {
+            return !m.keys.is_empty();
+        }
+        // Without keyframes the base is the picture; with them it is unused.
+        let pictures: Vec<&Transform> = if m.keys.is_empty() { vec![&m.base] } else { m.keys.iter().map(|k| &k.value).collect() };
+        pictures.into_iter().any(|t| {
+            let mut d = *t;
+            self.reset_in(&mut d);
+            d != *t
+        })
+    }
+
+    /// Put this part back to its default, in every keyframe. Taking the
+    /// animation off keeps `now`, the picture at the playhead.
+    pub(crate) fn reset(self, m: &mut Motion, now: Transform) {
+        if self == MotionPart::Animation {
+            m.keys.clear();
+            m.base = now;
+            return;
+        }
+        self.reset_in(&mut m.base);
+        for k in &mut m.keys {
+            self.reset_in(&mut k.value);
+        }
+    }
+}
+
+/// Change the picture at the playhead (a keyframe there when animated).
+fn edit_picture(m: &mut Motion, local: Time, f: impl FnOnce(&mut Transform)) {
+    let now = m.at(local.secs());
+    let mut v = now;
+    f(&mut v);
+    if v != now {
+        m.set_at(local, v);
+    }
+}
+
+fn motion_transform(ui: &mut egui::Ui, m: &mut Motion, local: Time, on_page: bool) {
+    let animated = !m.keys.is_empty();
+    edit_picture(m, local, |v| {
+        let d = Transform::default();
+        crate::theme::prop_row(ui, "Position", v.pos != d.pos, |ui| {
+            let (mut x, mut y) = (v.pos[0] * 100.0, v.pos[1] * 100.0);
+            let (a, b) = crate::theme::drag_pair(
+                ui,
+                egui::DragValue::new(&mut x).range(-150.0..=150.0).speed(0.2).prefix("X  ").suffix(" %").max_decimals(3),
+                egui::DragValue::new(&mut y).range(-150.0..=150.0).speed(0.2).prefix("Y  ").suffix(" %").max_decimals(3),
+            );
+            if a.changed() || b.changed() {
+                v.pos = [x / 100.0, y / 100.0];
+            }
+        });
+        crate::theme::prop_row(ui, "Size", v.scale != d.scale, |ui| {
+            let mut s = v.scale * 100.0;
+            if ui.add(egui::Slider::new(&mut s, 2.0..=300.0).suffix(" %").logarithmic(true)).changed() {
+                v.scale = s / 100.0;
+            }
+        });
+        crate::theme::prop_row(ui, "Turn", v.rotation != d.rotation, |ui| {
+            // Quarter turns are what you want nearly every time (a phone
+            // clip on its side), so they're one click, not a dial.
+            ui.horizontal(|ui| {
+                if ui.button("⟲ 90°").on_hover_text("Turn a quarter turn left").clicked() {
+                    v.rotation = quarter_turn(v.rotation, -1);
+                }
+                if ui.button("⟳ 90°").on_hover_text("Turn a quarter turn right").clicked() {
+                    v.rotation = quarter_turn(v.rotation, 1);
+                }
+                crate::theme::wide_drag(ui, egui::DragValue::new(&mut v.rotation).range(-3600.0..=3600.0).speed(0.5).suffix("°"));
+            });
+        });
+    });
+    if animated {
+        ui.label(egui::RichText::new("These are the values at the playhead.").color(DIM).small());
+    }
+    if on_page {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Or drag the box in the viewer: inside to move, the white corner to size, the orange dot to turn (Shift for 15° steps).").color(DIM).small());
+    }
+}
+
+fn motion_crop(ui: &mut egui::Ui, m: &mut Motion, local: Time) {
+    edit_picture(m, local, |v| {
+        // Opposite sides share a row.
+        for (name, a, b) in [("Left · right", 0, 2), ("Top · bottom", 1, 3)] {
+            crate::theme::prop_row(ui, name, v.crop[a] != 0.0 || v.crop[b] != 0.0, |ui| {
+                let (mut x, mut y) = (v.crop[a] * 100.0, v.crop[b] * 100.0);
+                let (ra, rb) = crate::theme::drag_pair(
+                    ui,
+                    egui::DragValue::new(&mut x).range(0.0..=45.0).speed(0.2).suffix(" %"),
+                    egui::DragValue::new(&mut y).range(0.0..=45.0).speed(0.2).suffix(" %"),
+                );
+                let side = |i: usize| ["left", "top", "right", "bottom"][i];
+                if ra.on_hover_text(format!("Cut off the {}", side(a))).changed() {
+                    v.crop[a] = x / 100.0;
+                }
+                if rb.on_hover_text(format!("Cut off the {}", side(b))).changed() {
+                    v.crop[b] = y / 100.0;
+                }
+            });
+        }
+    });
+}
+
+fn motion_opacity(ui: &mut egui::Ui, m: &mut Motion, local: Time) {
+    edit_picture(m, local, |v| {
+        crate::theme::prop_row(ui, "Opacity", v.opacity != 1.0, |ui| {
+            let mut o = v.opacity * 100.0;
+            if ui.add(egui::Slider::new(&mut o, 0.0..=100.0).suffix(" %")).changed() {
+                v.opacity = o / 100.0;
+            }
+        });
+    });
+}
+
+/// Quick moves and keyframes. Returns a time in the clip to go to.
+fn motion_animation(ui: &mut egui::Ui, m: &mut Motion, local: Time, len: Time) -> Option<Time> {
+    let mut seek = None;
+    crate::theme::sub_heading(ui, "Quick moves");
+    ui.horizontal_wrapped(|ui| {
+        for p in Motion::presets() {
+            if ui.button(p).clicked() {
+                if let Some(x) = Motion::preset(p, len) {
+                    *m = x;
+                }
+            }
+        }
+    });
+    ui.add_space(8.0);
+    crate::theme::sub_heading(ui, "Keyframes");
+    let now = m.at(local.secs());
+    let on_key = m.keys.iter().any(|k| (k.at - local).secs().abs() < 1e-3);
+    ui.horizontal(|ui| {
+        let prev = m.keys.iter().rev().find(|k| k.at < local - Time::from_secs(1e-3)).map(|k| k.at);
+        let next = m.keys.iter().find(|k| k.at > local + Time::from_secs(1e-3)).map(|k| k.at);
+        if ui.add_enabled(prev.is_some(), egui::Button::new("<")).on_hover_text("Previous keyframe").clicked() {
+            seek = prev;
+        }
+        if on_key {
+            if ui.button("Remove keyframe").clicked() {
+                m.remove_key(local);
+            }
+        } else if ui.button("Add keyframe here").on_hover_text("Remember the picture as it is at the playhead. With two or more, it moves between them").clicked() {
+            if m.keys.is_empty() && local > Time::ZERO {
+                // Start from how it is now at the clip's start.
+                m.add_key(Time::ZERO, now);
+            }
+            m.add_key(local, now);
+        }
+        if ui.add_enabled(next.is_some(), egui::Button::new(">")).on_hover_text("Next keyframe").clicked() {
+            seek = next;
+        }
+    });
+    if m.keys.is_empty() {
+        ui.label(egui::RichText::new("No keyframes: the picture stays the same for the whole clip.").color(DIM).small());
+    } else {
+        ui.label(egui::RichText::new("Changes at the playhead go into a keyframe there.").color(DIM).small());
+    }
+    let mut remove: Option<usize> = None;
+    let count = m.keys.len();
+    for i in 0..count {
+        let k = m.keys[i].clone();
+        ui.horizontal(|ui| {
+            let here = (k.at - local).secs().abs() < 1e-3;
+            let label = egui::RichText::new(format!("Key {:.2} s", k.at.secs())).color(if here { accent() } else { TEXT }).monospace();
+            if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text("Go to this keyframe").clicked() {
+                seek = Some(k.at);
+            }
+            if i + 1 < count {
+                let mut ease = k.ease;
+                egui::ComboBox::from_id_salt(("ease", i)).selected_text(ease.name()).width(110.0).show_ui(ui, |ui| {
+                    for (e, name) in Ease::PRESETS {
+                        ui.selectable_value(&mut ease, e, name);
+                    }
+                    if ui.selectable_label(matches!(ease, Ease::Bezier(_)), "Custom curve").clicked() {
+                        ease = Ease::Bezier(ease.points());
+                    }
+                });
+                if ease != k.ease {
+                    m.keys[i].ease = ease;
+                }
+            } else {
+                ui.label(egui::RichText::new("end").color(DIM).small());
+            }
+            if ui.small_button("Delete").on_hover_text("Delete this keyframe").clicked() {
+                remove = Some(i);
+            }
+        });
+        if let Ease::Bezier(mut pts) = m.keys[i].ease {
+            if i + 1 < count && bezier_editor(ui, &mut pts) {
+                m.keys[i].ease = Ease::Bezier(pts);
+            }
+        }
+    }
+    if let Some(i) = remove {
+        let at = m.keys[i].at;
+        m.remove_key(at);
+    }
+    seek
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyed(values: &[Transform]) -> Motion {
+        let mut m = Motion::default();
+        for (i, v) in values.iter().enumerate() {
+            m.add_key(Time::from_secs(i as f64), *v);
+        }
+        m
+    }
+
+    #[test]
+    fn a_new_clip_has_no_changed_motion_sections() {
+        let m = Motion::default();
+        assert!(MotionPart::ALL.iter().all(|p| !p.differs(&m)));
+    }
+
+    #[test]
+    fn a_crop_only_marks_the_crop_section() {
+        let m = Motion { base: Transform { crop: [0.1, 0.0, 0.0, 0.0], ..Transform::default() }, keys: vec![] };
+        let changed: Vec<MotionPart> = MotionPart::ALL.into_iter().filter(|p| p.differs(&m)).collect();
+        assert_eq!(changed, vec![MotionPart::Crop]);
+    }
+
+    #[test]
+    fn a_flip_counts_as_a_changed_transform() {
+        let m = Motion { base: Transform { flip: [true, false], ..Transform::default() }, keys: vec![] };
+        assert!(MotionPart::Transform.differs(&m));
+    }
+
+    #[test]
+    fn resetting_the_crop_clears_it_in_every_keyframe_and_keeps_the_rest() {
+        let a = Transform { crop: [0.1; 4], scale: 2.0, ..Transform::default() };
+        let b = Transform { crop: [0.2; 4], opacity: 0.5, ..Transform::default() };
+        let mut m = keyed(&[a, b]);
+        MotionPart::Crop.reset(&mut m, Transform::default());
+        assert!(!MotionPart::Crop.differs(&m));
+        assert!(MotionPart::Transform.differs(&m));
+        assert!(MotionPart::Opacity.differs(&m));
+        assert_eq!(m.keys.len(), 2);
+    }
+
+    #[test]
+    fn taking_the_animation_off_keeps_the_picture_at_the_playhead() {
+        let a = Transform::default();
+        let b = Transform { pos: [0.3, 0.0], ..Transform::default() };
+        let mut m = keyed(&[a, b]);
+        assert!(MotionPart::Animation.differs(&m));
+        let now = m.at(1.0);
+        MotionPart::Animation.reset(&mut m, now);
+        assert!(m.keys.is_empty());
+        assert_eq!(m.base, b);
+        assert!(!MotionPart::Animation.differs(&m));
+    }
+}
+
+/// The next quarter turn from `degrees` in direction `dir` (-1 left, 1
+/// right), landing on an exact multiple of 90 and kept within -180..=180, so
+/// "turn right" from 12° goes to 90°, not 102°.
+fn quarter_turn(degrees: f32, dir: i32) -> f32 {
+    let steps = degrees / 90.0;
+    let next = if dir > 0 { (steps + 1e-3).floor() + 1.0 } else { (steps - 1e-3).ceil() - 1.0 };
+    let wrapped = (next * 90.0 + 180.0).rem_euclid(360.0) - 180.0;
+    if wrapped == -180.0 { 180.0 } else { wrapped }
+}
+
+#[cfg(test)]
+mod quarter_turn_tests {
+    use super::quarter_turn;
+
+    #[test]
+    fn quarter_turns_land_on_exact_right_angles() {
+        assert_eq!(quarter_turn(0.0, 1), 90.0);
+        assert_eq!(quarter_turn(0.0, -1), -90.0);
+        assert_eq!(quarter_turn(90.0, 1), 180.0);
+        assert_eq!(quarter_turn(180.0, 1), -90.0);
+        assert_eq!(quarter_turn(-90.0, -1), 180.0);
+        // From an odd angle, to the next right angle that way.
+        assert_eq!(quarter_turn(12.0, 1), 90.0);
+        assert_eq!(quarter_turn(12.0, -1), 0.0);
     }
 }

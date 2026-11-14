@@ -1,6 +1,8 @@
 //! Reads what a media file is (length, size, frame rate, codecs) by running
 //! `ffprobe`. ffprobe is found next to the app first, then on PATH.
 
+pub mod background;
+pub mod cache;
 pub mod thumbs;
 pub mod transcribe;
 
@@ -55,6 +57,32 @@ struct RawStream {
     nb_frames: Option<String>,
     #[serde(default)]
     disposition: Disposition,
+    /// Phones film upright by storing the picture on its side with a note
+    /// to turn it: a display matrix here, or a `rotate` tag in older files.
+    #[serde(default)]
+    side_data_list: Vec<SideData>,
+    #[serde(default)]
+    tags: Tags,
+}
+
+#[derive(Deserialize, Default)]
+struct SideData {
+    rotation: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
+struct Tags {
+    rotate: Option<String>,
+}
+
+impl RawStream {
+    /// True when the picture is shown turned a quarter turn (90 or 270
+    /// degrees), so its width and height swap on screen. ffmpeg turns it
+    /// when decoding, so the size AntonCut plans with must be the turned one.
+    fn quarter_turned(&self) -> bool {
+        let degrees = self.side_data_list.iter().find_map(|d| d.rotation).or_else(|| self.tags.rotate.as_deref().and_then(|r| r.trim().parse().ok()));
+        degrees.is_some_and(|d: f64| (d.rem_euclid(180.0) - 90.0).abs() < 1.0)
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -148,10 +176,12 @@ pub fn parse(json: &str) -> Result<MediaInfo, ProbeError> {
     };
     let (base, avg) = video.map(|v| (rate(&v.r_frame_rate), rate(&v.avg_frame_rate))).unwrap_or((0.0, 0.0));
     let fps = if avg > 0.0 { avg } else { base };
+    let (w, h) = (video.and_then(|v| v.width).unwrap_or(0), video.and_then(|v| v.height).unwrap_or(0));
+    let (width, height) = if video.is_some_and(RawStream::quarter_turned) { (h, w) } else { (w, h) };
     Ok(MediaInfo {
         duration,
-        width: video.and_then(|v| v.width).unwrap_or(0),
-        height: video.and_then(|v| v.height).unwrap_or(0),
+        width,
+        height,
         fps,
         has_video: video.is_some(),
         has_audio: audio.is_some(),
@@ -165,6 +195,27 @@ pub fn parse(json: &str) -> Result<MediaInfo, ProbeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_video_filmed_upright_is_tall_not_wide() {
+        let json = |extra: &str| {
+            format!(
+                r#"{{"streams":[{{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,
+                 "r_frame_rate":"60000/1001","avg_frame_rate":"60000/1001","nb_frames":"600"{extra}}}],
+                 "format":{{"duration":"10.0","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}}}"#
+            )
+        };
+        // An iPhone's display matrix.
+        let upright = parse(&json(r#","side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]"#)).unwrap();
+        assert_eq!((upright.width, upright.height), (1080, 1920));
+        // An older rotate tag, and a half turn (which keeps the shape).
+        let tagged = parse(&json(r#","tags":{"rotate":"270"}"#)).unwrap();
+        assert_eq!((tagged.width, tagged.height), (1080, 1920));
+        let flipped = parse(&json(r#","side_data_list":[{"rotation":180}]"#)).unwrap();
+        assert_eq!((flipped.width, flipped.height), (1920, 1080));
+        let plain = parse(&json("")).unwrap();
+        assert_eq!((plain.width, plain.height), (1920, 1080));
+    }
 
     #[test]
     fn parses_a_normal_video() {

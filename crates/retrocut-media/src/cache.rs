@@ -1,0 +1,144 @@
+//! Smart disk cache management & 720p all-intra proxies.
+//!
+//! Unlike traditional NLEs that let render/proxy caches silently grow to tens
+//! of gigabytes, AntonCut enforces a bounded LRU budget on disk and cleans
+//! orphaned `.part` files automatically on startup.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
+
+/// Default disk cache cap (512 MB).
+pub const DEFAULT_CACHE_CAP_BYTES: u64 = 512 * 1024 * 1024;
+
+pub fn root_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("RetroCut")
+}
+
+pub fn proxies_dir() -> PathBuf {
+    root_dir().join("proxies")
+}
+
+/// Deterministic proxy path keyed by source path, size, and mtime so edited
+/// source files never reuse a stale proxy.
+pub fn proxy_path(src: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(src).ok()?;
+    let mut h = DefaultHasher::new();
+    src.hash(&mut h);
+    meta.len().hash(&mut h);
+    if let Ok(mt) = meta.modified() {
+        if let Ok(d) = mt.duration_since(SystemTime::UNIX_EPOCH) {
+            d.as_secs().hash(&mut h);
+        }
+    }
+    Some(proxies_dir().join(format!("{:016x}.mp4", h.finish())))
+}
+
+/// Returns the ready 720p all-intra proxy path if one has been generated.
+pub fn existing_proxy(src: &Path) -> Option<PathBuf> {
+    let p = proxy_path(src)?;
+    p.is_file().then_some(p)
+}
+
+/// Transcodes `src` into a fast-seek 720p all-intra (`-g 1`) H.264 proxy.
+pub fn make_proxy(src: &Path) -> Result<PathBuf, String> {
+    let dst = proxy_path(src).ok_or_else(|| "Source file not found".to_string())?;
+    if dst.is_file() {
+        return Ok(dst);
+    }
+    std::fs::create_dir_all(proxies_dir()).map_err(|e| e.to_string())?;
+    let part = dst.with_extension(format!("{}.part.mp4", std::process::id()));
+    let status = crate::command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"])
+        .arg(src)
+        .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-g", "1", "-an"])
+        .arg(&part)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err("ffmpeg failed to build proxy".into());
+    }
+    std::fs::rename(&part, &dst).map_err(|e| e.to_string())?;
+    Ok(dst)
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct CompactStats {
+    pub deleted_files: usize,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime, bool)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            collect_files(&p, out);
+        } else if meta.is_file() {
+            let is_part = p.to_string_lossy().contains(".part");
+            let mt = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            out.push((p, meta.len(), mt, is_part));
+        }
+    }
+}
+
+/// Removes stale `.part` leftovers and evicts oldest-modified cache files if
+/// total cache size exceeds `max_bytes`, compacting down to 80% of `max_bytes`.
+pub fn compact_cache(max_bytes: u64) -> CompactStats {
+    let mut files = Vec::new();
+    collect_files(&root_dir(), &mut files);
+    let now = SystemTime::now();
+    let mut stats = CompactStats::default();
+    let mut kept = Vec::new();
+    for (p, len, mt, is_part) in files {
+        let stale_part = is_part && now.duration_since(mt).unwrap_or_default() > Duration::from_secs(3600);
+        if stale_part {
+            if std::fs::remove_file(&p).is_ok() {
+                stats.deleted_files += 1;
+                stats.freed_bytes += len;
+            }
+        } else {
+            stats.remaining_bytes += len;
+            kept.push((p, len, mt));
+        }
+    }
+    if stats.remaining_bytes > max_bytes {
+        let target = (max_bytes as f64 * 0.8) as u64;
+        kept.sort_by_key(|(_, _, mt)| *mt);
+        for (p, len, _) in kept {
+            if stats.remaining_bytes <= target {
+                break;
+            }
+            if std::fs::remove_file(&p).is_ok() {
+                stats.deleted_files += 1;
+                stats.freed_bytes += len;
+                stats.remaining_bytes = stats.remaining_bytes.saturating_sub(len);
+            }
+        }
+    }
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_stats_default_is_zero() {
+        let s = CompactStats::default();
+        assert_eq!(s.deleted_files, 0);
+        assert_eq!(s.freed_bytes, 0);
+    }
+}

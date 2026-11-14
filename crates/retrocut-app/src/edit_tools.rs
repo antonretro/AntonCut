@@ -13,6 +13,8 @@ pub enum EditTool {
     Select,
     Trim,
     Blade,
+    Range,
+    Position,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

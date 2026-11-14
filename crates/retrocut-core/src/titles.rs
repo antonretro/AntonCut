@@ -61,6 +61,77 @@ pub struct TitleLook {
     pub fade_out: bool,
     /// Length of the in animation, seconds.
     pub anim_secs: f32,
+    /// Colour of the word being spoken, for word-by-word captions (as the
+    /// AutoSubs captions in Resolve draw them). `None` = no highlight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<[u8; 3]>,
+    /// Seconds from the title's start when each word (split on spaces,
+    /// line after line) becomes the spoken one. Used with `highlight`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub word_starts: Vec<f32>,
+    /// Zoom, see-through and shift over time on top of the animation, kept
+    /// as keyframes so they stay editable. A Resolve transition on a
+    /// title's edge (Zoom In and Out, Crash Zoom, a dissolve) comes in as these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<TitleKey>,
+}
+
+/// One keyframe of a title's [`TitleLook::keys`]. Values in between are
+/// straight lines; before the first and after the last they hold.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TitleKey {
+    /// Seconds from the title's start.
+    pub at: f32,
+    /// Size, about the middle of the frame (Resolve zooms a whole title
+    /// layer that way, so the text moves outwards as it grows).
+    pub zoom: f32,
+    pub opacity: f32,
+    /// Move, as shares of the frame (right and down are positive).
+    pub shift: [f32; 2],
+}
+
+impl Default for TitleKey {
+    fn default() -> Self {
+        TitleKey { at: 0.0, zoom: 1.0, opacity: 1.0, shift: [0.0, 0.0] }
+    }
+}
+
+impl TitleKey {
+    /// Where a point of the frame (`pos`, shares of the frame) ends up.
+    pub fn place(&self, pos: [f32; 2]) -> [f32; 2] {
+        [0.5 + (pos[0] - 0.5) * self.zoom + self.shift[0], 0.5 + (pos[1] - 0.5) * self.zoom + self.shift[1]]
+    }
+}
+
+/// The title's keyframed zoom, opacity and shift at `local` seconds.
+pub fn key_state(look: &TitleLook, local: f64) -> TitleKey {
+    let keys = &look.keys;
+    let local = local as f32;
+    let Some(first) = keys.first() else { return TitleKey::default() };
+    if local <= first.at {
+        return TitleKey { at: local, ..*first };
+    }
+    for w in keys.windows(2) {
+        if local < w[1].at {
+            let k = (local - w[0].at) / (w[1].at - w[0].at).max(1e-6);
+            let l = |a: f32, b: f32| a + (b - a) * k;
+            return TitleKey {
+                at: local,
+                zoom: l(w[0].zoom, w[1].zoom),
+                opacity: l(w[0].opacity, w[1].opacity),
+                shift: [l(w[0].shift[0], w[1].shift[0]), l(w[0].shift[1], w[1].shift[1])],
+            };
+        }
+    }
+    keys.last().map_or_else(TitleKey::default, |k| TitleKey { at: local, ..*k })
+}
+
+/// Which word (counted over all lines) is being spoken at `local` seconds,
+/// for a title with a highlight colour and word timings.
+pub fn spoken_word(look: &TitleLook, local: f64) -> Option<usize> {
+    look.highlight?;
+    look.word_starts.iter().rposition(|s| (*s as f64) <= local + 1e-6)
 }
 
 impl Default for TitleLook {
@@ -79,6 +150,9 @@ impl Default for TitleLook {
             anim: Anim::Fade,
             fade_out: true,
             anim_secs: 0.4,
+            highlight: None,
+            word_starts: Vec::new(),
+            keys: Vec::new(),
         }
     }
 }
@@ -227,9 +301,77 @@ fn clean(s: &str) -> String {
 pub const ASS_STYLES: &str = "Style: Title,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n\
 Style: TitleBox,Arial,40,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,3,0,0,5,0,0,0,1\n";
 
+/// ASS alpha byte for an opacity (00 = solid, FF = clear).
+fn alpha(opacity: f32) -> String {
+    format!("&H{:02X}&", ((1.0 - opacity.clamp(0.0, 1.0)) * 255.0).round() as u8)
+}
+
+/// The text of one event: lines (the first at full size, the rest at
+/// `sub_size`), letters appearing for Typewriter, and the spoken word
+/// coloured for word-by-word captions. `from_ms` is where the event starts
+/// in the title and `len_ms` how long it lasts, so changes land on time.
+fn ass_body(t: &Title, fs: f32, from_ms: i64, len_ms: i64) -> String {
+    let l = &t.look;
+    let ms = (l.anim_secs.max(0.0) * 1000.0).round() as i64;
+    let total_chars: usize = t.text.chars().filter(|c| *c != '\n').count().max(1);
+    let highlight = l.highlight.filter(|_| !l.word_starts.is_empty());
+    let mut shown = 0usize;
+    let mut word = 0usize;
+    let mut body = String::new();
+    for (i, line) in t.text.split('\n').enumerate() {
+        if i > 0 {
+            body += &format!("\\N{{\\fs{:.1}}}", fs * l.sub_size);
+        }
+        let line = clean(line);
+        if let Some(hl) = highlight {
+            // Each word: its colour when this event starts, then a change
+            // when it starts and stops being spoken.
+            for (k, w) in line.split(' ').enumerate() {
+                if k > 0 {
+                    body.push(' ');
+                }
+                if w.is_empty() {
+                    continue;
+                }
+                let start = l.word_starts.get(word).map(|s| (*s as f64 * 1000.0).round() as i64 - from_ms);
+                let end = l.word_starts.get(word + 1).map(|s| (*s as f64 * 1000.0).round() as i64 - from_ms);
+                let on = start.is_some_and(|s| s <= 0) && end.is_none_or(|e| e > 0);
+                let mut tags = format!("\\1c{}", colour(if on { hl } else { l.fill }));
+                if let Some(s) = start.filter(|s| *s > 0 && *s < len_ms) {
+                    tags += &format!("\\t({s},{},\\1c{})", s + 1, colour(hl));
+                }
+                if let Some(e) = end.filter(|e| *e > 0 && *e < len_ms) {
+                    tags += &format!("\\t({e},{},\\1c{})", e + 1, colour(l.fill));
+                }
+                body += &format!("{{{tags}}}{w}");
+                word += 1;
+            }
+        } else if l.anim == Anim::Typewriter {
+            // Each letter turns visible at its moment.
+            for ch in line.chars() {
+                let at = (ms as usize * shown / total_chars) as i64 - from_ms;
+                if at <= 0 {
+                    // Shown from the start: the renderer ignores a change that takes no time.
+                    body.push(ch);
+                } else {
+                    body += &format!("{{\\alpha&HFF&\\t({at},{},\\alpha&H00&)}}{ch}", at + 1);
+                }
+                shown += 1;
+            }
+        } else {
+            body += &line;
+        }
+    }
+    body
+}
+
 /// One ASS event per title, in timeline time. `font(name)` gives the name
 /// the font file uses and its line height / letter size, so the export
 /// matches the viewer.
+///
+/// A title with keyframes ([`TitleLook::keys`]) is written as one event per
+/// stretch between keys, each moving, sizing and fading from one key to the
+/// next (ASS allows one move per event).
 pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> String {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let short = w.min(h);
@@ -244,55 +386,52 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let ms = (l.anim_secs.max(0.0) * 1000.0).round() as i64;
         let out_ms = if l.fade_out { 300.min((t.duration.secs() * 1000.0 / 3.0) as i64) } else { 0 };
         let pad = letter * l.outline_size;
-        let mut tags = format!(
-            "\\an{}\\fn{}\\fs{:.1}\\c{}\\3c{}\\bord{:.1}\\shad{:.1}",
-            l.anchor.clamp(1, 9),
-            font_name,
-            fs,
-            colour(l.fill),
-            colour(l.outline),
-            pad,
-            if l.shadow && !l.boxed { letter * 0.05 } else { 0.0 },
-        );
-        match l.anim {
-            Anim::SlideUp => tags += &format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
-            _ => tags += &format!("\\pos({x:.0},{y:.0})"),
-        }
-        match l.anim {
-            Anim::Fade | Anim::SlideUp => tags += &format!("\\fad({ms},{out_ms})"),
-            Anim::Pop => {
-                let mid = ms * 6 / 10;
-                tags += &format!("\\fscx30\\fscy30\\t(0,{mid},\\fscx112\\fscy112)\\t({mid},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 3);
-            }
-            _ => tags += &format!("\\fad(0,{out_ms})"),
-        }
-        // Lines: the first at full size, the rest at `sub_size`.
-        let total_chars: usize = t.text.chars().filter(|c| *c != '\n').count().max(1);
-        let mut shown = 0usize;
-        let mut body = String::new();
-        for (i, line) in t.text.split('\n').enumerate() {
-            if i > 0 {
-                body += &format!("\\N{{\\fs{:.1}}}", fs * l.sub_size);
-            }
-            let line = clean(line);
-            if l.anim == Anim::Typewriter {
-                // Each letter turns visible at its moment.
-                for ch in line.chars() {
-                    let at = (ms as usize * shown / total_chars) as i64;
-                    if at == 0 {
-                        // Shown from the start: the renderer ignores a change that takes no time.
-                        body.push(ch);
-                    } else {
-                        body += &format!("{{\\alpha&HFF&\\t({at},{},\\alpha&H00&)}}{ch}", at + 1);
-                    }
-                    shown += 1;
-                }
-            } else {
-                body += &line;
-            }
-        }
+        let shadow = if l.shadow && !l.boxed { letter * 0.05 } else { 0.0 };
+        let base = format!("\\an{}\\fn{}\\fs{:.1}\\c{}\\3c{}\\bord{:.1}\\shad{:.1}", l.anchor.clamp(1, 9), font_name, fs, colour(l.fill), colour(l.outline), pad, shadow);
         let style = if l.boxed { "TitleBox" } else { "Title" };
-        out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a), ass_time(b));
+        if l.keys.is_empty() {
+            let mut tags = base;
+            match l.anim {
+                Anim::SlideUp => tags += &format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
+                _ => tags += &format!("\\pos({x:.0},{y:.0})"),
+            }
+            match l.anim {
+                Anim::Fade | Anim::SlideUp => tags += &format!("\\fad({ms},{out_ms})"),
+                Anim::Pop => {
+                    let mid = ms * 6 / 10;
+                    tags += &format!("\\fscx30\\fscy30\\t(0,{mid},\\fscx112\\fscy112)\\t({mid},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 3);
+                }
+                _ => tags += &format!("\\fad(0,{out_ms})"),
+            }
+            let len = ((b - a) * 1000.0).round() as i64;
+            let body = ass_body(t, fs, 0, len);
+            out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a), ass_time(b));
+            continue;
+        }
+        // Keyed: cut the title at every key (and at its ends).
+        let dur = t.duration.secs() as f32;
+        let mut cuts: Vec<f32> = std::iter::once(0.0).chain(l.keys.iter().map(|k| k.at.clamp(0.0, dur))).chain(std::iter::once(dur)).collect();
+        cuts.sort_by(f32::total_cmp);
+        cuts.dedup_by(|p, q| (*p - *q).abs() < 0.005);
+        for seg in cuts.windows(2) {
+            let (s0, s1) = (seg[0] as f64, seg[1] as f64);
+            let (k0, k1) = (key_state(l, s0), key_state(l, s1));
+            let (p0, p1) = (k0.place(l.pos), k1.place(l.pos));
+            let len = ((s1 - s0) * 1000.0).round() as i64;
+            if len <= 0 {
+                continue;
+            }
+            // The shadow is half see-through to start with (the style's back colour).
+            let fade = |o: f32| format!("\\1a{0}\\3a{0}\\4a{1}", alpha(o), alpha(o * 0.5));
+            let mut tags = base.clone();
+            tags += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w, p0[1] * h, p1[0] * w, p1[1] * h);
+            tags += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, fade(k0.opacity));
+            if k1.zoom != k0.zoom || k1.opacity != k0.opacity {
+                tags += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, fade(k1.opacity));
+            }
+            let body = ass_body(t, fs, (s0 * 1000.0).round() as i64, len);
+            out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a + s0), ass_time(a + s1));
+        }
     }
     out
 }
@@ -375,6 +514,47 @@ mod tests {
         assert!(ev.contains("\\move(115,1000,115,929,0,400)"), "{ev}");
         assert!(ev.contains("\\fs89.1"), "{ev}"); // 5.5% of 1080, times 1.5
         assert!(ev.contains("Anton\\N{\\fs55.2}Retro (gaming)"), "{ev}");
+    }
+
+    #[test]
+    fn old_looks_load_without_the_new_settings() {
+        let l: TitleLook = serde_json::from_str(r#"{"font":"Impact","size":0.1}"#).unwrap();
+        assert!(l.highlight.is_none() && l.word_starts.is_empty() && l.keys.is_empty());
+        // And the new ones are left out when unused, so files stay as they were.
+        assert!(!serde_json::to_string(&TitleLook::default()).unwrap().contains("keys"));
+    }
+
+    #[test]
+    fn the_spoken_word_is_highlighted_in_the_export_and_the_viewer() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(10.0), s(10.0)).unwrap();
+        let look = TitleLook { anim: Anim::None, fade_out: false, highlight: Some([255, 225, 74]), word_starts: vec![0.0, 0.5, 1.0], ..TitleLook::default() };
+        let id = t.add_title(s(1.0), s(2.0), "one two\nthree", look).unwrap();
+        let title = t.title(id).unwrap();
+        assert_eq!(spoken_word(&title.look, 0.2), Some(0));
+        assert_eq!(spoken_word(&title.look, 1.5), Some(2));
+        let ev = ass_events(&[(s(1.0), title)], (1080, 1920), &|n| (n.to_string(), 1.0));
+        // "one" starts yellow and turns white at 0.5 s; "two" the other way round.
+        assert!(ev.contains("{\\1c&H4AE1FF&\\t(500,501,\\1c&HFFFFFF&)}one"), "{ev}");
+        assert!(ev.contains("{\\1c&HFFFFFF&\\t(500,501,\\1c&H4AE1FF&)\\t(1000,1001,\\1c&HFFFFFF&)}two"), "{ev}");
+    }
+
+    #[test]
+    fn keyed_titles_zoom_about_the_middle_of_the_frame() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(10.0), s(10.0)).unwrap();
+        let keys = vec![TitleKey { at: 0.0, zoom: 1.938, opacity: 0.0, ..TitleKey::default() }, TitleKey { at: 0.5, ..TitleKey::default() }];
+        let look = TitleLook { pos: [0.5, 0.75], anim: Anim::None, fade_out: false, keys, ..TitleLook::default() };
+        let mid = key_state(&look, 0.25);
+        assert!((mid.zoom - 1.469).abs() < 1e-3 && (mid.opacity - 0.5).abs() < 1e-3);
+        // A caption low in the frame moves further down as it grows.
+        assert!((look.keys[0].place(look.pos)[1] - (0.5 + 0.25 * 1.938)).abs() < 1e-4);
+        let id = t.add_title(s(0.0), s(2.0), "Hi", look).unwrap();
+        let ev = ass_events(&[(s(0.0), t.title(id).unwrap())], (1000, 1000), &|n| (n.to_string(), 1.0));
+        let lines: Vec<&str> = ev.lines().collect();
+        assert_eq!(lines.len(), 2, "{ev}");
+        assert!(lines[0].contains("\\move(500.0,984.5,500.0,750.0,0,500)") && lines[0].contains("\\fscx193.8"), "{ev}");
+        assert!(lines[1].starts_with("Dialogue: 1,0:00:00.50,0:00:02.00,"), "{ev}");
     }
 
     #[test]

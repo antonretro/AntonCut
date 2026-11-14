@@ -1,56 +1,351 @@
-//! The Inspector on the Edit page: click a clip and its settings are on the
-//! right, without leaving the page. It shows the same panels as the Motion,
-//! Look and Sound pages, picked with the tabs at the top.
+//! The Inspector on the Edit page: click a clip, title or transition and its
+//! settings are on the right, without leaving the page, the way Resolve's
+//! Inspector works.
+//!
+//! Only the tabs that fit the selection are shown, and each tab is split into
+//! folding sections with their own reset. The sections are the same ones the
+//! Look, Motion and Sound pages show, so every control lives in one place.
 
 use crate::{App, BG2, DIM, TEXT};
-use eframe::egui;
+use eframe::egui::{self, collapsing_header::CollapsingState, Color32, Sense, Vec2};
+use retrocut_core::{ClipId, TitleId, TransitionId};
 
-/// Which of a clip's settings the Inspector is showing.
-#[derive(Clone, Copy, PartialEq, Default)]
-enum Tab {
-    /// Position, size, turn, opacity, crop, keyframes.
-    #[default]
-    Motion,
-    /// Colour and retro looks.
-    Look,
-    /// Volume, fades, clean-up.
-    Sound,
+/// What kind of thing is selected, for the header and the tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Kind {
+    VideoClip,
+    AudioClip,
+    Picture,
+    Title,
+    Transition,
+    /// A clip with no picture whose effects change the tracks below it.
+    FxLayer,
+}
+
+impl Kind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Kind::VideoClip => "Video clip",
+            Kind::AudioClip => "Audio clip",
+            Kind::Picture => "Picture",
+            Kind::Title => "Title",
+            Kind::Transition => "Transition",
+            Kind::FxLayer => "FX layer",
+        }
+    }
+}
+
+/// One tab across the top of the Inspector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tab {
+    Video,
+    Colour,
+    Effects,
+    Audio,
+    Text,
+    Transition,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Video => "Video",
+            Tab::Colour => "Colour",
+            Tab::Effects => "Effects",
+            Tab::Audio => "Audio",
+            Tab::Text => "Text",
+            Tab::Transition => "Transition",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Tab::Video => "Position, size, turn, crop, opacity and animation",
+            Tab::Colour => "Colour, curves, LUTs, masks and retro looks",
+            Tab::Effects => "Blur, glow, CRT TV, glitch, drop shadow and more, run in order",
+            Tab::Audio => "Volume, fades and clean-up",
+            Tab::Text => "The title's words, style, place and animation",
+            Tab::Transition => "The transition's look and length",
+        }
+    }
+}
+
+/// A clip's kind from its file. A file with pictures on a sound lane is
+/// treated as sound, because that lane only plays its audio.
+pub(crate) fn clip_kind(has_video: bool, still: bool, on_picture_lane: bool) -> Kind {
+    match (has_video && on_picture_lane, still) {
+        (true, true) => Kind::Picture,
+        (true, false) => Kind::VideoClip,
+        (false, _) => Kind::AudioClip,
+    }
+}
+
+/// The tabs that apply to a kind of selection, in order.
+pub(crate) fn tabs_for(kind: Kind, has_audio: bool) -> Vec<Tab> {
+    match kind {
+        Kind::VideoClip | Kind::Picture => {
+            let mut tabs = vec![Tab::Video, Tab::Colour, Tab::Effects];
+            if has_audio {
+                tabs.push(Tab::Audio);
+            }
+            tabs
+        }
+        Kind::AudioClip => vec![Tab::Audio],
+        Kind::Title => vec![Tab::Text],
+        Kind::Transition => vec![Tab::Transition],
+        Kind::FxLayer => vec![Tab::Effects],
+    }
+}
+
+/// The tab to show: the one last chosen for this kind if it still applies,
+/// otherwise the first.
+pub(crate) fn pick_tab(remembered: Option<Tab>, tabs: &[Tab]) -> Option<Tab> {
+    remembered.filter(|t| tabs.contains(t)).or_else(|| tabs.first().copied())
+}
+
+/// Make `tab` the one shown next time a `kind` is selected.
+pub(crate) fn remember_tab(ctx: &egui::Context, kind: Kind, tab: Tab) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("inspector-tab", kind)), tab));
+}
+
+/// What the Inspector is showing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Selected {
+    Clip(ClipId),
+    Title(TitleId),
+    Transition(TransitionId),
+}
+
+/// One folding section of settings: a header band (title, an accent dot
+/// when its values aren't the defaults, a reset button) over a card with
+/// the controls. `differs` is `None` for a section with nothing to reset.
+/// The open or closed state is kept under `scope` and `title` while the app
+/// is open. Returns true when the reset was clicked.
+pub(crate) fn section(ui: &mut egui::Ui, scope: &str, title: &str, open: bool, differs: Option<bool>, body: impl FnOnce(&mut egui::Ui)) -> bool {
+    let id = egui::Id::new(("inspector-section", scope, title));
+    let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, open);
+    let openness = state.openness(ui.ctx());
+    let (toggle, reset) = crate::theme::section_header(ui, id, title, openness, differs);
+    if toggle {
+        state.toggle(ui);
+    }
+    // No gap between the band and its card, so they read as one piece.
+    let gap = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    state.show_body_unindented(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        crate::theme::section_body(ui, body);
+    });
+    ui.spacing_mut().item_spacing.y = gap;
+    ui.add_space(crate::theme::SECTION_GAP);
+    reset
+}
+
+/// Whether a section starts open: on a full page every section does, in the
+/// Inspector only the first, so a long tab isn't a wall of controls.
+pub(crate) fn starts_open(on_page: bool, index: usize) -> bool {
+    on_page || index == 0
 }
 
 impl App {
-    pub(crate) fn clip_inspector(&mut self, ui: &mut egui::Ui) {
-        // The tab is remembered while the app is open.
-        let id = egui::Id::new("clip-inspector-tab");
-        let mut tab = ui.data(|d| d.get_temp::<Tab>(id)).unwrap_or_default();
-        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+    /// What is selected on the timeline, if it still exists. A title wins
+    /// over a transition, and a transition over a clip, because selecting
+    /// a title or transition is the newer, narrower choice.
+    fn inspected(&self) -> Option<Selected> {
+        let tl = &self.project.timeline;
+        if let Some(id) = self.ti.selected.filter(|id| tl.title(*id).is_some()) {
+            return Some(Selected::Title(id));
+        }
+        if let Some(id) = self.t.selected.filter(|id| tl.transition(*id).is_some()) {
+            return Some(Selected::Transition(id));
+        }
+        let id = self.selected?;
+        (tl.clips.iter().any(|c| c.id == id) || tl.connected.iter().any(|c| c.id == id)).then_some(Selected::Clip(id))
+    }
+
+    /// True when the Inspector has something to show.
+    pub(crate) fn inspector_wanted(&self) -> bool {
+        self.inspected().is_some()
+    }
+
+    /// The selected item's name, kind and whether its file has sound.
+    fn describe(&self, sel: Selected) -> (String, Kind, bool) {
+        let tl = &self.project.timeline;
+        match sel {
+            Selected::Title(id) => {
+                let text = tl.title(id).map(|t| t.text.lines().next().unwrap_or("").to_string()).unwrap_or_default();
+                (if text.trim().is_empty() { "Title".into() } else { text }, Kind::Title, false)
+            }
+            Selected::Transition(id) => {
+                let name = tl.transition(id).map(|t| retrocut_core::transitions::name_of(&t.kind).to_string()).unwrap_or_default();
+                (name, Kind::Transition, false)
+            }
+            Selected::Clip(id) => {
+                let (name, media, picture_lane) = match tl.clips.iter().find(|c| c.id == id) {
+                    Some(c) => (c.name.clone(), Some(c.media), true),
+                    None => tl.connected.iter().find(|c| c.id == id).map_or((String::new(), None, false), |c| (c.name.clone(), Some(c.media), c.lane > 0)),
+                };
+                let m = media.and_then(|m| self.project.media(m));
+                let kind = if m.is_some_and(|m| retrocut_core::effects::is_layer(&m.path)) {
+                    Kind::FxLayer
+                } else {
+                    clip_kind(m.is_some_and(|m| m.has_video), m.is_some_and(|m| m.still), picture_lane)
+                };
+                (name, kind, m.is_some_and(|m| m.has_audio))
+            }
+        }
+    }
+
+    pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(sel) = self.inspected() else {
+            ui.add_space(64.0);
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new("Click a clip, title or transition on the timeline to see its settings here.").color(DIM)).wrap());
+                });
+            });
+            return;
+        };
+        let (name, kind, has_audio) = self.describe(sel);
+        let tabs = tabs_for(kind, has_audio);
+        // The tab is remembered per kind while the app is open.
+        let tab_id = egui::Id::new(("inspector-tab", kind));
+        let mut tab = pick_tab(ui.data(|d| d.get_temp::<Tab>(tab_id)), &tabs);
+
+        // The header and tabs stay put; only the settings below scroll.
+        egui::Frame::new().fill(BG2).inner_margin(egui::Margin { left: 10, right: 8, top: 8, bottom: 8 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Inspector").font(crate::theme::title_font()).color(TEXT));
-                ui.add_space(8.0);
-                for (t, name, hint) in [
-                    (Tab::Motion, "Size & position", "Move, size, turn, fade, crop and animate the clip"),
-                    (Tab::Look, "Look", "Colour and retro looks"),
-                    (Tab::Sound, "Sound", "Volume, fades and clean-up"),
-                ] {
-                    if ui.selectable_label(tab == t, name).on_hover_text(hint).clicked() {
-                        tab = t;
-                    }
-                }
+                let (chip, _) = ui.allocate_exact_size(Vec2::new(6.0, 32.0), Sense::hover());
+                ui.painter().rect_filled(chip, 3.0, kind_colour(kind));
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.set_max_width(ui.available_width() - 30.0);
+                    ui.add(egui::Label::new(egui::RichText::new(&name).font(crate::theme::title_font()).color(TEXT)).truncate());
+                    ui.label(egui::RichText::new(kind.name()).color(DIM).small());
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").on_hover_text("Close (clears the selection)").clicked() {
+                    if close_button(ui).on_hover_text("Close (clears the selection)").clicked() {
                         self.selected = None;
+                        self.ti.selected = None;
+                        self.t.selected = None;
                     }
                 });
             });
+            ui.add_space(6.0);
+            let items: Vec<(&str, &str)> = tabs.iter().map(|t| (t.name(), t.hint())).collect();
+            let at = tab.and_then(|t| tabs.iter().position(|x| *x == t));
+            if let Some(i) = crate::theme::segmented(ui, &items, at) {
+                tab = tabs.get(i).copied();
+            }
         });
-        ui.data_mut(|d| d.insert_temp(id, tab));
-        if self.selected.is_none() {
-            ui.label(egui::RichText::new("Click a clip on the timeline.").color(DIM));
+        ui.painter().line_segment([ui.min_rect().left_bottom(), ui.min_rect().right_bottom()], egui::Stroke::new(1.0_f32, crate::LINE));
+        if let Some(t) = tab {
+            remember_tab(ui.ctx(), kind, t);
+        }
+        // Closed with the ✕ above.
+        if self.inspected().is_none() {
             return;
         }
-        match tab {
-            Tab::Motion => self.motion_inspector(ui),
-            Tab::Look => self.look_inspector(ui),
-            Tab::Sound => self.sound_inspector(ui),
-        }
+        egui::ScrollArea::vertical().auto_shrink(false).id_salt(("inspector-scroll", kind)).show(ui, |ui| {
+            egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match (sel, tab) {
+                    (Selected::Clip(id), Some(Tab::Video)) => self.motion_sections(ui, id, false),
+                    (Selected::Clip(id), Some(Tab::Colour)) => self.look_sections(ui, id, false),
+                    (Selected::Clip(id), Some(Tab::Effects)) => self.effects_sections(ui, id),
+                    (Selected::Clip(id), Some(Tab::Audio)) => self.sound_sections(ui, id, false),
+                    (Selected::Title(id), _) => self.title_sections(ui, id),
+                    (Selected::Transition(id), _) => self.transition_sections(ui, id),
+                    _ => {}
+                }
+            });
+        });
+    }
+}
+
+/// A small flat ✕, drawn rather than typed because the interface font has
+/// no such letter.
+fn close_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, crate::theme::RADIUS_SMALL, crate::theme::HOVER);
+    }
+    let colour = if resp.hovered() { Color32::WHITE } else { crate::theme::ICON };
+    let r = rect.shrink(7.0);
+    let stroke = egui::Stroke::new(1.5_f32, colour);
+    p.line_segment([r.left_top(), r.right_bottom()], stroke);
+    p.line_segment([r.right_top(), r.left_bottom()], stroke);
+    resp
+}
+
+/// The kind's colour, the same as its clips on the timeline.
+fn kind_colour(kind: Kind) -> Color32 {
+    match kind {
+        Kind::VideoClip => crate::CLIP_VIDEO,
+        Kind::AudioClip => crate::CLIP_AUDIO,
+        Kind::Picture => crate::CLIP_STILL,
+        Kind::Title => crate::titles_ui::CLIP_TITLE,
+        Kind::Transition => Color32::from_gray(150),
+        Kind::FxLayer => crate::fx_ui::FX_LAYER,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_clip_with_sound_gets_video_colour_and_audio() {
+        assert_eq!(tabs_for(Kind::VideoClip, true), vec![Tab::Video, Tab::Colour, Tab::Effects, Tab::Audio]);
+    }
+
+    #[test]
+    fn a_silent_video_clip_has_no_audio_tab() {
+        assert_eq!(tabs_for(Kind::VideoClip, false), vec![Tab::Video, Tab::Colour, Tab::Effects]);
+        assert_eq!(tabs_for(Kind::Picture, false), vec![Tab::Video, Tab::Colour, Tab::Effects]);
+    }
+
+    #[test]
+    fn sound_titles_and_transitions_get_one_tab_each() {
+        assert_eq!(tabs_for(Kind::AudioClip, true), vec![Tab::Audio]);
+        // Even a file whose sound wasn't detected keeps its Audio tab.
+        assert_eq!(tabs_for(Kind::AudioClip, false), vec![Tab::Audio]);
+        assert_eq!(tabs_for(Kind::Title, false), vec![Tab::Text]);
+        assert_eq!(tabs_for(Kind::Transition, false), vec![Tab::Transition]);
+        // An FX layer has nothing but its effects.
+        assert_eq!(tabs_for(Kind::FxLayer, false), vec![Tab::Effects]);
+    }
+
+    #[test]
+    fn the_remembered_tab_is_used_when_it_applies() {
+        let tabs = tabs_for(Kind::VideoClip, true);
+        assert_eq!(pick_tab(Some(Tab::Audio), &tabs), Some(Tab::Audio));
+    }
+
+    #[test]
+    fn a_tab_that_does_not_apply_falls_back_to_the_first() {
+        let tabs = tabs_for(Kind::VideoClip, false);
+        assert_eq!(pick_tab(Some(Tab::Audio), &tabs), Some(Tab::Video));
+        assert_eq!(pick_tab(None, &tabs), Some(Tab::Video));
+        assert_eq!(pick_tab(None, &[]), None);
+    }
+
+    #[test]
+    fn clip_kind_comes_from_the_file_and_its_lane() {
+        assert_eq!(clip_kind(true, false, true), Kind::VideoClip);
+        assert_eq!(clip_kind(true, true, true), Kind::Picture);
+        assert_eq!(clip_kind(false, false, true), Kind::AudioClip);
+        // A video file on a sound lane only plays its sound.
+        assert_eq!(clip_kind(true, false, false), Kind::AudioClip);
+    }
+
+    #[test]
+    fn only_the_first_section_starts_open_in_the_inspector() {
+        assert!(starts_open(false, 0));
+        assert!(!starts_open(false, 1));
+        assert!(starts_open(true, 3));
     }
 }

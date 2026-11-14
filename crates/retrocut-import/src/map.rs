@@ -13,7 +13,8 @@
 
 use crate::blob;
 use crate::inspector;
-use retrocut_core::motion::{Keyframe, Motion, Transform};
+use crate::{autosubs, edges, resolvefx, text};
+use retrocut_core::motion::{Ease, Keyframe, Motion, Transform};
 use crate::db::{Item, Kind, Sequence};
 use retrocut_core::titles::{Anim, TitleLook};
 use retrocut_core::{ClipId, Format, MediaItem, Project, Time};
@@ -265,10 +266,14 @@ fn font_name(font: &str, style: &str) -> String {
     }
 }
 
-/// A Fusion title: every Text+ tool with text in it.
-fn fusion_title(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
+/// A Fusion title: every Text+ tool with text in it. `fps` is the
+/// timeline's rate and `first` the comp frame shown at the title's start.
+fn fusion_title(item: &Item, frame: (u32, u32), fps: f64, first_frame: f64) -> Option<TitleOut> {
     let (header, lua) = blob::composition(item.comp.as_deref()?)?;
     let tools = blob::tools(&lua);
+    if autosubs::is_caption(&lua) {
+        return autosubs_title(&lua, &tools, frame, fps, first_frame);
+    }
     let texts: Vec<&blob::Tool> = tools.iter().filter(|t| t.kind == "TextPlus" && t.text("StyledText").is_some_and(|s| !s.trim().is_empty())).collect();
     let first = *texts.first()?;
     let mut close = Vec::new();
@@ -277,11 +282,11 @@ fn fusion_title(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
     let mut look = TitleLook::default();
     let font = first.text("Font").unwrap_or_else(|| "Open Sans".into());
     look.font = font_name(&font, &first.text("Style").unwrap_or_default());
-    // Text+ Size: letter size as a share of the frame height (worked out
-    // from how wide his lower thirds must be to fit the frame).
+    // Text+ Size: letter size as a share of the frame width (Fusion
+    // measures sizes on the width; AntonCut on the shorter side).
     let (w, h) = (frame.0 as f32, frame.1 as f32);
     let size = first.num("Size").unwrap_or(0.08) as f32;
-    look.size = size * h / w.min(h);
+    look.size = size * w / w.min(h);
     if texts.len() > 1 {
         let s2 = texts[1].num("Size").unwrap_or(size as f64) as f32;
         look.sub_size = (s2 / size).clamp(0.1, 4.0);
@@ -345,6 +350,88 @@ fn fusion_title(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
     close.push(format!("{tname}: animation is AntonCut's \"{}\", not the template's own", look.anim.name()));
     let text = texts.iter().filter_map(|t| t.text("StyledText")).map(|s| s.trim().to_string()).collect::<Vec<_>>().join("\n");
     Some(TitleOut { text, look, close })
+}
+
+/// An AutoSubs caption: its Text+ ("Template") settings, the spoken-word
+/// colour and timing, and Anthony's "outline" preset for anything unset.
+fn autosubs_title(lua: &str, tools: &[blob::Tool], frame: (u32, u32), fps: f64, first: f64) -> Option<TitleOut> {
+    use autosubs::preset;
+    let tp = autosubs::template(tools);
+    let num = |k: &str| tp.and_then(|t| t.num(k));
+    let text = tp.and_then(|t| t.text("Text")).or_else(|| tools.iter().find_map(|t| t.text("Text"))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+    let mut close = Vec::new();
+    let mut look = TitleLook { anchor: 5, sub_size: 1.0, ..TitleLook::default() };
+    look.font = match tp.and_then(|t| t.text("Font")) {
+        Some(f) => font_name(&f, &tp.and_then(|t| t.text("Style")).unwrap_or_default()),
+        None => preset::FONT.into(),
+    };
+    let (w, h) = (frame.0 as f32, frame.1 as f32);
+    look.size = num("Size").unwrap_or(preset::SIZE) as f32 * w / w.min(h);
+    // Unset colour channels are Text+'s default of 1.
+    let col = |n: u8| -> [u8; 3] { ["Red", "Green", "Blue"].map(|k| (num(&format!("{k}{n}")).unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8) };
+    look.fill = if ["Red1", "Green1", "Blue1"].iter().any(|k| num(k).is_some()) { col(1) } else { preset::FILL };
+    match num("Enabled2") {
+        Some(e) if e < 0.5 => look.outline_size = 0.0,
+        Some(_) => {
+            look.outline = col(2);
+            look.outline_size = (num("Thickness2").unwrap_or(preset::THICKNESS) as f32 * 2.0).clamp(0.02, 0.4);
+        }
+        None => {
+            look.outline = preset::OUTLINE;
+            look.outline_size = (preset::THICKNESS as f32 * 2.0).clamp(0.02, 0.4);
+        }
+    }
+    look.shadow = num("Enabled3").is_none_or(|e| e >= 0.5);
+    let c = tp.and_then(|t| t.point("Center")).unwrap_or(preset::CENTER);
+    look.pos = [c[0] as f32, 1.0 - c[1] as f32];
+    match autosubs::highlight(lua, fps, first) {
+        Some((colour, starts)) if starts.len() == text.split_whitespace().count() => {
+            look.highlight = Some(colour);
+            look.word_starts = starts;
+        }
+        _ => close.push("AutoSubs caption: the spoken-word timing isn't stored in a way AntonCut reads; drawn without the highlight".to_string()),
+    }
+    match autosubs::fade(lua, fps) {
+        Some((secs, out)) if secs > 0.0 => {
+            (look.anim, look.anim_secs, look.fade_out) = (Anim::Fade, secs, out);
+        }
+        Some((_, out)) => (look.anim, look.fade_out) = (Anim::None, out),
+        None => (look.anim, look.anim_secs, look.fade_out) = (Anim::Fade, preset::ANIM_SECS, false),
+    }
+    if lua.contains("PopIn") && lua.contains("LineSizeX = Input { SourceOp") {
+        close.push("AutoSubs caption: its pop-in is drawn as a fade".into());
+    }
+    close.push("AutoSubs caption: soft shadow drawn as AntonCut's title shadow (not compared with a Resolve render)".into());
+    Some(TitleOut { text, look, close })
+}
+
+/// The Edit page's Text title ("Rich"), read exactly (see `text`).
+fn text_title(item: &Item, frame: (u32, u32)) -> Option<TitleOut> {
+    let t = text::read(&blob::effects(&item.effects), frame)?;
+    let short = frame.0.min(frame.1).max(1) as f32;
+    let mut look = TitleLook { anim: Anim::None, fade_out: false, anchor: 5, ..TitleLook::default() };
+    look.font = t.font.clone();
+    look.size = t.size * t.zoom / short;
+    look.sub_size = t.sub_size;
+    look.fill = t.fill;
+    look.pos = t.pos;
+    match t.stroke {
+        // The stroke's width in pixels, as a share of the letter size.
+        Some((c, width)) => (look.outline, look.outline_size) = (c, (width / t.size.max(1.0)).clamp(0.0, 1.0)),
+        None => look.outline_size = 0.0,
+    }
+    look.shadow = t.shadow.is_some_and(|s| s.2 > 0.01);
+    let mut close = Vec::new();
+    if let Some((off, blur, strength)) = t.shadow {
+        close.push(format!("Text title: drop shadow (offset {:.0}, {:.0} px, blur {blur:.0}, strength {:.0}%) drawn as AntonCut's title shadow", off[0], off[1], strength * 100.0));
+    }
+    if !t.other_fonts.is_empty() {
+        close.push("Text title: text with several fonts is drawn in its first font".into());
+    }
+    if t.mixed_colours {
+        close.push("Text title: words in other colours are drawn in the first colour".into());
+    }
+    Some(TitleOut { text: t.text, look, close })
 }
 
 /// The Edit page's Text title ("Rich"): text, font and colour from its effect.
@@ -449,6 +536,33 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     placed.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.track.cmp(&b.track)));
     let end = placed.iter().filter(|p| p.item.kind != Kind::Transition).map(|p| p.end()).fold(0.0, f64::max);
 
+    // ---- transitions above the storyline --------------------------------
+    // AntonCut has transitions only on storyline cuts, so these become the
+    // same movement (zoom, fade, slide keyframes) on the items either side.
+    let mut touches: HashMap<usize, Vec<edges::Touch>> = HashMap::new();
+    for p in placed.iter().filter(|p| p.item.kind == Kind::Transition && p.track >= 2) {
+        let name = transition_name(&p.item);
+        let (edge, exact) = edges::edge_for(&name);
+        let name = name.trim_end_matches(|c: char| !c.is_ascii_graphic()).to_string();
+        let (s, e) = (p.start, p.end());
+        let near = |f: f64| f >= s - 0.6 && f <= e + 0.6;
+        let layer = |q: &Placed| q.track == p.track && matches!(q.item.kind, Kind::Video | Kind::Generator);
+        let closest = |pick: &dyn Fn(&Placed) -> Option<f64>| placed.iter().enumerate().filter_map(|(i, q)| pick(q).map(|d| (i, d))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+        let out = closest(&|q| (layer(q) && near(q.end()) && q.start < s - 0.01).then(|| (q.end() - (s + e) / 2.0).abs()));
+        let inc = closest(&|q| (layer(q) && near(q.start) && q.end() > e + 0.01).then(|| (q.start - (s + e) / 2.0).abs()));
+        let at = Some(ctx.secs(s));
+        if out.is_none() && inc.is_none() {
+            ctx.report.note(Level::Skipped, at, format!("\"{name}\" on track {} with nothing next to it", p.track));
+            continue;
+        }
+        let paired = out.is_some() && inc.is_some();
+        for (i, incoming) in [(out, false), (inc, true)].into_iter().filter_map(|(i, b)| i.map(|i| (i, b))) {
+            touches.entry(i).or_default().push(edges::Touch { edge, incoming, from: s, to: e, paired });
+        }
+        let how = if exact { "curves from its template" } else { "nearest movement AntonCut has" };
+        ctx.report.note(Level::Close, at, format!("\"{name}\" on track {}: drawn as zoom / fade / move keyframes on the clips or titles either side ({how})", p.track));
+    }
+
     // ---- media ----------------------------------------------------------
     // Sound is only played for files whose sound is on the timeline.
     let audio_paths: HashSet<String> = placed.iter().filter(|p| p.item.kind == Kind::Audio).filter_map(|p| p.item.path.clone()).collect();
@@ -543,6 +657,15 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             }
             ctx.report.moved += 1;
         }
+        let (fx, notes) = resolvefx::read(&blob::effects(&p.item.effects), (seq.width, seq.height));
+        if !fx.is_empty() {
+            if let Some(list) = tl.effects_mut(id) {
+                list.extend(fx);
+            }
+            for n in notes {
+                ctx.report.note(Level::Close, Some(ctx.secs(p.start)), n);
+            }
+        }
         story.push((id, s, stop, p.section));
         cursor = stop;
     }
@@ -579,7 +702,7 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
 
     // ---- connected clips --------------------------------------------------
     let has_story = !story.is_empty();
-    for p in placed.iter().filter(|p| p.track != 1 && matches!(p.item.kind, Kind::Video | Kind::Audio) && p.item.path.is_some()) {
+    for (pi, p) in placed.iter().enumerate().filter(|(_, p)| p.track != 1 && matches!(p.item.kind, Kind::Video | Kind::Audio) && p.item.path.is_some()) {
         if p.item.kind == Kind::Audio && pictures.contains(&key(p)) {
             ctx.report.linked_audio += 1;
             continue;
@@ -598,11 +721,25 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         }
         if let Ok(id) = project.timeline.connect(anchor, offset, id_media, &p.item.name, src_in.max(Time::ZERO), d, lane) {
             ctx.report.connected += 1;
-            if let (Kind::Video, Some(motion)) = (p.item.kind, motion_of(&p.insp, p.source_in, &ctx)) {
-                if let Some(m) = project.timeline.motion_mut(id) {
+            if p.item.kind == Kind::Video {
+                let motion = motion_of(&p.insp, p.source_in, &ctx);
+                let moved = motion.is_some();
+                let motion = with_edges(motion, touches.get(&pi).map_or(&[][..], |v| v.as_slice()), p.start, p.end(), &ctx);
+                if let (Some(motion), Some(m)) = (motion, project.timeline.motion_mut(id)) {
                     *m = motion;
                 }
-                ctx.report.moved += 1;
+                if moved {
+                    ctx.report.moved += 1;
+                }
+                let (fx, notes) = resolvefx::read(&blob::effects(&p.item.effects), (seq.width, seq.height));
+                if !fx.is_empty() {
+                    if let Some(list) = project.timeline.effects_mut(id) {
+                        list.extend(fx);
+                    }
+                    for n in notes {
+                        ctx.report.note(Level::Close, Some(ctx.secs(p.start)), n);
+                    }
+                }
             }
         }
     }
@@ -616,6 +753,10 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
         let rebuilt = template(&p.item).filter(|t| t.contains("/Transitions/")).and_then(|t| retrocut_core::fusion_fx::kind_for_template(&t));
         let (kind, exact) = rebuilt.map_or_else(|| transition_kind(&name), |k| (k, false));
         let at = Some(ctx.secs(p.start));
+        if p.track >= 2 {
+            // Already turned into keyframes (see above).
+            continue;
+        }
         if p.track != 1 {
             // On a title's start or end it is the title's in/out animation.
             let on_title = placed.iter().any(|q| q.track == p.track && q.item.kind != Kind::Transition && ((q.start - p.start).abs() < 1.5 || (q.end() - p.end()).abs() < 1.5));
@@ -656,11 +797,11 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
     }
 
     // ---- titles -----------------------------------------------------------
-    for p in placed.iter() {
+    for (pi, p) in placed.iter().enumerate() {
         let frame = (seq.width, seq.height);
         let out = match p.item.kind {
-            Kind::Generator => text_generator(&p.item, frame),
-            Kind::Video if p.item.path.is_none() && p.item.comp.is_some() => fusion_title(&p.item, frame),
+            Kind::Generator => text_title(&p.item, frame).or_else(|| text_generator(&p.item, frame)),
+            Kind::Video if p.item.path.is_none() && p.item.comp.is_some() => fusion_title(&p.item, frame, seq.fps, p.source_in),
             _ => continue,
         };
         let at = Some(ctx.secs(p.start));
@@ -669,12 +810,28 @@ pub fn build(name: &str, seq: &Sequence, probe: Probe, gap_still: &Path) -> Impo
             ctx.report.note(Level::Skipped, at, what);
             continue;
         };
-        // The Inspector zooms the rendered title around the frame's middle.
-        let t = &p.insp.t;
-        out.look.size *= t.scale;
-        out.look.pos = [0.5 + (out.look.pos[0] - 0.5) * t.scale + t.pos[0], 0.5 + (out.look.pos[1] - 0.5) * t.scale + t.pos[1]];
-        let d = ctx.t(p.end()) - ctx.t(p.start);
-        if project.timeline.add_title(ctx.t(p.start), d, &out.text, out.look).is_ok() {
+        inspect_title(&mut out.look, &p.insp.t);
+        // A transition on its edge: the title is shown through it (Resolve
+        // borrows frames past the cut) and moves with keyframes.
+        let (mut from, mut to) = (p.start, p.end());
+        if let Some(ts) = touches.get(&pi) {
+            for t in ts {
+                if t.incoming {
+                    from = from.min(t.from);
+                } else {
+                    to = to.max(t.to);
+                }
+            }
+            out.look.keys = edges::key_frames(ts)
+                .into_iter()
+                .map(|f| {
+                    let l = edges::combined(ts, f);
+                    retrocut_core::titles::TitleKey { at: (ctx.secs(f) - ctx.secs(from)) as f32, zoom: l.zoom, opacity: l.opacity, shift: l.shift }
+                })
+                .collect();
+        }
+        let d = ctx.t(to) - ctx.t(from);
+        if project.timeline.add_title(ctx.t(from), d, &out.text, out.look).is_ok() {
             ctx.report.titles += 1;
             for c in out.close {
                 ctx.report.note(Level::Close, at, c);
@@ -726,6 +883,62 @@ fn motion_of(insp: &inspector::Inspector, first: f64, ctx: &Ctx) -> Option<Motio
     Some(Motion { base: insp.t, keys })
 }
 
+/// The Inspector's zoom and position on a title: Resolve renders the title
+/// as a whole frame and zooms that around the frame's middle, then moves it.
+fn inspect_title(look: &mut TitleLook, t: &Transform) {
+    look.size *= t.scale;
+    look.pos = [0.5 + (look.pos[0] - 0.5) * t.scale + t.pos[0], 0.5 + (look.pos[1] - 0.5) * t.scale + t.pos[1]];
+}
+
+/// A connected clip's motion with the transitions on its edges put on top:
+/// a key on every frame of each transition, the clip's own move kept.
+/// Between two clips on one track the fade is left out (the clip doesn't
+/// run on past its cut here, so a fade would dip at the cut); the zoom or
+/// slide is kept.
+fn with_edges(motion: Option<Motion>, touches: &[edges::Touch], start: f64, end: f64, ctx: &Ctx) -> Option<Motion> {
+    if touches.is_empty() {
+        return motion;
+    }
+    let base = motion.unwrap_or_default();
+    let mut frames: Vec<(f64, bool)> = edges::key_frames(touches).into_iter().map(|f| (f.clamp(start, end), true)).collect();
+    // The clip's own keys, as timeline frames.
+    let fps = ctx.fps.0 as f64 / ctx.fps.1.max(1) as f64;
+    frames.extend(base.keys.iter().map(|k| (start + k.at.secs() * fps, false)));
+    frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+    frames.dedup_by(|a, b| {
+        let same = (a.0 - b.0).abs() < 1e-4;
+        if same {
+            b.1 |= a.1;
+        }
+        same
+    });
+    let keys: Vec<Keyframe> = frames
+        .iter()
+        .enumerate()
+        .map(|(i, &(f, sample))| {
+            let at = ctx.t(f) - ctx.t(start);
+            let mut look = edges::Look::default();
+            for t in touches {
+                let l = t.look(f);
+                look.zoom *= l.zoom;
+                look.opacity *= if t.paired { 1.0 } else { l.opacity };
+                look.shift = [look.shift[0] + l.shift[0], look.shift[1] + l.shift[1]];
+            }
+            let mut v = base.at(at.secs());
+            v.scale *= look.zoom;
+            v.pos = [v.pos[0] * look.zoom + look.shift[0], v.pos[1] * look.zoom + look.shift[1]];
+            v.opacity *= look.opacity;
+            // Between frame samples the line is straight; elsewhere the
+            // clip's own curve stays.
+            let next_sample = frames.get(i + 1).is_some_and(|n| n.1);
+            let own = base.keys.iter().find(|k| (k.at - at).secs().abs() < 1e-3).map(|k| k.ease);
+            let ease = if sample || next_sample { Ease::Linear } else { own.unwrap_or(Ease::Linear) };
+            Keyframe { at, value: v, ease }
+        })
+        .collect();
+    Some(Motion { base: base.base, keys })
+}
+
 /// Probes files in parallel (ffprobe is slow per file).
 fn probe_all(paths: &[String], probe: Probe) -> Vec<Option<MediaItem>> {
     let mut out = vec![None; paths.len()];
@@ -742,4 +955,36 @@ fn probe_all(paths: &[String], probe: Probe) -> Vec<Option<MediaItem>> {
         }
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shorts_caption_lands_where_resolve_puts_it() {
+        // "Switch 2 Features" captions: 77 px LEMON MILK Bold, Position
+        // (0.5, 0.61875 up), Inspector zoom 1.05 and Y -0.3896 of 1920.
+        let mut look = TitleLook { size: 77.0 / 1080.0, pos: [0.5, 1.0 - 0.61875], ..TitleLook::default() };
+        let insp = Transform { scale: 1.05, pos: [0.0, 0.3895833], ..Transform::default() };
+        inspect_title(&mut look, &insp);
+        assert!((look.size * 1080.0 - 80.85).abs() < 0.01, "{}", look.size * 1080.0);
+        // 0.5 + (0.38125 - 0.5) × 1.05 + 0.38958 = 0.76490: about 23% up from the bottom.
+        assert!((look.pos[1] - 0.764896).abs() < 1e-4, "{:?}", look.pos);
+        assert_eq!(look.pos[0], 0.5);
+    }
+
+    #[test]
+    fn an_autosubs_caption_keeps_its_style() {
+        let lua = r#"{ Template = TextPlus { Inputs = { Center = Input { Value = { 0.5, 0.15 }, }, Text = Input { Value = "Here are three", }, Font = Input { Value = "Open Sans", }, Style = Input { Value = "Bold", }, Size = Input { Value = 0.07, }, }, }, AutoSubs = MacroOperator { } }"#;
+        let out = autosubs_title(lua, &blob::tools(lua), (1080, 1920), 60.0, 0.0).unwrap();
+        assert_eq!(out.text, "Here are three");
+        assert_eq!(out.look.font, "Open Sans Bold");
+        // Text+ Size is a share of the frame width: 0.07 of 1080 px.
+        assert!((out.look.size - 0.07).abs() < 1e-6);
+        assert!((out.look.pos[1] - 0.85).abs() < 1e-6);
+        // Unset outline and shadow: Anthony's "outline" preset.
+        assert_eq!((out.look.outline, out.look.shadow), ([0, 0, 0], true));
+        assert!(out.look.highlight.is_none());
+    }
 }

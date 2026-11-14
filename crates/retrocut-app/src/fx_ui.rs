@@ -1,0 +1,495 @@
+//! Effects on the Edit page: the FX tab (every effect as a tile with a
+//! small preview), dropping one onto a clip, and the Inspector's Effects tab
+//! where a clip's effects are switched, set, reordered and removed.
+//!
+//! Drag a tile onto a clip, or double-click it to add it to the selected
+//! clip. Each add is one undo step. The effects themselves are AntonCut's
+//! own, made from ffmpeg filters (see `retrocut_core::effects`).
+//!
+//! The FX layer tile puts down a clip with no picture of its own (like an
+//! adjustment layer): its effects change everything on the tracks below it,
+//! for as long as it lasts.
+
+use crate::inspector_ui::{self, Kind, Tab};
+use crate::{App, accent, BG2, DIM, TEXT};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use retrocut_core::effects::{self, Effect, EFFECTS, GROUPS};
+use retrocut_core::{ClipId, EditError, MediaId, MediaItem, Time, Timeline};
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+/// Preview picture size (16:9, like the tiles).
+const PREVIEW: (u32, u32) = (192, 108);
+
+/// An effect's id and its preview picture (RGBA).
+type Preview = (String, Vec<u8>);
+
+/// What is dragged from the FX tab onto the timeline: an effect id.
+#[derive(Clone)]
+pub struct Dragged(pub String);
+
+pub struct State {
+    /// Show the FX tab instead of the media pool.
+    pub browsing: bool,
+    search: String,
+    previews: HashMap<String, egui::TextureHandle>,
+    asked: bool,
+    rx: Receiver<Preview>,
+    tx: Sender<Preview>,
+    /// The timeline before a run of slider changes, so a drag is one undo step.
+    before: Option<Timeline>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        State { browsing: false, search: String::new(), previews: HashMap::new(), asked: false, rx, tx, before: None }
+    }
+}
+
+/// The ffmpeg command line that draws `kind` on ffmpeg's own colourful test
+/// picture, at preview size, as one RGBA frame.
+fn preview_args(kind: &str) -> Vec<String> {
+    let (w, h) = PREVIEW;
+    // A little stronger than a new effect, so the tile shows what it does.
+    let fx = Effect { amount: Effect::new(kind).amount.max(0.8), ..Effect::new(kind) };
+    let graph = match effects::shadow_filter(std::slice::from_ref(&fx), PREVIEW, "p") {
+        // A shadow needs something smaller than the frame to fall from:
+        // the test picture shrunk, over a plain light background.
+        Some(shadow) => format!(
+            "[0:v]setsar=1,scale={}:{},{shadow}[p];color=c=0xd8d8dc:s={w}x{h}:r=10:d=1[bg];[bg][p]overlay=(W-w)/2:(H-h)/2,format=rgba[out]",
+            w * 11 / 20 * 2 / 2,
+            h * 11 / 20 * 2 / 2
+        ),
+        None => {
+            let chain = effects::filter_at(&[fx], PREVIEW, (10, 1), 0.0, "p").map(|f| f + ",").unwrap_or_default();
+            format!("[0:v]setsar=1,{chain}format=rgba[out]")
+        }
+    };
+    [
+        "-v", "error", "-nostdin", "-f", "lavfi", "-i", &format!("testsrc2=s={w}x{h}:r=10:d=1"),
+        "-filter_complex", &graph,
+        "-map", "[out]", "-ss", "0.6", "-frames:v", "1", "-f", "rawvideo", "-",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Renders one still of every effect with ffmpeg, on one background thread,
+/// once per run of the app.
+fn make_previews(tx: Sender<Preview>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let size = (PREVIEW.0 * PREVIEW.1 * 4) as usize;
+        for (kind, ..) in EFFECTS {
+            let out = retrocut_media::command("ffmpeg").args(preview_args(kind)).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            let Ok(out) = out else { return };
+            if out.stdout.len() >= size {
+                tx.send((kind.to_string(), out.stdout[..size].to_vec())).ok();
+                ctx.request_repaint();
+            }
+        }
+    });
+}
+
+/// What a click in the Effects tab asks for, done after drawing.
+enum Act {
+    Toggle(usize),
+    Up(usize),
+    Down(usize),
+    Remove(usize),
+    Add(&'static str),
+}
+
+/// The colour of FX layer clips on the timeline, so they read as layers,
+/// not footage.
+pub const FX_LAYER: Color32 = Color32::from_rgb(132, 84, 196);
+
+/// The library entry for FX layers in a project of this format: no file, no
+/// picture of its own, no sound, as long as you like.
+pub fn layer_media_item(size: (u32, u32), fps: f64) -> MediaItem {
+    MediaItem {
+        id: 0,
+        path: effects::LAYER_PATH.into(),
+        name: "FX layer".into(),
+        duration: Time::from_secs(effects::LAYER_SECS),
+        width: size.0,
+        height: size.1,
+        fps,
+        has_video: true,
+        has_audio: false,
+        vfr: false,
+        still: false,
+        codec: "built-in".into(),
+    }
+}
+
+impl App {
+    /// Put the FX layer in the project's media (once) and return its id.
+    pub(crate) fn add_fx_layer_media(&mut self) -> MediaId {
+        let f = self.project.format();
+        let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
+        let known = self.project.media.len();
+        let id = self.project.add_media(layer_media_item((f.width, f.height), fps));
+        if self.project.media.len() > known {
+            self.dirty = true;
+        }
+        id
+    }
+
+    /// Whether `id` is a clip that shows a picture (so effects can go on it).
+    fn shows_picture(&self, id: ClipId) -> bool {
+        let tl = &self.project.timeline;
+        let found = tl.clip(id).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| (c.media, c.lane > 0)));
+        found.is_some_and(|(media, lane)| lane && self.project.media(media).is_some_and(|m| m.has_video))
+    }
+
+    /// Add an effect to the end of a clip's list, as one undo step, and show
+    /// the clip's effects in the Inspector.
+    pub(crate) fn add_effect(&mut self, clip: ClipId, kind: &str, ctx: &egui::Context) {
+        if !self.shows_picture(clip) {
+            self.status = "Effects go on clips with a picture. Drop it on a video clip, picture or background.".into();
+            return;
+        }
+        let fx = Effect::new(kind);
+        let name = fx.name();
+        let added = self.edit(&format!("Added {name}"), |t| {
+            t.effects_mut(clip).ok_or(EditError::NoSuchClip(clip))?.push(fx);
+            Ok(())
+        });
+        if added.is_some() {
+            self.selected = Some(clip);
+            self.ti.selected = None;
+            self.t.selected = None;
+            for kind in [Kind::VideoClip, Kind::Picture] {
+                inspector_ui::remember_tab(ctx, kind, Tab::Effects);
+            }
+        }
+    }
+
+    /// The picture clip under `pos` on the timeline: one above the storyline
+    /// first (it is drawn on top), then the storyline.
+    pub(crate) fn effect_target(&self, pos: Pos2, story: &[(ClipId, Rect)], connected: &[(ClipId, Rect, i32, bool)]) -> Option<(ClipId, Rect)> {
+        connected
+            .iter()
+            .rev()
+            .find(|r| r.2 > 0 && r.3 && r.1.contains(pos))
+            .map(|r| (r.0, r.1))
+            .or_else(|| story.iter().find(|r| r.1.contains(pos) && self.shows_picture(r.0)).copied())
+    }
+
+    /// The FX tab, in place of the media pool.
+    pub(crate) fn fx_browser(&mut self, ui: &mut egui::Ui) {
+        if !self.fx.asked {
+            self.fx.asked = true;
+            make_previews(self.fx.tx.clone(), ui.ctx().clone());
+        }
+        while let Ok((kind, rgba)) = self.fx.rx.try_recv() {
+            let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW.0 as usize, PREVIEW.1 as usize], &rgba);
+            let tex = ui.ctx().load_texture(format!("fx-{kind}"), image, egui::TextureOptions::LINEAR);
+            self.fx.previews.insert(kind, tex);
+        }
+        let mut apply: Option<&'static str> = None;
+        // The FX layer tile: dragged (with its response) or double-clicked.
+        let mut layer: Option<Option<egui::Response>> = None;
+        let width = ui.available_width();
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            ui.set_max_width(width - 16.0);
+            ui.add(egui::TextEdit::singleline(&mut self.fx.search).hint_text("Search effects").desired_width(f32::INFINITY));
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(egui::RichText::new("Drag onto a clip. Double-click to add to the selected clip. Set them in the Inspector's Effects tab.").color(DIM).small()).wrap());
+            ui.add_space(4.0);
+            let query = self.fx.search.to_lowercase();
+            let matches = |e: &(&str, &str, &str, &str)| query.is_empty() || [e.1, e.2, e.3].iter().any(|s| s.to_lowercase().contains(&query));
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(width - 16.0);
+                let cols = (((width - 16.0 + 8.0) / 108.0).floor() as usize).max(1);
+                if query.is_empty() || "fx layer adjustment".contains(&query) {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Layer").color(TEXT).strong());
+                    ui.add_space(2.0);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(100.0, 74.0), Sense::click_and_drag());
+                    let p = ui.painter();
+                    let thumb = Rect::from_min_size(rect.min, Vec2::new(100.0, 56.0));
+                    p.rect_filled(thumb, 3.0, FX_LAYER.linear_multiply(0.6));
+                    p.text(thumb.center(), Align2::CENTER_CENTER, "fx", FontId::proportional(22.0), Color32::WHITE);
+                    let edge = if resp.hovered() { accent() } else { Color32::from_gray(70) };
+                    p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+                    p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, "FX layer", FontId::proportional(10.5), TEXT);
+                    if resp.double_clicked() {
+                        layer = Some(None);
+                    }
+                    if resp.drag_started() {
+                        layer = Some(Some(resp));
+                    } else {
+                        resp.on_hover_text("FX layer\nNo picture of its own: its effects change everything on the tracks below it.\nDrag onto a track above the main one, or double-click to put one at the playhead");
+                    }
+                }
+                for group in GROUPS {
+                    let list: Vec<&(&str, &str, &str, &str)> = EFFECTS.iter().filter(|e| e.2 == group && matches(e)).collect();
+                    if list.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(group).color(TEXT).strong());
+                    ui.add_space(2.0);
+                    for row in list.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                            for (kind, name, _, hint) in row {
+                                let id = egui::Id::new(("fx-tile", kind));
+                                let tile = ui.dnd_drag_source(id, Dragged(kind.to_string()), |ui| {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::new(100.0, 74.0), Sense::hover());
+                                    let p = ui.painter();
+                                    let thumb = Rect::from_min_size(rect.min, Vec2::new(100.0, 56.0));
+                                    p.rect_filled(thumb, 3.0, BG2);
+                                    if let Some(tex) = self.fx.previews.get(*kind) {
+                                        p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                    }
+                                    p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Inside);
+                                    p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
+                                });
+                                let resp = ui.interact(tile.response.rect, id.with("click"), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_stroke(Rect::from_min_size(resp.rect.min, Vec2::new(100.0, 56.0)), 3.0, Stroke::new(1.0_f32, accent()), StrokeKind::Inside);
+                                }
+                                if resp.double_clicked() {
+                                    apply = Some(kind);
+                                }
+                                resp.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click"));
+                            }
+                        });
+                        ui.add_space(2.0);
+                    }
+                }
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(egui::RichText::new("Stabilise isn't here: steadying a shot needs the whole clip read twice, so it can't run live.").color(DIM).small()).wrap());
+            });
+        });
+        match layer {
+            // The timeline takes it like a media file from the pool.
+            Some(Some(resp)) => {
+                let id = self.add_fx_layer_media();
+                resp.dnd_set_drag_payload(crate::tracks::MediaDrag(id));
+            }
+            Some(None) => {
+                let id = self.add_fx_layer_media();
+                self.connect_media_at(id, self.playhead, 1);
+                self.status = "Added an FX layer at the playhead: give it effects in the Inspector".into();
+            }
+            None => {}
+        }
+        if let Some(kind) = apply {
+            match self.selected.or_else(|| self.look_target()) {
+                Some(clip) => self.add_effect(clip, kind, &ui.ctx().clone()),
+                None => self.status = "Select a clip first, or drag the effect onto one.".into(),
+            }
+        }
+    }
+
+    /// A small change to a clip's effects (a slider); a run of them is one
+    /// undo step, settled when the pointer is let go.
+    fn tweak_effects(&mut self, id: ClipId, f: impl FnOnce(&mut Vec<Effect>)) {
+        if self.fx.before.is_none() {
+            self.fx.before = Some(self.project.timeline.clone());
+        }
+        if let Some(list) = self.project.timeline.effects_mut(id) {
+            f(list);
+            self.rev += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// Once per UI frame: turn a finished run of slider changes into one undo step.
+    pub(crate) fn settle_fx_edits(&mut self, ctx: &egui::Context) {
+        if self.fx.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
+            if let Some(before) = self.fx.before.take() {
+                if before != self.project.timeline {
+                    self.history.record(before);
+                    self.status = "Changed an effect".into();
+                }
+            }
+        }
+    }
+
+    /// The Inspector's Effects tab for a clip: its effects in the order they
+    /// run, each with an on/off switch, its sliders, and buttons to move or
+    /// remove it, then a menu to add another.
+    pub(crate) fn effects_sections(&mut self, ui: &mut egui::Ui, id: ClipId) {
+        let Some(list) = self.project.timeline.effects(id).cloned() else { return };
+        let mut act: Option<Act> = None;
+        let mut slid: Option<(usize, Effect)> = None;
+        let reset = inspector_ui::section(ui, "inspector-fx", "Effects", true, Some(!list.is_empty()), |ui| {
+            if list.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new("No effects yet. Drag one from the FX tab onto the clip, or add one below.").color(DIM)).wrap());
+            }
+            let last = list.len().saturating_sub(1);
+            for (i, e) in list.iter().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                ui.horizontal(|ui| {
+                    let mut on = e.on;
+                    if ui.checkbox(&mut on, "").on_hover_text("Switch this effect on or off").changed() {
+                        act = Some(Act::Toggle(i));
+                    }
+                    let name = if effects::is_known(&e.kind) { e.name().to_string() } else { format!("{} (newer version)", e.kind) };
+                    ui.label(egui::RichText::new(name).color(if e.on { TEXT } else { DIM }).strong()).on_hover_text(effects::hint(&e.kind));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Remove").clicked() {
+                            act = Some(Act::Remove(i));
+                        }
+                        if ui.add_enabled(i < last, egui::Button::new("Down").small()).on_hover_text("Run this one later").clicked() {
+                            act = Some(Act::Down(i));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("Up").small()).on_hover_text("Run this one earlier").clicked() {
+                            act = Some(Act::Up(i));
+                        }
+                    });
+                });
+                let usual = Effect::new(&e.kind);
+                let mut edited = e.clone();
+                if effects::has_amount(&e.kind) {
+                    // A drop shadow's strength is how dark it is.
+                    let label = if e.is_shadow() { "Opacity" } else { "Amount" };
+                    let mut amount = e.amount * 100.0;
+                    crate::theme::prop_row(ui, label, (e.amount - usual.amount).abs() > 1e-3, |ui| {
+                        if ui.add(egui::Slider::new(&mut amount, 0.0..=100.0).suffix("%").max_decimals(0)).changed() {
+                            edited.amount = amount / 100.0;
+                            slid = Some((i, edited.clone()));
+                        }
+                    });
+                }
+                for d in effects::dials(&e.kind) {
+                    let mut v = e.dial(d.key);
+                    crate::theme::prop_row(ui, d.label, (v - d.usual).abs() > 1e-3, |ui| {
+                        let slider = egui::Slider::new(&mut v, d.min..=d.max).suffix(d.suffix).show_value(!d.suffix.is_empty()).max_decimals(1);
+                        if ui.add(slider).on_hover_text(d.hint).changed() {
+                            edited.dials.insert(d.key.to_string(), v);
+                            slid = Some((i, edited.clone()));
+                        }
+                        if d.key == "hue" {
+                            let (swatch, _) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
+                            ui.painter().rect_filled(swatch, 3.0, egui::ecolor::Hsva::new(v, 0.6, 1.0, 1.0));
+                        }
+                    });
+                }
+                if let Some(mut c) = e.colour {
+                    crate::theme::prop_row(ui, "Colour", Some(c) != usual.colour, |ui| {
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                            edited.colour = Some(c);
+                            slid = Some((i, edited.clone()));
+                        }
+                    });
+                }
+            }
+            ui.add_space(4.0);
+            ui.menu_button("Add effect", |ui| {
+                ui.set_min_width(170.0);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for group in GROUPS {
+                        ui.label(egui::RichText::new(group).color(DIM).small());
+                        for (kind, name, _, hint) in EFFECTS.iter().filter(|e| e.2 == group) {
+                            if ui.button(*name).on_hover_text(*hint).clicked() {
+                                act = Some(Act::Add(kind));
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        if let Some((i, edited)) = slid {
+            self.tweak_effects(id, |l| {
+                if let Some(e) = l.get_mut(i) {
+                    *e = edited;
+                }
+            });
+        }
+        if reset {
+            self.edit("Removed the clip's effects", |t| {
+                t.effects_mut(id).ok_or(EditError::NoSuchClip(id))?.clear();
+                Ok(())
+            });
+        }
+        let Some(act) = act else { return };
+        let name = |i: usize| list.get(i).map_or("effect", |e| e.name());
+        let what = match &act {
+            Act::Toggle(i) => format!("Switched {} {}", name(*i), if list.get(*i).is_some_and(|e| e.on) { "off" } else { "on" }),
+            Act::Up(i) | Act::Down(i) => format!("Moved {}", name(*i)),
+            Act::Remove(i) => format!("Removed {}", name(*i)),
+            Act::Add(kind) => format!("Added {}", effects::name(kind)),
+        };
+        self.edit(&what, |t| {
+            let l = t.effects_mut(id).ok_or(EditError::NoSuchClip(id))?;
+            apply(l, &act);
+            Ok(())
+        });
+    }
+}
+
+/// Carry out a button in the Effects tab on a clip's list. Out-of-range
+/// places do nothing.
+fn apply(list: &mut Vec<Effect>, act: &Act) {
+    match *act {
+        Act::Toggle(i) => {
+            if let Some(e) = list.get_mut(i) {
+                e.on = !e.on;
+            }
+        }
+        Act::Up(i) if i > 0 && i < list.len() => list.swap(i - 1, i),
+        Act::Down(i) if i + 1 < list.len() => list.swap(i, i + 1),
+        Act::Remove(i) if i < list.len() => {
+            list.remove(i);
+        }
+        Act::Add(kind) => list.push(Effect::new(kind)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(list: &[Effect]) -> Vec<&str> {
+        list.iter().map(|e| e.kind.as_str()).collect()
+    }
+
+    #[test]
+    fn moving_an_effect_swaps_it_with_its_neighbour() {
+        let mut l = vec![Effect::new("blur"), Effect::new("crt"), Effect::new("glitch")];
+        apply(&mut l, &Act::Up(2));
+        assert_eq!(kinds(&l), ["blur", "glitch", "crt"]);
+        apply(&mut l, &Act::Down(0));
+        assert_eq!(kinds(&l), ["glitch", "blur", "crt"]);
+    }
+
+    #[test]
+    fn moving_past_either_end_does_nothing() {
+        let mut l = vec![Effect::new("blur"), Effect::new("crt")];
+        apply(&mut l, &Act::Up(0));
+        apply(&mut l, &Act::Down(1));
+        apply(&mut l, &Act::Remove(5));
+        assert_eq!(kinds(&l), ["blur", "crt"]);
+    }
+
+    #[test]
+    fn switching_off_keeps_the_effect_in_its_place() {
+        let mut l = vec![Effect::new("blur"), Effect::new("crt")];
+        apply(&mut l, &Act::Toggle(0));
+        assert!(!l[0].on && l[1].on);
+        apply(&mut l, &Act::Remove(0));
+        apply(&mut l, &Act::Add("vhs"));
+        assert_eq!(kinds(&l), ["crt", "vhs"]);
+    }
+
+    #[test]
+    fn every_preview_asks_ffmpeg_for_one_raw_frame() {
+        for (kind, ..) in EFFECTS {
+            let args = preview_args(kind);
+            assert!(args.iter().any(|a| a.starts_with("[0:v]setsar=1,") && a.ends_with("format=rgba[out]")), "{kind}");
+            assert!(args.windows(2).any(|w| w[0] == "-frames:v" && w[1] == "1"));
+        }
+    }
+}

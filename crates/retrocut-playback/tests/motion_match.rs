@@ -54,7 +54,7 @@ fn viewer(p: &Project, t: f64) -> Vec<u8> {
             out: (320, 180),
             fps: plan.fps,
             blend: None,
-            grade: None,
+            grade: None, effects: &[],
             layered: Some(&one),
         },
         |_, rgba| {

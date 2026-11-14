@@ -2,7 +2,7 @@
 //! row on the timeline, the inspector, and drawing titles over the viewer,
 //! where the selected one can be dragged into place.
 
-use crate::{fonts, App, ACCENT, BG2, DIM, TEXT};
+use crate::{fonts, App, accent, DIM, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::titles::{self, anim_state, Anim, TitleLook, DEFAULT_SECS};
 use retrocut_core::{Time, Timeline, TitleId};
@@ -41,7 +41,11 @@ const PLACES: [(u8, f32, f32); 9] = [
 fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, local: f64, duration: f64) -> Rect {
     let letters = text.chars().filter(|c| *c != '\n').count();
     let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
-    let letter = look.size * canvas.width().min(canvas.height());
+    // Keyframed zoom / fade / move (Resolve transitions on the title's edges).
+    let key = titles::key_state(look, local);
+    let alpha = alpha * key.opacity;
+    let letter = look.size * key.zoom * canvas.width().min(canvas.height());
+    let spoken = titles::spoken_word(look, local);
     let family = fonts::family(&look.font);
     // Each line laid out in full (for its place) and as far as it is shown.
     let mut left = shown;
@@ -53,21 +57,23 @@ fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, loc
         let n = line.chars().count().min(left);
         left -= n;
         let part: String = line.chars().take(n).collect();
-        let seen = p.layout_no_wrap(part, font, Color32::WHITE);
-        lines.push((full, seen));
+        let seen = p.layout_no_wrap(part, font.clone(), Color32::WHITE);
+        lines.push((full, seen, line, font));
     }
     let w = lines.iter().map(|l| l.0.size().x).fold(0.0, f32::max);
     let h: f32 = lines.iter().map(|l| l.0.size().y).sum();
     let a = look.anchor.clamp(1, 9);
     let (col, row) = ((a - 1) % 3, (a - 1) / 3); // col 0 left; row 0 bottom
-    let at = canvas.min + Vec2::new(look.pos[0] * canvas.width(), look.pos[1] * canvas.height() - lift * letter);
+    let place = key.place(look.pos);
+    let at = canvas.min + Vec2::new(place[0] * canvas.width(), place[1] * canvas.height() - lift * letter);
     let x0 = at.x - w * [0.0, 0.5, 1.0][col as usize];
     let y0 = at.y - h * [1.0, 0.5, 0.0][row as usize];
     let block = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(w, h));
     let p = p.with_clip_rect(canvas);
     let pad = letter * look.outline_size;
     let mut y = y0;
-    for (full, seen) in &lines {
+    let mut words_before = 0;
+    for (full, seen, line, font) in &lines {
         let lw = full.size().x;
         let x = x0 + (w - lw) * [0.0, 0.5, 1.0][col as usize];
         let pos = Pos2::new(x, y);
@@ -88,7 +94,19 @@ fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, loc
                 }
             }
             p.galley_with_override_text_color(pos, seen.clone(), rgb(look.fill, alpha));
+            // The spoken word, over the fill in its highlight colour.
+            if let (Some(hl), Some(k)) = (look.highlight, spoken) {
+                let mut x_at = 0usize;
+                for (j, word) in line.split(' ').enumerate() {
+                    if !word.is_empty() && words_before + line.split(' ').take(j).filter(|w| !w.is_empty()).count() == k {
+                        let lead = p.layout_no_wrap(line[..x_at].to_string(), font.clone(), Color32::WHITE).size().x;
+                        p.galley_with_override_text_color(pos + Vec2::new(lead, 0.0), p.layout_no_wrap(word.to_string(), font.clone(), Color32::WHITE), rgb(hl, alpha));
+                    }
+                    x_at += word.len() + 1;
+                }
+            }
         }
+        words_before += line.split(' ').filter(|w| !w.is_empty()).count();
         y += full.size().y;
     }
     block
@@ -132,7 +150,7 @@ impl App {
         if self.ti.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             let before = self.ti.before.take().unwrap();
             if before != self.project.timeline {
-                self.history.record(before);
+                self.history.record_named(before, "Changed title");
                 self.status = "Changed title".into();
             }
         }
@@ -198,7 +216,7 @@ impl App {
             let r = Rect::from_min_max(Pos2::new(x_of(start), row.top() + 2.0), Pos2::new(x_of(start + t.duration), row.bottom() - 2.0));
             let on = self.ti.selected == Some(t.id);
             p.rect_filled(r, 3.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
-            p.rect_stroke(r, 3.0, if on { Stroke::new(2.0_f32, ACCENT) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
+            p.rect_stroke(r, 3.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
             let label = format!("T  {}", t.text.replace('\n', " / "));
             p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(r.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(10.5), Color32::WHITE);
             if click.is_some_and(|pos| r.contains(pos)) {
@@ -241,7 +259,7 @@ impl App {
             let block = draw_title(&p, canvas, &title.text, &title.look, local, len);
             let resp = ui.interact(block.expand(6.0), ui.id().with(("title-on-canvas", id)), Sense::click_and_drag());
             if self.ti.selected == Some(id) {
-                p.rect_stroke(block.expand(6.0), 3.0, Stroke::new(1.5_f32, ACCENT), StrokeKind::Outside);
+                p.rect_stroke(block.expand(6.0), 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Outside);
                 if resp.drag_started() {
                     self.ti.drag_from = Some(title.look.pos);
                 }
@@ -263,124 +281,202 @@ impl App {
         }
     }
 
-    // ---- the inspector -----------------------------------------------------
+    // ---- the inspector ----------------------------------------------------
 
-    pub(crate) fn title_inspector(&mut self, ui: &mut egui::Ui) {
-        let Some(id) = self.ti.selected else { return };
+    /// The selected title as folding sections, for the Inspector's Text tab.
+    pub(crate) fn title_sections(&mut self, ui: &mut egui::Ui, id: TitleId) {
         let Some(title) = self.project.timeline.title(id).cloned() else {
             self.ti.selected = None;
             return;
         };
-        let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
-        crate::theme::panel_title(ui.painter(), head, "Title");
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let mut text = title.text.clone();
-                let edit = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type your title. Enter makes a smaller second line."));
-                if std::mem::take(&mut self.ti.focus_text) {
-                    edit.request_focus();
-                }
-                if edit.changed() {
-                    self.tweak(id, |t| t.text = text.clone());
-                }
-                ui.add_space(8.0);
-
-                let l = title.look.clone();
-                let mut look = l.clone();
-                egui::Grid::new("title-look").num_columns(2).spacing([10.0, 7.0]).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Look").color(DIM));
-                    egui::ComboBox::from_id_salt("title-preset").selected_text("Apply a look…").width(170.0).show_ui(ui, |ui| {
-                        for (_, name, _, preset) in titles::presets() {
-                            if ui.selectable_label(false, name).clicked() {
-                                look = preset;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Font").color(DIM));
-                    egui::ComboBox::from_id_salt("title-font").selected_text(&look.font).width(170.0).height(300.0).show_ui(ui, |ui| {
-                        for f in fonts::list() {
-                            let label = egui::RichText::new(f.name).family(egui::FontFamily::Name(f.family.clone().into())).size(15.0);
-                            if ui.selectable_label(look.font == f.name, label).clicked() {
-                                look.font = f.name.to_string();
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Size").color(DIM));
-                    let mut pct = look.size * 100.0;
-                    if ui.add(egui::Slider::new(&mut pct, 2.0..=30.0).suffix(" %").max_decimals(1)).changed() {
-                        look.size = pct / 100.0;
-                    }
-                    ui.end_row();
-                    if title.text.contains('\n') {
-                        ui.label(egui::RichText::new("Lines 2+").color(DIM));
-                        ui.add(egui::Slider::new(&mut look.sub_size, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
-                        ui.end_row();
-                    }
-                    ui.label(egui::RichText::new("Colours").color(DIM));
-                    ui.horizontal(|ui| {
-                        ui.color_edit_button_srgb(&mut look.fill).on_hover_text("Text");
-                        ui.color_edit_button_srgb(&mut look.outline).on_hover_text(if look.boxed { "Box" } else { "Outline" });
-                        ui.checkbox(&mut look.boxed, "Box");
-                        ui.checkbox(&mut look.shadow, "Shadow");
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new(if look.boxed { "Box padding" } else { "Outline" }).color(DIM));
-                    ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Place").color(DIM));
-                    egui::Grid::new("title-place").spacing([3.0, 3.0]).show(ui, |ui| {
-                        for (k, (anchor, x, y)) in PLACES.iter().enumerate() {
-                            let on = look.anchor == *anchor && (look.pos[0] - x).abs() < 0.01 && (look.pos[1] - y).abs() < 0.01;
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 14.0), Sense::click());
-                            ui.painter().rect_filled(r, 2.0, if on { ACCENT } else if resp.hovered() { Color32::from_gray(90) } else { Color32::from_gray(55) });
-                            if resp.on_hover_text("Move the title here (or drag it in the viewer)").clicked() {
-                                (look.anchor, look.pos) = (*anchor, [*x, *y]);
-                            }
-                            if k % 3 == 2 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Animate in").color(DIM));
-                    ui.horizontal(|ui| {
-                        egui::ComboBox::from_id_salt("title-anim").selected_text(look.anim.name()).width(100.0).show_ui(ui, |ui| {
-                            for a in Anim::ALL {
-                                ui.selectable_value(&mut look.anim, a, a.name());
-                            }
-                        });
-                        ui.add(egui::DragValue::new(&mut look.anim_secs).range(0.05..=3.0).speed(0.02).suffix(" s"));
-                    });
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Fade out").color(DIM));
-                    ui.checkbox(&mut look.fade_out, "at the end");
-                    ui.end_row();
-                    ui.label(egui::RichText::new("Length").color(DIM));
-                    let mut secs = title.duration.secs() as f32;
-                    if ui.add(egui::Slider::new(&mut secs, 0.5..=30.0).suffix(" s").max_decimals(1)).changed() {
-                        self.tweak(id, |t| t.duration = Time::from_secs(secs as f64));
-                    }
-                    ui.end_row();
-                });
-                if look != l {
-                    self.tweak(id, |t| t.look = look.clone());
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Start at playhead").clicked() {
-                        let at = self.playhead;
-                        self.edit("Moved title", |t| t.move_title(id, at));
-                    }
-                    if ui.button("Delete").clicked() {
-                        self.delete_selected_title();
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Tip: drag the title in the viewer to place it exactly.").color(DIM).small());
+        let mut look = title.look.clone();
+        for (i, part) in TitlePart::ALL.into_iter().enumerate() {
+            let open = crate::inspector_ui::starts_open(false, i);
+            let differs = part.differs(&look);
+            let reset = crate::inspector_ui::section(ui, "inspector-text", part.title(), open, differs, |ui| match part {
+                TitlePart::Text => self.title_text(ui, id, &title),
+                TitlePart::Style => title_style(ui, &mut look, title.text.contains('\n')),
+                TitlePart::Position => title_position(ui, &mut look),
+                TitlePart::Animation => title_animation(ui, &mut look),
             });
+            if reset {
+                part.reset(&mut look);
+            }
+        }
+        if look != title.look {
+            self.tweak(id, |t| t.look = look.clone());
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("Start at playhead").clicked() {
+                let at = self.playhead;
+                self.edit("Moved title", |t| t.move_title(id, at));
+            }
+            if ui.button("Delete").clicked() {
+                self.delete_selected_title();
+            }
         });
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Tip: drag the title in the viewer to place it exactly.").color(DIM).small());
+    }
+
+    /// The words and how long the title stays up.
+    fn title_text(&mut self, ui: &mut egui::Ui, id: TitleId, title: &retrocut_core::Title) {
+        let mut text = title.text.clone();
+        let edit = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type your title. Enter makes a smaller second line."));
+        if std::mem::take(&mut self.ti.focus_text) {
+            edit.request_focus();
+        }
+        if edit.changed() {
+            self.tweak(id, |t| t.text = text.clone());
+        }
+        crate::theme::prop_row(ui, "Length", true, |ui| {
+            let mut secs = title.duration.secs() as f32;
+            if ui.add(egui::Slider::new(&mut secs, 0.5..=30.0).suffix(" s").max_decimals(1)).changed() {
+                self.tweak(id, |t| t.duration = Time::from_secs(secs as f64));
+            }
+        });
+    }
+}
+
+/// The parts of a title, one folding section each.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum TitlePart {
+    Text,
+    Style,
+    Position,
+    Animation,
+}
+
+impl TitlePart {
+    pub(crate) const ALL: [TitlePart; 4] = [TitlePart::Text, TitlePart::Style, TitlePart::Position, TitlePart::Animation];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            TitlePart::Text => "Text",
+            TitlePart::Style => "Style",
+            TitlePart::Position => "Position",
+            TitlePart::Animation => "Animation",
+        }
+    }
+
+    /// Put this part of the look back to the default title look. The words
+    /// have no default, so the Text part has nothing to reset.
+    pub(crate) fn reset(self, l: &mut TitleLook) {
+        let d = TitleLook::default();
+        match self {
+            TitlePart::Text => {}
+            TitlePart::Style => {
+                (l.font, l.size, l.sub_size) = (d.font, d.size, d.sub_size);
+                (l.fill, l.outline, l.outline_size, l.shadow, l.boxed) = (d.fill, d.outline, d.outline_size, d.shadow, d.boxed);
+            }
+            TitlePart::Position => (l.pos, l.anchor) = (d.pos, d.anchor),
+            TitlePart::Animation => (l.anim, l.anim_secs, l.fade_out) = (d.anim, d.anim_secs, d.fade_out),
+        }
+    }
+
+    /// Whether this part differs from the default look; `None` for a part
+    /// with nothing to reset.
+    pub(crate) fn differs(self, l: &TitleLook) -> Option<bool> {
+        if self == TitlePart::Text {
+            return None;
+        }
+        let mut d = l.clone();
+        self.reset(&mut d);
+        Some(d != *l)
+    }
+}
+
+fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
+    crate::theme::prop_row(ui, "Look", true, |ui| {
+        egui::ComboBox::from_id_salt("title-preset").selected_text("Apply a look…").width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+            for (_, name, _, preset) in titles::presets() {
+                if ui.selectable_label(false, name).clicked() {
+                    *look = preset;
+                }
+            }
+        });
+    });
+    crate::theme::prop_row(ui, "Font", true, |ui| {
+        egui::ComboBox::from_id_salt("title-font").selected_text(&look.font).width(ui.available_width() - 8.0).height(300.0).show_ui(ui, |ui| {
+            for f in fonts::list() {
+                let label = egui::RichText::new(f.name).family(egui::FontFamily::Name(f.family.clone().into())).size(15.0);
+                if ui.selectable_label(look.font == f.name, label).clicked() {
+                    look.font = f.name.to_string();
+                }
+            }
+        });
+    });
+    crate::theme::prop_row(ui, "Size", true, |ui| {
+        let mut pct = look.size * 100.0;
+        if ui.add(egui::Slider::new(&mut pct, 2.0..=30.0).suffix(" %").max_decimals(1)).changed() {
+            look.size = pct / 100.0;
+        }
+    });
+    if two_lines {
+        crate::theme::prop_row(ui, "Lines 2+", true, |ui| ui.add(egui::Slider::new(&mut look.sub_size, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
+    }
+    crate::theme::prop_row(ui, "Colours", true, |ui| {
+        ui.color_edit_button_srgb(&mut look.fill).on_hover_text("Text");
+        ui.color_edit_button_srgb(&mut look.outline).on_hover_text(if look.boxed { "Box" } else { "Outline" });
+        ui.checkbox(&mut look.boxed, "Box");
+        ui.checkbox(&mut look.shadow, "Shadow");
+    });
+    let name = if look.boxed { "Box padding" } else { "Outline" };
+    crate::theme::prop_row(ui, name, true, |ui| ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
+}
+
+fn title_position(ui: &mut egui::Ui, look: &mut TitleLook) {
+    crate::theme::prop_row(ui, "Place", true, |ui| {
+        egui::Grid::new("title-place").spacing([3.0, 3.0]).show(ui, |ui| {
+            for (k, (anchor, x, y)) in PLACES.iter().enumerate() {
+                let on = look.anchor == *anchor && (look.pos[0] - x).abs() < 0.01 && (look.pos[1] - y).abs() < 0.01;
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(22.0, 14.0), Sense::click());
+                ui.painter().rect_filled(r, 2.0, if on { accent() } else if resp.hovered() { Color32::from_gray(90) } else { Color32::from_gray(55) });
+                if resp.on_hover_text("Move the title here (or drag it in the viewer)").clicked() {
+                    (look.anchor, look.pos) = (*anchor, [*x, *y]);
+                }
+                if k % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+    });
+}
+
+fn title_animation(ui: &mut egui::Ui, look: &mut TitleLook) {
+    crate::theme::prop_row(ui, "Animate in", true, |ui| {
+        egui::ComboBox::from_id_salt("title-anim").selected_text(look.anim.name()).width(100.0).show_ui(ui, |ui| {
+            for a in Anim::ALL {
+                ui.selectable_value(&mut look.anim, a, a.name());
+            }
+        });
+        crate::theme::wide_drag(ui, egui::DragValue::new(&mut look.anim_secs).range(0.05..=3.0).speed(0.02).suffix(" s"));
+    });
+    crate::theme::prop_row(ui, "Fade out", look.fade_out, |ui| ui.checkbox(&mut look.fade_out, "at the end"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_look_has_no_changed_sections() {
+        let l = TitleLook::default();
+        assert!(TitlePart::ALL.iter().all(|p| p.differs(&l) != Some(true)));
+    }
+
+    #[test]
+    fn the_text_section_has_no_reset() {
+        assert_eq!(TitlePart::Text.differs(&TitleLook::default()), None);
+    }
+
+    #[test]
+    fn moving_a_title_marks_only_its_position() {
+        let mut l = TitleLook { pos: [0.5, 0.9], anchor: 2, ..TitleLook::default() };
+        let changed: Vec<TitlePart> = TitlePart::ALL.into_iter().filter(|p| p.differs(&l) == Some(true)).collect();
+        assert_eq!(changed, vec![TitlePart::Position]);
+        TitlePart::Position.reset(&mut l);
+        assert_eq!(l, TitleLook::default());
     }
 }

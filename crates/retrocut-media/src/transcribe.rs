@@ -13,13 +13,25 @@ use std::process::Stdio;
 pub type Heard = (String, f64, f64);
 
 const SCRIPT: &str = r#"
-import sys, json
+import sys, json, types
 def out(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+try:
+    import yaml
+except Exception:
+    y = types.ModuleType("yaml")
+    y.safe_load = lambda *a, **k: {}
+    y.dump = lambda *a, **k: ""
+    sys.modules["yaml"] = y
 try:
     from faster_whisper import WhisperModel
 except Exception as e:
     out({"error": "missing"}); sys.exit(0)
+try:
+    import onnxruntime
+    HAS_ORT = True
+except Exception:
+    HAS_ORT = False
 path, model = sys.argv[1], sys.argv[2]
 # ffmpeg reads the sound, so any file AntonCut can play can be transcribed.
 import subprocess, numpy
@@ -42,7 +54,7 @@ for device, kind in (tries if sys.argv[3] == "auto" else tries[1:]):
     try:
         m = load(device, kind)
         out({"status": f"Transcribing speech on {device.upper()}…"})
-        segs, info = m.transcribe(audio, word_timestamps=True, vad_filter=True)
+        segs, info = m.transcribe(audio, word_timestamps=True, vad_filter=HAS_ORT)
         out({"restart": True, "device": device})
         for s in segs:
             for w in (s.words or []):

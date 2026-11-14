@@ -1,9 +1,10 @@
 name: CI
+# Builds and tests only when a version is tagged, or when started by hand from
+# the Actions tab: the repo is private, so every run uses free minutes.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   windows:

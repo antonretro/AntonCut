@@ -4,7 +4,7 @@
 //! The script is part of the project (`Project::script`), so it is saved
 //! and reopened with it.
 
-use crate::{App, ACCENT, BG0, BG1, DIM, TEXT};
+use crate::{App, accent, BG0, BG1, DIM, TEXT};
 use eframe::egui::{self, Color32, Vec2};
 use retrocut_playback::record::RecordingSession;
 use std::path::PathBuf;
@@ -138,7 +138,7 @@ impl App {
                 }
             }
         } else {
-            let record = egui::Button::new(egui::RichText::new("● Record from the microphone").color(Color32::WHITE)).fill(ACCENT.linear_multiply(0.85)).min_size(Vec2::new(220.0, 30.0));
+            let record = egui::Button::new(egui::RichText::new("● Record from the microphone").color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(220.0, 30.0));
             if ui.add_enabled(self.vo.check.is_none(), record).clicked() {
                 match RecordingSession::start(self.new_voiceover_file()) {
                     Ok(session) => {

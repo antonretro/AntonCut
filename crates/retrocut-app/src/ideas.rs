@@ -6,7 +6,7 @@
 //! `ideas.json` next to the settings.
 
 use crate::settings::Settings;
-use crate::{App, Page, ACCENT, BG0, BG1, BG2, DIM, TEXT};
+use crate::{App, Page, accent, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -264,7 +264,7 @@ impl App {
 fn card(ui: &mut egui::Ui, idea: &mut Idea, open: bool, deleting: bool, acts: &mut Vec<Act>) {
     let id = idea.id;
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(if idea.short { "SHORT" } else { "VIDEO" }).small().color(ACCENT));
+        ui.label(egui::RichText::new(if idea.short { "SHORT" } else { "VIDEO" }).small().color(accent()));
         if ui.link(egui::RichText::new(&idea.title).strong().color(Color32::WHITE)).on_hover_text("Click to edit the notes and links").clicked() {
             acts.push(Act::Toggle(id));
         }
