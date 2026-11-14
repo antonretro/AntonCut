@@ -972,13 +972,23 @@ impl App {
                     // dragging A1 down detaches its audio to A2+;
                     // dragging a storyline clip body reorders it along the storyline.
                     if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !alt && !sub.claimed {
-                        let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).filter(over_rows);
-                        if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::BoxSelect || (self.tool == edit_tools::EditTool::Select && shift)) {
-                            // Box Select tool (or Shift+drag in Select mode) draws a marquee selection box anywhere, even starting on top of a clip.
+                        let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+                        let from_any = press.filter(|p| over_rows(p) || title_row.contains(*p));
+                        let from = press.filter(over_rows);
+                        if let Some(pos) = from_any.filter(|_| self.tool == edit_tools::EditTool::BoxSelect || (self.tool == edit_tools::EditTool::Select && shift)) {
+                            // Box Select tool (or Shift+drag in Select mode) draws a marquee selection box anywhere, even starting on top of a clip or title.
                             self.tracks.box_select = Some((pos, pos));
                             if !shift {
                                 self.tracks.multi.clear();
                                 self.selected = None;
+                            }
+                        } else if let Some(&(tid, _)) = press.filter(|p| title_row.contains(*p)).and_then(|pos| title_rects.iter().rev().find(|r| r.1.contains(pos))) {
+                            if let Some(orig_start) = self.project.timeline.title(tid).and_then(|t| self.project.timeline.title_start(t)) {
+                                self.tracks.title_drag = Some((tid, press.map_or(0.0, |p| p.x), orig_start, orig_start));
+                                self.ti.selected = Some(tid);
+                                if !self.tracks.multi.contains(&tid) {
+                                    self.tracks.multi.push(tid);
+                                }
                             }
                         } else {
                             // Clips on a locked track stay where they are.
@@ -996,15 +1006,7 @@ impl App {
                                 self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
                             }
                             let from = from.filter(|_| !locked);
-                            if let Some(&(tid, _)) = from.and_then(|pos| title_rects.iter().rev().find(|r| r.1.contains(pos))) {
-                                if let Some(orig_start) = self.project.timeline.title(tid).and_then(|t| self.project.timeline.title_start(t)) {
-                                    self.tracks.title_drag = Some((tid, from.map_or(0.0, |p| p.x), orig_start, orig_start));
-                                    self.ti.selected = Some(tid);
-                                    if !self.tracks.multi.contains(&tid) {
-                                        self.tracks.multi.push(tid);
-                                    }
-                                }
-                            } else if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
+                            if let Some(&(id, _, lane, video)) = from.and_then(|pos| conn_rects.iter().rev().find(|r| r.1.contains(pos))) {
                                 if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
                                     if let Some(orig_start) = self.project.timeline.connected_start(c) {
                                         self.tracks.drag = Some(tracks::LaneDrag {
@@ -1490,6 +1492,12 @@ impl App {
                             t
                         } else if let Some(id) = transition_hit {
                             tracks::MenuTarget::Transition(id)
+                        } else if let Some(r) = title_rects.iter().rev().find(|r| title_row.contains(pos) && r.1.contains(pos)) {
+                            self.ti.selected = Some(r.0);
+                            if !self.tracks.multi.contains(&r.0) {
+                                self.tracks.multi.push(r.0);
+                            }
+                            tracks::MenuTarget::Connected(r.0)
                         } else if let Some(r) = conn_rects.iter().rev().find(|r| on_rows && r.1.contains(pos)) {
                             tracks::MenuTarget::Connected(r.0)
                         } else if let Some(r) = sound_rects.iter().find(|r| on_rows && r.1.contains(pos)) {

@@ -623,6 +623,33 @@ impl App {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
+                let sel_count = self.tracks.multi.len();
+                let in_link = !self.project.timeline.link_peers(id).is_empty()
+                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                ui.separator();
+                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
+                    .on_disabled_hover_text("Select 2 or more clips/titles (Box select or Shift+Click) to glue them together")
+                    .clicked()
+                {
+                    let ids = self.tracks.multi.clone();
+                    self.edit("Linked selected clips", |t| {
+                        t.link_selection(&ids);
+                        Ok(())
+                    });
+                    self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
+                    done = true;
+                }
+                if in_link && ui.button("Unlink / Unglue").clicked() {
+                    let mut ids = self.tracks.multi.clone();
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    self.edit("Unlinked clips", |t| {
+                        t.unlink_selection(&ids);
+                        Ok(())
+                    });
+                    done = true;
+                }
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
                     ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
@@ -795,6 +822,33 @@ impl App {
                 }
                 if ui.button("❄ Freeze frame at playhead (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
+                    done = true;
+                }
+                let sel_count = self.tracks.multi.len();
+                let in_link = !self.project.timeline.link_peers(id).is_empty()
+                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                ui.separator();
+                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
+                    .on_disabled_hover_text("Select 2 or more clips/titles (Box select or Shift+Click) to glue them together")
+                    .clicked()
+                {
+                    let ids = self.tracks.multi.clone();
+                    self.edit("Linked selected clips", |t| {
+                        t.link_selection(&ids);
+                        Ok(())
+                    });
+                    self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
+                    done = true;
+                }
+                if in_link && ui.button("Unlink / Unglue").clicked() {
+                    let mut ids = self.tracks.multi.clone();
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    self.edit("Unlinked clips", |t| {
+                        t.unlink_selection(&ids);
+                        Ok(())
+                    });
                     done = true;
                 }
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
