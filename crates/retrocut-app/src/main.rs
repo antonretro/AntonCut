@@ -733,13 +733,36 @@ impl App {
     }
 
     fn delete_selected(&mut self) {
-        let range = self.selection();
+        let mut range = self.selection();
+        if let Some(tid) = self.ti.selected {
+            if range.len() > 1 && !range.contains(&tid) {
+                // Keep any concurrently selected title if multi-selecting
+            } else if range.is_empty() {
+                range.push(tid);
+            }
+        }
         self.tracks.multi.clear();
         if range.len() > 1 {
             self.selected = None;
-            self.edit(&format!("Deleted {} clips", range.len()), |t| {
-                for id in &range {
-                    let _ = t.remove_connected(*id).map(|_| ()).or_else(|_| t.remove_keep_unlinked(*id).map(|_| ()));
+            if self.ti.selected.is_some_and(|tid| range.contains(&tid)) {
+                self.ti.selected = None;
+            }
+            self.edit(&format!("Deleted {} items", range.len()), |t| {
+                // Delete titles and connected clips before storyline clips so re-anchoring never skips anything.
+                for &id in &range {
+                    if t.title(id).is_some() {
+                        let _ = t.remove_title(id);
+                    }
+                }
+                for &id in &range {
+                    if t.connected.iter().any(|c| c.id == id) {
+                        let _ = t.remove_connected(id);
+                    }
+                }
+                for &id in &range {
+                    if t.index_of(id).is_ok() {
+                        let _ = t.remove_keep_unlinked(id);
+                    }
                 }
                 Ok(())
             });
@@ -748,7 +771,10 @@ impl App {
         }
         let Some(id) = self.selected.take() else { return };
         self.edit("Deleted clip", |t| {
-            t.remove_keep_unlinked(id).map(|_| ()).or_else(|_| t.remove_connected(id).map(|_| ()))
+            t.remove_keep_unlinked(id)
+                .map(|_| ())
+                .or_else(|_| t.remove_connected(id).map(|_| ()))
+                .or_else(|_| t.remove_title(id).map(|_| ()))
         });
         self.playhead = self.playhead.min(self.project.timeline.duration());
     }

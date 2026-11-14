@@ -392,7 +392,9 @@ impl App {
             Cmd::UndoHistory => self.history_open = true,
             Cmd::Split => self.split(),
             Cmd::Delete => {
-                if !self.delete_selected_title() && !self.delete_selected_transition() {
+                if self.tracks.multi.len() > 1 {
+                    self.delete_selected();
+                } else if !self.delete_selected_title() && !self.delete_selected_transition() {
                     self.delete_selected();
                 }
             }

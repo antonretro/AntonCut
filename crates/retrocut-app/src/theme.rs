@@ -316,22 +316,48 @@ pub fn segmented(ui: &mut egui::Ui, items: &[(&str, &str)], selected: Option<usi
     let inner = strip.shrink(2.0);
     let w = inner.width() / n;
     let mut clicked = None;
+
+    if let Some(sel) = selected {
+        let anim = ui.ctx().animate_value_with_time(ui.id().with("seg_slide_idx"), sel as f32, 0.16);
+        let pill = Rect::from_min_size(egui::pos2(inner.left() + w * anim, inner.top()), Vec2::new(w, inner.height()));
+        let p = ui.painter();
+        p.rect_filled(pill, RADIUS_SMALL, accent().linear_multiply(0.45));
+        p.rect_stroke(pill, RADIUS_SMALL, Stroke::new(1.0_f32, accent().linear_multiply(0.85)), egui::StrokeKind::Inside);
+    }
+
     for (i, (name, hint)) in items.iter().enumerate() {
         let cell = Rect::from_min_size(egui::pos2(inner.left() + w * i as f32, inner.top()), Vec2::new(w, inner.height()));
         let resp = ui.interact(cell, ui.id().with(("segment", i)), egui::Sense::click());
         let on = selected == Some(i);
+        let hover_t = ui.ctx().animate_bool_with_time(ui.id().with(("seg_hov", i)), resp.hovered() && !on, 0.14);
+        let active_t = ui.ctx().animate_bool_with_time(ui.id().with(("seg_on", i)), on, 0.16);
         let p = ui.painter();
-        if on {
-            p.rect_filled(cell, RADIUS_SMALL, accent().linear_multiply(0.45));
-            p.rect_stroke(cell, RADIUS_SMALL, Stroke::new(1.0_f32, accent().linear_multiply(0.8)), egui::StrokeKind::Inside);
-        } else if resp.hovered() {
-            p.rect_filled(cell, RADIUS_SMALL, HOVER);
+        if hover_t > 0.01 {
+            p.rect_filled(cell, RADIUS_SMALL, HOVER.linear_multiply(hover_t));
         }
-        let colour = if on || resp.hovered() { Color32::WHITE } else { ICON };
+        let colour = ICON.lerp_to_gamma(Color32::WHITE, active_t.max(hover_t * 0.85));
         p.text(cell.center(), Align2::CENTER_CENTER, *name, FontId::proportional(FONT_BODY), colour);
         if resp.on_hover_text(*hint).clicked() {
             clicked = Some(i);
         }
     }
     clicked
+}
+
+/// Smoothly animated sliding pill switch (left = off, right = on).
+pub fn animated_switch(ui: &mut egui::Ui, id: egui::Id, on: bool) -> egui::Response {
+    let desired = Vec2::new(32.0, 17.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    let t = ui.ctx().animate_bool_with_time(id, on, 0.16);
+    let hover = ui.ctx().animate_bool_with_time(id.with("hov"), resp.hovered(), 0.12);
+    let p = ui.painter();
+    let track_col = Color32::from_rgb(52, 54, 62).lerp_to_gamma(accent(), t);
+    p.rect_filled(rect, 8.5, track_col);
+    if hover > 0.01 {
+        p.rect_stroke(rect, 8.5, Stroke::new(1.0_f32, Color32::WHITE.linear_multiply(0.35 * hover)), egui::StrokeKind::Inside);
+    }
+    let r = 6.2;
+    let cx = egui::lerp((rect.left() + r + 2.5)..=(rect.right() - r - 2.5), t);
+    p.circle_filled(egui::pos2(cx, rect.center().y), r, Color32::WHITE);
+    resp
 }

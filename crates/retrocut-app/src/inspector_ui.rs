@@ -231,6 +231,44 @@ impl App {
                         self.ti.selected = None;
                         self.t.selected = None;
                     }
+                    if let Selected::Clip(id) = sel {
+                        ui.menu_button("⋯", |ui| {
+                            if ui.button("Copy Attributes   Ctrl+Alt+C").clicked() {
+                                self.copy_attributes(id);
+                                ui.close_menu();
+                            }
+                            let has_copied = self.lk.copied_attrs.is_some();
+                            let paste_label = match &self.lk.copied_attrs {
+                                Some(a) => format!("Paste from \"{}\"   Ctrl+Alt+V", a.from_name),
+                                None => "Paste Attributes   Ctrl+Alt+V".into(),
+                            };
+                            if ui.add_enabled(has_copied, egui::Button::new(paste_label)).clicked() {
+                                self.paste_attributes(Some(id));
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            ui.label(egui::RichText::new("Include when pasting:").small().color(DIM));
+                            for (i, label) in ["Motion", "Colour", "FX", "Audio"].into_iter().enumerate() {
+                                ui.checkbox(&mut self.lk.paste_flags[i], label);
+                            }
+                            ui.separator();
+                            if ui.button("★ Save as Element Preset...").clicked() {
+                                self.open_save_preset_modal(id);
+                                ui.close_menu();
+                            }
+                            if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                                if ui.button("✎ Edit Linked Preset").clicked() {
+                                    self.enter_preset_editor(&pid);
+                                    ui.close_menu();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Clip Attributes & Element Presets");
+                        if ui.small_button("★").on_hover_text("Save as Element Preset...").clicked() {
+                            self.open_save_preset_modal(id);
+                        }
+                    }
                 });
             });
             ui.add_space(6.0);
@@ -249,39 +287,8 @@ impl App {
             return;
         }
         egui::ScrollArea::vertical().auto_shrink(false).id_salt(("inspector-scroll", kind)).show(ui, |ui| {
-            egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if let Selected::Clip(id) = sel {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .small_button("Copy Attributes")
-                            .on_hover_text("Copy Motion, Colour Look, FX and Audio from this clip (Ctrl+Alt+C)")
-                            .clicked()
-                        {
-                            self.copy_attributes(id);
-                        }
-                        let has_copied = self.lk.copied_attrs.is_some();
-                        let paste_tip = match &self.lk.copied_attrs {
-                            Some(a) => format!("Paste attributes from \"{}\" onto selected clip(s) (Ctrl+Alt+V)", a.from_name),
-                            None => "Copy a clip's attributes first (Ctrl+Alt+C)".into(),
-                        };
-                        if ui
-                            .add_enabled(has_copied, egui::Button::new("Paste Attributes").small())
-                            .on_hover_text(paste_tip)
-                            .clicked()
-                        {
-                            self.paste_attributes(Some(id));
-                        }
-                        for (i, label) in ["Motion", "Colour", "FX", "Audio"].into_iter().enumerate() {
-                            let mut on = self.lk.paste_flags[i];
-                            if ui.selectable_label(on, egui::RichText::new(label).small()).on_hover_text(format!("Include {label} when pasting attributes")).clicked() {
-                                on = !on;
-                                self.lk.paste_flags[i] = on;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                }
                 match (sel, tab) {
                     (Selected::Clip(id), Some(Tab::Video)) => self.motion_sections(ui, id, false),
                     (Selected::Clip(id), Some(Tab::Colour)) => self.look_sections(ui, id, false),

@@ -401,8 +401,10 @@ impl App {
                     ui.separator();
                 }
                 ui.horizontal(|ui| {
-                    let mut on = e.on;
-                    if ui.checkbox(&mut on, "").on_hover_text("Switch this effect on or off").changed() {
+                    if crate::theme::animated_switch(ui, ui.id().with(("fx_sw", id, i)), e.on)
+                        .on_hover_text("Switch this effect on or off")
+                        .clicked()
+                    {
                         act = Some(Act::Toggle(i));
                     }
                     let name = if effects::is_known(&e.kind) { e.name().to_string() } else { format!("{} (newer version)", e.kind) };
