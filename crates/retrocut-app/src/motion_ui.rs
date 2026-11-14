@@ -1,4 +1,4 @@
-//! The Motion page: move, size, turn, fade and crop a clip, and animate it
+﻿//! The Motion page: move, size, turn, fade and crop a clip, and animate it
 //! with keyframes and eased curves.
 //!
 //! A clip with motion is drawn over what is below it (picture in picture).
@@ -486,48 +486,51 @@ impl App {
             .effects(id)
             .and_then(|fx| fx.iter().find(|e| e.on && e.kind == "sticker_border"))
             .map(|e| e.colour.unwrap_or([255, 255, 255]));
-        crate::theme::prop_row(ui, "PiP border", cur_border.is_some(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (label, col) in [
-                    ("⬜ White", [255, 255, 255]),
-                    ("🟡 Gold", [255, 210, 64]),
-                    ("🔵 Cyan Y2K", [64, 224, 255]),
-                ] {
-                    if ui.selectable_label(cur_border == Some(col), label).clicked() {
-                        let _ = self.edit("Set PiP border", |t| {
-                            for &cid in &border_batch {
-                                if let Some(fx) = t.effects_mut(cid) {
+        let mut set_border: Option<Option<[u8; 3]>> = None;
+        let reset_border = crate::inspector_ui::section(ui, scope, "PiP Border", false, Some(cur_border.is_some()), |ui| {
+            crate::theme::prop_row(ui, "Colour", cur_border.is_some(), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(cur_border.is_none(), "None").clicked() {
+                        set_border = Some(None);
+                    }
+                    for (label, col) in [("White", [255u8, 255, 255]), ("Gold", [255, 210, 64]), ("Cyan Y2K", [64, 224, 255])] {
+                        let resp = ui.selectable_label(cur_border == Some(col), format!("     {label}"));
+                        let r = resp.rect;
+                        ui.painter().circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 4.5, egui::Color32::from_rgb(col[0], col[1], col[2]));
+                        if resp.clicked() {
+                            set_border = Some(Some(col));
+                        }
+                    }
+                });
+            });
+        });
+        if reset_border {
+            set_border = Some(None);
+        }
+        if let Some(choice) = set_border {
+            if choice != cur_border {
+                let label = if choice.is_some() { "Set PiP border" } else { "Removed PiP border" };
+                let _ = self.edit(label, |t| {
+                    for &cid in &border_batch {
+                        if let Some(fx) = t.effects_mut(cid) {
+                            match choice {
+                                None => fx.retain(|e| e.kind != "sticker_border"),
+                                Some(col) => {
                                     if let Some(existing) = fx.iter_mut().find(|e| e.kind == "sticker_border") {
                                         existing.on = true;
                                         existing.amount = existing.amount.max(0.45);
                                         existing.colour = Some(col);
                                     } else {
-                                        fx.push(retrocut_core::Effect {
-                                            kind: "sticker_border".into(),
-                                            amount: 0.45,
-                                            on: true,
-                                            colour: Some(col),
-                                            ..Default::default()
-                                        });
+                                        fx.push(retrocut_core::Effect { kind: "sticker_border".into(), amount: 0.45, on: true, colour: Some(col), ..Default::default() });
                                     }
                                 }
                             }
-                            Ok(())
-                        });
-                    }
-                }
-                if cur_border.is_some() && ui.small_button("Off").clicked() {
-                    let _ = self.edit("Removed PiP border", |t| {
-                        for &cid in &border_batch {
-                            if let Some(fx) = t.effects_mut(cid) {
-                                fx.retain(|e| e.kind != "sticker_border");
-                            }
                         }
-                        Ok(())
-                    });
-                }
-            });
-        });
+                    }
+                    Ok(())
+                });
+            }
+        }
         self.clip_speed_and_duration_section(ui, id, len, scope);
         ui.add_space(6.0);
         if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).on_hover_text("Put every part of the clip's motion back").clicked() {
@@ -586,19 +589,20 @@ impl App {
                 let mut rev = new_speed < 0.0;
                 let mut abs_pct = new_speed.abs() * 100.0;
                 crate::theme::prop_row(ui, "Speed", (new_speed - 1.0).abs() > 0.01, |ui| {
+                    if ui.add(egui::Slider::new(&mut abs_pct, 10.0..=800.0).logarithmic(true).suffix(" %").max_decimals(0)).changed() {
+                        let mag = (abs_pct / 100.0).clamp(0.1, 8.0);
+                        new_speed = if rev { -mag } else { mag };
+                        speed_changed = true;
+                    }
+                });
+                crate::theme::prop_row(ui, "Direction", rev, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Slider::new(&mut abs_pct, 10.0..=800.0).suffix(" %").max_decimals(0)).changed() {
-                            let mag = (abs_pct / 100.0).clamp(0.1, 8.0);
-                            new_speed = if rev { -mag } else { mag };
+                        if ui.selectable_label(!rev, "▶ Forward").clicked() && rev {
+                            new_speed = new_speed.abs();
                             speed_changed = true;
                         }
-                        if ui
-                            .selectable_label(rev, if rev { "◀ Rev" } else { "▶ Fwd" })
-                            .on_hover_text("Toggle Reverse playback")
-                            .clicked()
-                        {
-                            rev = !rev;
-                            new_speed = if rev { -new_speed.abs() } else { new_speed.abs() };
+                        if ui.selectable_label(rev, "◀ Reverse").clicked() && !rev {
+                            new_speed = -new_speed.abs();
                             speed_changed = true;
                         }
                     });
@@ -606,12 +610,12 @@ impl App {
                 crate::theme::prop_row(ui, "Retime", false, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (label, mult, tip) in [
-                            ("🐌 0.25×", 0.25_f32, "Snail slow-motion (25%)"),
+                            ("0.25×", 0.25_f32, "Snail slow-motion (25%)"),
                             ("0.5×", 0.5, "Half speed (50%)"),
                             ("1×", 1.0, "Normal speed (100%)"),
                             ("2×", 2.0, "Double speed (200%)"),
-                            ("🔥 4×", 4.0, "Fire fast-forward (400%)"),
-                            ("⚡ 8×", 8.0, "Turbo speed (800%)"),
+                            ("4×", 4.0, "Fast-forward (400%)"),
+                            ("8×", 8.0, "Turbo (800%)"),
                         ] {
                             let signed = if new_speed < 0.0 && mult != 1.0 { -mult } else { mult };
                             if ui.selectable_label((new_speed - signed).abs() < 0.03, label).on_hover_text(tip).clicked() {
@@ -629,8 +633,17 @@ impl App {
                     egui::DragValue::new(&mut new_dur_secs)
                         .range(0.2..=max_s.max(0.2))
                         .speed(0.1)
-                        .suffix(" s")
-                        .max_decimals(2),
+                        .custom_formatter(|v, _| {
+                            let m = (v / 60.0).floor();
+                            format!("{:.0}:{:05.2}", m, v - m * 60.0)
+                        })
+                        .custom_parser(|s| {
+                            let s = s.trim().trim_end_matches('s');
+                            match s.split_once(':') {
+                                Some((m, sec)) => Some(m.trim().parse::<f64>().ok()? * 60.0 + sec.trim().parse::<f64>().ok()?),
+                                None => s.parse::<f64>().ok(),
+                            }
+                        }),
                 );
                 if resp.changed() {
                     dur_changed = true;
@@ -655,7 +668,7 @@ impl App {
             crate::theme::prop_row(ui, "Freeze hold", false, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for secs in [1.0_f64, 2.0, 4.0] {
-                        let label = if (secs - 2.0).abs() < 0.01 { "❄ 2s (F)".to_string() } else { format!("❄ {secs:.0}s") };
+                        let label = if (secs - 2.0).abs() < 0.01 { "2s (F)".to_string() } else { format!("{secs:.0}s") };
                         if ui.small_button(label).on_hover_text("Freeze the current playhead frame and insert a hold clip into the timeline").clicked() {
                             self.freeze_frame_for_clip(Some(id), self.playhead, secs);
                         }

@@ -98,6 +98,13 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("fu-slide-right", "Slide Right", "Resolve"),
     ("fu-slide-up", "Slide Up", "Resolve"),
     ("fu-slide-down", "Slide Down", "Resolve"),
+    ("fu-whip-left", "Whip Pan Left", "Whip & Flash"),
+    ("fu-whip-right", "Whip Pan Right", "Whip & Flash"),
+    ("fu-whip-up", "Whip Pan Up", "Whip & Flash"),
+    ("fu-whip-down", "Whip Pan Down", "Whip & Flash"),
+    ("fu-elastic-left", "Elastic Slide Left", "Whip & Flash"),
+    ("fu-elastic-right", "Elastic Slide Right", "Whip & Flash"),
+    ("fu-bounce-slide-down", "Bounce Slide Down", "Whip & Flash"),
     ("fu-hold-up", "Slide and Hold", "Resolve"),
     ("fu-hold-down", "Slide and Hold (Down)", "Resolve"),
     ("fu-hold-left", "Slide and Hold (Left)", "Resolve"),
@@ -107,8 +114,13 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("fu-pop-wobble", "Pop Wobble", "Resolve"),
     ("fu-fall-bounce", "Fall and Bounce", "Resolve"),
     ("fu-brightness-flash", "Brightness Flash", "Resolve"),
+    ("fu-camera-flash", "Camera Flash", "Whip & Flash"),
     ("fu-rotate", "Rotate", "Resolve"),
+    ("fu-spin-360", "Spin 360°", "Whip & Flash"),
+    ("fu-spin-ccw", "Spin Counter-Clockwise", "Whip & Flash"),
     ("fu-inverse-flash", "Inverse Flash", "Resolve"),
+    ("fu-glitch-flash", "Glitch Cut", "Whip & Flash"),
+    ("fu-wobble-wipe", "Wobble Wipe", "Whip & Flash"),
 ];
 
 /// The transitions shown first, from what Anthony used most in Resolve.

@@ -1584,8 +1584,8 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F9)) {
             self.toggle_game_recording();
         }
-        // F11: full screen on and off, like a browser.
-        if ctx.input(|i| i.key_pressed(Key::F11)) {
+        // Alt+F11: OS window full screen (F11 toggles in-app viewer fullscreen).
+        if ctx.input(|i| i.modifiers.alt && i.key_pressed(Key::F11)) {
             let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
@@ -2070,31 +2070,40 @@ impl App {
 
     /// Page switcher along the bottom, centred, with the status on the left.
     fn bottom_bar(&mut self, ctx: &egui::Context) {
-        let pages = egui::TopBottomPanel::bottom("pages").exact_height(46.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
+        let pages = egui::TopBottomPanel::bottom("pages").exact_height(48.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
             let bar = ui.max_rect();
-            // Wide enough for "Cutting Board", narrower when the window is small
-            // so every tab stays on screen.
-            let tab = (bar.width() / Page::ALL.len() as f32).min(96.0);
-            let x0 = bar.center().x - tab * Page::ALL.len() as f32 / 2.0;
             let p = ui.painter().clone();
             p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, LINE));
-            let status = if self.pending > 0 { format!("Importing {}…", self.pending) } else { self.status.clone() };
-            p.with_clip_rect(Rect::from_min_max(bar.min, Pos2::new(x0 - 12.0, bar.max.y))).text(
-                bar.left_center() + Vec2::new(12.0, 0.0),
-                Align2::LEFT_CENTER,
-                status,
-                FontId::proportional(11.5),
-                DIM,
-            );
-            if let Some(ms) = self.first_frame_ms {
-                p.text(
-                    bar.right_center() - Vec2::new(12.0, 0.0),
-                    Align2::RIGHT_CENTER,
-                    format!("AntonCut  ·  started in {ms} ms"),
-                    FontId::proportional(11.0),
-                    Color32::from_gray(90),
+
+            // Keep all 12 page tabs cleanly visible without clipping or overlapping status text.
+            let count = Page::ALL.len() as f32;
+            let max_tabs_w = (bar.width() - 24.0).max(360.0);
+            let tab = (max_tabs_w / count).clamp(48.0, 88.0);
+            let total_tabs_w = tab * count;
+            let x0 = (bar.center().x - total_tabs_w * 0.5).max(bar.left() + 8.0);
+
+            if x0 - bar.left() > 140.0 {
+                let status = if self.pending > 0 { format!("Loading media ({} left)…", self.pending) } else { self.status.clone() };
+                p.with_clip_rect(Rect::from_min_max(bar.min, Pos2::new(x0 - 12.0, bar.max.y))).text(
+                    bar.left_center() + Vec2::new(12.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    status,
+                    FontId::proportional(11.5),
+                    DIM,
                 );
             }
+            if bar.right() - (x0 + total_tabs_w) > 150.0 {
+                if let Some(ms) = self.first_frame_ms {
+                    p.text(
+                        bar.right_center() - Vec2::new(12.0, 0.0),
+                        Align2::RIGHT_CENTER,
+                        format!("AntonCut  ·  {ms} ms"),
+                        FontId::proportional(11.0),
+                        Color32::from_gray(90),
+                    );
+                }
+            }
+
             let active_idx = Page::ALL.iter().position(|(p, _, _)| *p == self.page).unwrap_or(0) as f32;
             let anim_idx = ctx.animate_value_with_time(ui.id().with("page_slide_idx"), active_idx, 0.18);
             let slide_tile = Rect::from_min_size(
@@ -2118,10 +2127,18 @@ impl App {
                 let icon_col = base_col.lerp_to_gamma(accent(), active_t);
                 let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
                 paint_icon(&p, page.icon(), icon, icon_col);
-                p.text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, FontId::proportional(10.5), colour);
+                let short_name = if tab < 72.0 && name == "Cutting Board" { "Cut" } else { name };
+                p.with_clip_rect(rect.shrink2(Vec2::new(2.0, 0.0))).text(
+                    rect.center() + Vec2::new(0.0, 12.0),
+                    Align2::CENTER_CENTER,
+                    short_name,
+                    FontId::proportional(10.5),
+                    colour,
+                );
                 if resp.clicked() {
                     self.page = page;
                 }
+                resp.on_hover_text(name);
             }
         });
         self.h.areas.insert("pages", pages.response.rect);
@@ -3176,6 +3193,17 @@ impl eframe::App for App {
                     .frame(egui::Frame::new().fill(BG1))
                     .show(ctx, |ui| self.preset_editor_banner(ui));
             }
+            if self.pending > 0 {
+                egui::TopBottomPanel::top("media_loading")
+                    .frame(egui::Frame::new().fill(BG1).inner_margin(egui::Margin::symmetric(12, 6)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(egui::RichText::new(format!("Loading media & waveforms ({} remaining) — please wait…", self.pending)).color(TEXT).strong());
+                            ui.add(egui::ProgressBar::new(0.5).animate(true).desired_width(180.0));
+                        });
+                    });
+            }
             if self.show_page_bar {
                 self.bottom_bar(ctx);
             }
@@ -3209,18 +3237,21 @@ impl eframe::App for App {
                         });
                     self.h.areas.insert("pool", pool.response.rect);
                 }
+                ctx.style_mut(|s| {
+                    s.spacing.scroll = egui::style::ScrollStyle::solid();
+                });
                 if !self.viewer_fullscreen && self.show_inspector && self.inspector_wanted() {
                     egui::SidePanel::right("inspector")
                         .frame(flat(BG1))
                         .default_width(340.0)
-                        .width_range(300.0..=500.0)
+                        .width_range(160.0..=560.0)
                         .show(ctx, |ui| self.inspector(ui));
                 }
                 if !self.viewer_fullscreen && self.s.show {
                     egui::SidePanel::right("sections")
                         .frame(flat(BG1))
                         .default_width(250.0)
-                        .width_range(180.0..=420.0)
+                        .width_range(140.0..=450.0)
                         .show(ctx, |ui| self.sections_panel(ui));
                 }
                 if !self.viewer_fullscreen && self.show_timeline {

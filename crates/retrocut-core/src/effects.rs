@@ -122,6 +122,7 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("motion_blur", "Motion blur", "Blur & sharpen", "Smear sideways, like a fast pan"),
     ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
     ("glow", "Soft glow", "Blur & sharpen", "Bright parts bloom softly"),
+    ("dreamy", "Dreamy bloom", "Blur & sharpen", "Warm soft glow with lifted highlights"),
     ("crt", "CRT TV", "Retro", "Curved glass, scanlines and colour fringes of an old TV"),
     ("scanlines", "Arcade scanlines", "Retro", "Clean 240p horizontal scanlines without curving the screen"),
     ("vhs", "VHS", "Retro", "Smeared colour, tape noise and a rolling tracking line"),
@@ -140,12 +141,17 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("vivid", "Vivid", "Colour", "Richer colour and a little more punch"),
     ("vignette", "Vignette", "Colour", "Darker corners to draw the eye in"),
     ("spotlight", "Spotlight focus", "Colour", "Dim the outer screen to spotlight the middle"),
+    ("night_vision", "Night vision", "Colour", "Green phosphor night-vision look with subtle grain"),
+    ("thermal", "Thermal heat", "Colour", "Infrared heat-map colour palette"),
+    ("solarize", "Solarize", "Colour", "Surreal bright-tone inversion curve"),
     ("fisheye", "Fisheye", "Distort", "Bulge out, like a wide lens"),
     ("pinch", "Pinch", "Distort", "Pull the middle in"),
     ("wave", "Wave", "Distort", "Rows sway from side to side"),
     ("mirror", "Mirror", "Distort", "Left half mirrored onto the right"),
     ("kaleidoscope", "Kaleidoscope", "Distort", "One corner mirrored four ways"),
     ("edges", "Edge detect", "Distort", "Only the outlines, glowing in the picture's colours"),
+    ("neon_edge", "Neon outlines", "Distort", "Glowing high-contrast edge outlines"),
+    ("letterbox", "Cinema bars", "Distort", "Widescreen 2.39:1 black bars top and bottom"),
     ("emboss", "Emboss", "Distort", "Raised, stamped-metal look"),
     ("sticker_border", "Sticker border", "Distort", "Crisp white cutout border around an overlay or picture"),
     ("shadow", "Drop shadow", "Distort", "A soft shadow under a logo or picture placed over other clips"),
@@ -533,6 +539,30 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         // Outlines from the light only; the colour planes are kept, so the
         // lines come out in the picture's own colours.
         "edges" => format!("{YUV},sobel=planes=1:scale={}", n(1.0 + 3.0 * a)),
+        "neon_edge" => format!("{YUV},sobel=planes=1:scale={},eq=saturation={}:contrast={}", n(2.0 + 4.0 * a), n(1.8), n(1.3 + 0.5 * a)),
+        "letterbox" => {
+            let bar = even((hf * 0.14 * a).max(2.0));
+            format!("drawbox=x=0:y=0:w={w}:h={bar}:color=black:t=fill,drawbox=x=0:y={}:w={w}:h={bar}:color=black:t=fill", h.saturating_sub(bar))
+        }
+        "dreamy" => {
+            let r = px(6.0 + a * 18.0, 2);
+            let k = n(0.25 + a * 0.5);
+            format!(
+                "split{}{};{}gblur=sigma={r},eq=brightness=0.06:saturation=1.25{};{}{}blend=all_mode=screen:all_opacity={k}",
+                l("a"), l("b"), l("b"), l("g"), l("a"), l("g")
+            )
+        }
+        "night_vision" => {
+            let g = px(4.0 + a * 14.0, 2);
+            format!("lutyuv=u=96:v=82,eq=contrast={}:brightness={},noise=alls={g}:allf=t", n(1.1 + 0.35 * a), n(0.05 * a))
+        }
+        "thermal" => {
+            format!("format=yuv420p,pseudocolor=preset=heat:opacity={}", n(0.45 + 0.55 * a))
+        }
+        "solarize" => {
+            let thr = (255.0 - a * 128.0).round().clamp(64.0, 250.0) as u32;
+            format!("lutrgb=r='if(gt(val,{thr}),255-val,val)':g='if(gt(val,{thr}),255-val,val)':b='if(gt(val,{thr}),255-val,val)'")
+        }
         "emboss" => {
             // An emboss kernel on the light, mixed with "no change" by the
             // amount, in tenths because ffmpeg only takes whole numbers.

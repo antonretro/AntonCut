@@ -350,7 +350,67 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "corner_bug",
             "Corner Watermark",
             "@AntonRetro",
-            TitleLook { font: "Poppins Black".into(), size: 0.036, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.09, pos: [0.94, 0.92], anchor: 3, anim: Anim::Fade, anim_secs: 0.4, ..base },
+            TitleLook { font: "Poppins Black".into(), size: 0.036, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.09, pos: [0.94, 0.92], anchor: 3, anim: Anim::Fade, anim_secs: 0.4, ..base.clone() },
+        ),
+        (
+            "breaking_news",
+            "Breaking News",
+            "BREAKING NEWS\nUpdate just dropped",
+            TitleLook { font: "Poppins Black".into(), size: 0.058, sub_size: 0.62, fill: [255, 255, 255], outline: [200, 16, 24], outline_size: 0.34, boxed: true, shadow: false, pos: [0.06, 0.88], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.3, ..base.clone() },
+        ),
+        (
+            "vhs_timestamp",
+            "VHS Timestamp",
+            "PLAY  00:01:24\nNOV 14 1998",
+            TitleLook { font: "Press Start 2P".into(), size: 0.036, sub_size: 0.85, fill: [240, 245, 255], outline: [0, 0, 0], outline_size: 0.12, shadow: true, pos: [0.05, 0.08], anchor: 7, anim: Anim::GlitchIn, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "gaming_hud",
+            "Gaming Score HUD",
+            "SCORE  009450\nWORLD 1-1",
+            TitleLook { font: "Press Start 2P".into(), size: 0.038, sub_size: 0.82, fill: [255, 225, 74], outline: [18, 22, 42], outline_size: 0.14, shadow: false, pos: [0.05, 0.08], anchor: 7, anim: Anim::None, anim_secs: 0.25, ..base.clone() },
+        ),
+        (
+            "meme_impact",
+            "Meme Bold",
+            "WAIT A MINUTE",
+            TitleLook { font: "Poppins Black".into(), size: 0.11, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.14, shadow: false, pos: [0.5, 0.12], anchor: 8, anim: Anim::Pop, anim_secs: 0.22, ..base.clone() },
+        ),
+        (
+            "neon_cyber",
+            "Neon Cyber",
+            "NEXT LEVEL\nARCADE EDITION",
+            TitleLook { font: "LEMON MILK Bold".into(), size: 0.095, sub_size: 0.45, fill: [80, 245, 255], outline: [180, 20, 140], outline_size: 0.10, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::GlitchIn, anim_secs: 0.45, ..base.clone() },
+        ),
+        (
+            "comic_callout",
+            "Comic Pop",
+            "BOOM!",
+            TitleLook { font: "Poppins Black".into(), size: 0.17, fill: [255, 230, 50], outline: [15, 15, 20], outline_size: 0.14, shadow: true, pos: [0.5, 0.48], anchor: 5, anim: Anim::Bounce, anim_secs: 0.45, ..base.clone() },
+        ),
+        (
+            "quote_card",
+            "Quote Card",
+            "\"It just works.\"\n— Developer Notes",
+            TitleLook { font: "Open Sans SemiCondensed ExtraBold".into(), size: 0.068, sub_size: 0.52, fill: [245, 245, 250], outline: [0, 0, 0], outline_size: 0.06, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::Fade, anim_secs: 0.6, ..base.clone() },
+        ),
+        (
+            "like_bell",
+            "Like & Bell",
+            "LIKE + SUBSCRIBE",
+            TitleLook { font: "Poppins Black".into(), size: 0.052, fill: [18, 18, 22], outline: [255, 214, 48], outline_size: 0.34, boxed: true, shadow: false, pos: [0.5, 0.87], anchor: 2, anim: Anim::Bounce, anim_secs: 0.45, ..base.clone() },
+        ),
+        (
+            "spoiler_warn",
+            "Spoiler Warning",
+            "SPOILER WARNING\nSkip ahead if you haven't played",
+            TitleLook { font: "LEMON MILK Bold".into(), size: 0.064, sub_size: 0.52, fill: [255, 225, 74], outline: [180, 18, 24], outline_size: 0.28, boxed: true, shadow: false, pos: [0.5, 0.16], anchor: 8, anim: Anim::ZoomSlam, anim_secs: 0.3, ..base.clone() },
+        ),
+        (
+            "minimal_credit",
+            "Minimal Credit",
+            "Edited in AntonCut",
+            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.04, fill: [220, 226, 238], outline: [0, 0, 0], outline_size: 0.07, shadow: true, pos: [0.05, 0.92], anchor: 1, anim: Anim::Fade, anim_secs: 0.5, ..base },
         ),
     ]
 }

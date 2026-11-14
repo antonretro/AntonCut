@@ -64,10 +64,16 @@ pub enum GradientPreset {
     CottonCandy,
     Crimson,
     WarmPaper,
+    Synthwave,
+    CyberGrid,
+    Emerald,
+    Volcano,
+    Lavender,
+    Obsidian,
 }
 
 impl GradientPreset {
-    pub const ALL: [GradientPreset; 8] = [
+    pub const ALL: [GradientPreset; 14] = [
         Self::Sunset,
         Self::Ocean,
         Self::Aurora,
@@ -76,6 +82,12 @@ impl GradientPreset {
         Self::CottonCandy,
         Self::Crimson,
         Self::WarmPaper,
+        Self::Synthwave,
+        Self::CyberGrid,
+        Self::Emerald,
+        Self::Volcano,
+        Self::Lavender,
+        Self::Obsidian,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -88,6 +100,12 @@ impl GradientPreset {
             Self::CottonCandy => "cotton-candy",
             Self::Crimson => "crimson",
             Self::WarmPaper => "warm-paper",
+            Self::Synthwave => "synthwave",
+            Self::CyberGrid => "cyber-grid",
+            Self::Emerald => "emerald",
+            Self::Volcano => "volcano",
+            Self::Lavender => "lavender",
+            Self::Obsidian => "obsidian",
         }
     }
 
@@ -101,6 +119,12 @@ impl GradientPreset {
             Self::CottonCandy => "Cotton candy",
             Self::Crimson => "Crimson",
             Self::WarmPaper => "Warm paper",
+            Self::Synthwave => "Synthwave 80s",
+            Self::CyberGrid => "Cyber pulse",
+            Self::Emerald => "Emerald",
+            Self::Volcano => "Volcano",
+            Self::Lavender => "Lavender haze",
+            Self::Obsidian => "Obsidian",
         }
     }
 
@@ -119,6 +143,12 @@ impl GradientPreset {
             Self::CottonCandy => ([249, 168, 212], [125, 211, 252]),
             Self::Crimson => ([230, 0, 18], [56, 8, 20]),
             Self::WarmPaper => ([248, 241, 227], [220, 204, 178]),
+            Self::Synthwave => ([255, 42, 133], [36, 18, 92]),
+            Self::CyberGrid => ([0, 240, 255], [140, 20, 255]),
+            Self::Emerald => ([16, 185, 129], [6, 78, 59]),
+            Self::Volcano => ([251, 146, 60], [127, 29, 29]),
+            Self::Lavender => ([196, 181, 253], [91, 33, 182]),
+            Self::Obsidian => ([38, 42, 54], [12, 13, 18]),
         }
     }
 }
@@ -128,16 +158,22 @@ pub enum StarburstPreset {
     Sun,
     Retro,
     Sky,
+    Cyber,
+    Gold,
+    Mint,
 }
 
 impl StarburstPreset {
-    pub const ALL: [StarburstPreset; 3] = [Self::Sun, Self::Retro, Self::Sky];
+    pub const ALL: [StarburstPreset; 6] = [Self::Sun, Self::Retro, Self::Sky, Self::Cyber, Self::Gold, Self::Mint];
 
     pub fn slug(self) -> &'static str {
         match self {
             Self::Sun => "sun",
             Self::Retro => "retro",
             Self::Sky => "sky",
+            Self::Cyber => "cyber",
+            Self::Gold => "gold",
+            Self::Mint => "mint",
         }
     }
 
@@ -146,6 +182,9 @@ impl StarburstPreset {
             Self::Sun => "Sunburst",
             Self::Retro => "Retro starburst",
             Self::Sky => "Sky starburst",
+            Self::Cyber => "Cyber starburst",
+            Self::Gold => "Gold starburst",
+            Self::Mint => "Mint starburst",
         }
     }
 
@@ -158,6 +197,9 @@ impl StarburstPreset {
             Self::Sun => ([255, 204, 72], [234, 118, 24]),
             Self::Retro => ([230, 0, 18], [138, 12, 28]),
             Self::Sky => ([96, 208, 255], [29, 98, 216]),
+            Self::Cyber => ([236, 72, 153], [76, 29, 149]),
+            Self::Gold => ([253, 224, 71], [161, 98, 7]),
+            Self::Mint => ([110, 231, 183], [13, 148, 136]),
         }
     }
 }

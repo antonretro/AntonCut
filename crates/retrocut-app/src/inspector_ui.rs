@@ -232,7 +232,7 @@ impl App {
                         self.t.selected = None;
                     }
                     if let Selected::Clip(id) = sel {
-                        ui.menu_button("⋯", |ui| {
+                        ui.menu_button("···", |ui| {
                             if ui.button("Copy Attributes   Ctrl+Alt+C").clicked() {
                                 self.copy_attributes(id);
                                 ui.close_menu();

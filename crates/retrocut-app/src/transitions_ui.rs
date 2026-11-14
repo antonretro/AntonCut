@@ -23,11 +23,30 @@ type Preview = (String, Vec<Vec<u8>>);
 #[derive(Clone)]
 pub struct Dragged(pub String);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FilterTab {
+    #[default]
+    All,
+    BuiltIn,
+    Plugins,
+    Favorites,
+}
+
+#[derive(Clone, Debug)]
+pub struct ImportedPlugin {
+    pub name: String,
+    pub mapped_kind: String,
+    pub source_fmt: String,
+}
+
 pub struct State {
     /// Show the transitions browser instead of the media pool.
     pub browsing: bool,
     pub selected: Option<TransitionId>,
     search: String,
+    pub filter: FilterTab,
+    pub favs: Vec<String>,
+    pub imported: Vec<ImportedPlugin>,
     previews: HashMap<String, Vec<egui::TextureHandle>>,
     asked: bool,
     rx: Receiver<Preview>,
@@ -39,7 +58,85 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { browsing: false, selected: None, search: String::new(), previews: HashMap::new(), asked: false, rx, tx, hover_since: None }
+        State {
+            browsing: false,
+            selected: None,
+            search: String::new(),
+            filter: FilterTab::All,
+            favs: FAVOURITES.iter().map(|s| (*s).to_string()).collect(),
+            imported: Vec::new(),
+            previews: HashMap::new(),
+            asked: false,
+            rx,
+            tx,
+            hover_since: None,
+        }
+    }
+}
+
+/// Inspect a Resolve Fusion `.setting` / FCPX `.motr` / Premiere `.prfpset`
+/// text template and map it to AntonCut's closest fast native transition.
+fn map_plugin_template(filename: &str, content: &str) -> ImportedPlugin {
+    let lower = format!("{} {}", filename.to_lowercase(), content.to_lowercase());
+    let source_fmt = if filename.ends_with(".setting") || filename.ends_with(".drfx") {
+        "Resolve"
+    } else if filename.ends_with(".prfpset") {
+        "Premiere"
+    } else if filename.ends_with(".motr") || filename.ends_with(".moef") || filename.ends_with(".moti") {
+        "FCPX"
+    } else {
+        "Template"
+    };
+    let mapped_kind = if lower.contains("whip") && lower.contains("right") {
+        "fu-whip-right"
+    } else if lower.contains("whip") && lower.contains("up") {
+        "fu-whip-up"
+    } else if lower.contains("whip") && lower.contains("down") {
+        "fu-whip-down"
+    } else if lower.contains("whip") {
+        "fu-whip-left"
+    } else if lower.contains("wobble") && lower.contains("wipe") {
+        "fu-wobble-wipe"
+    } else if lower.contains("wobble") || lower.contains("elastic") {
+        "fu-pop-wobble"
+    } else if lower.contains("flash") && lower.contains("neg") {
+        "fu-inverse-flash"
+    } else if lower.contains("flash") || lower.contains("exposure") {
+        "fu-camera-flash"
+    } else if lower.contains("glitch") || lower.contains("rgb") || lower.contains("chroma") {
+        "fu-glitch-flash"
+    } else if lower.contains("spin") || lower.contains("rotate") || lower.contains("swirl") {
+        "fu-spin-360"
+    } else if lower.contains("zoom") && lower.contains("out") {
+        "fu-zoom-in-out"
+    } else if lower.contains("zoom") {
+        "fu-zoom-in"
+    } else if lower.contains("bounce") || lower.contains("fall") {
+        "fu-fall-bounce"
+    } else if lower.contains("slide") && lower.contains("right") {
+        "fu-slide-right"
+    } else if lower.contains("slide") && lower.contains("up") {
+        "fu-slide-up"
+    } else if lower.contains("slide") && lower.contains("down") {
+        "fu-slide-down"
+    } else if lower.contains("slide") {
+        "fu-slide-left"
+    } else if lower.contains("blur") {
+        "hblur"
+    } else if lower.contains("wipe") {
+        "wipeleft"
+    } else {
+        "fade"
+    };
+    let stem = std::path::Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Transition")
+        .to_string();
+    ImportedPlugin {
+        name: stem,
+        mapped_kind: mapped_kind.to_string(),
+        source_fmt: source_fmt.to_string(),
     }
 }
 
@@ -302,17 +399,77 @@ impl App {
         let width = ui.available_width();
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_max_width(width - 16.0);
-            ui.add(egui::TextEdit::singleline(&mut self.t.search).hint_text("Search transitions").desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.t.search).hint_text("Search transitions").desired_width((width - 110.0).max(80.0)));
+                if ui.button("+ Match template").on_hover_text("Approximate: picks the closest built-in transition by the template's name and keywords. It does not run the template.").clicked() {
+                    if let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("Transition templates", &["setting", "prfpset", "motr", "moef", "moti"])
+                        .pick_files()
+                    {
+                        let mut count = 0usize;
+                        for p in paths {
+                            let content = std::fs::read_to_string(&p).unwrap_or_default();
+                            let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("template");
+                            self.t.imported.push(map_plugin_template(fname, &content));
+                            count += 1;
+                        }
+                        if count > 0 {
+                            self.t.filter = FilterTab::Plugins;
+                            self.status = format!("Matched {count} template(s) to the closest built-in look (approximate).");
+                        }
+                    }
+                }
+            });
             ui.add_space(4.0);
-            ui.add(egui::Label::new(egui::RichText::new("Drag onto a cut. Double-click for the cut nearest the playhead. Ctrl+T adds a cross dissolve.").color(DIM).small()).wrap());
+            ui.horizontal_wrapped(|ui| {
+                for (tab, label) in [
+                    (FilterTab::All, "All"),
+                    (FilterTab::BuiltIn, "Built-in"),
+                    (FilterTab::Plugins, "Matched"),
+                    (FilterTab::Favorites, "★ Favorites"),
+                ] {
+                    ui.selectable_value(&mut self.t.filter, tab, label);
+                }
+            });
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(egui::RichText::new("Drag onto a cut, double-click to apply, or click ★ to favorite.").color(DIM).small()).wrap());
             ui.add_space(4.0);
             let query = self.t.search.to_lowercase();
-            let matches = |k: &(&str, &str, &str)| query.is_empty() || k.1.to_lowercase().contains(&query) || k.2.to_lowercase().contains(&query);
+            let filter_now = self.t.filter;
+            let favs_now = self.t.favs.clone();
+            let matches = move |k: &(&str, &str, &str)| {
+                let text_ok = query.is_empty() || k.1.to_lowercase().contains(&query) || k.2.to_lowercase().contains(&query);
+                let tab_ok = match filter_now {
+                    FilterTab::All => true,
+                    FilterTab::BuiltIn => !k.0.starts_with("fu-"),
+                    FilterTab::Plugins => k.0.starts_with("fu-"),
+                    FilterTab::Favorites => favs_now.iter().any(|f| f == k.0),
+                };
+                text_ok && tab_ok
+            };
+            let query = self.t.search.to_lowercase();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
+                if matches!(self.t.filter, FilterTab::All | FilterTab::Plugins) && !self.t.imported.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Imported Plugins / Templates").color(TEXT).strong());
+                    for imp in &self.t.imported {
+                        if !query.is_empty() && !imp.name.to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        let btn = ui.button(format!("[{}] {}  →  {}", imp.source_fmt, imp.name, transitions::name_of(&imp.mapped_kind)));
+                        if btn.double_clicked() || btn.clicked() {
+                            apply = Some(imp.mapped_kind.clone());
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
                 let mut sections: Vec<(&str, Vec<&(&str, &str, &str)>)> = Vec::new();
-                if query.is_empty() {
-                    sections.push(("Your favourites", FAVOURITES.iter().filter_map(|f| KINDS.iter().find(|k| k.0 == *f)).collect()));
+                if query.is_empty() && self.t.filter == FilterTab::All {
+                    let fav_items: Vec<_> = self.t.favs.iter().filter_map(|f| KINDS.iter().find(|k| k.0 == f)).collect();
+                    if !fav_items.is_empty() {
+                        sections.push(("Your favourites", fav_items));
+                    }
                 }
                 for k in KINDS.iter().filter(|k| matches(k)) {
                     match sections.iter_mut().find(|s| s.0 == k.2) {
@@ -347,6 +504,23 @@ impl App {
                                     p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Inside);
                                     p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
                                 });
+                                let is_fav = self.t.favs.iter().any(|f| f == kind);
+                                let star_r = Rect::from_min_size(Pos2::new(tile.response.rect.right() - 18.0, tile.response.rect.top() + 2.0), Vec2::splat(16.0));
+                                let star_resp = ui.interact(star_r, id.with("star"), Sense::click());
+                                ui.painter().text(
+                                    star_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    if is_fav { "★" } else { "☆" },
+                                    FontId::proportional(12.0),
+                                    if is_fav { Color32::from_rgb(255, 214, 48) } else { Color32::from_gray(170) },
+                                );
+                                if star_resp.clicked() {
+                                    if is_fav {
+                                        self.t.favs.retain(|f| f != kind);
+                                    } else {
+                                        self.t.favs.push((*kind).to_string());
+                                    }
+                                }
                                 let resp = ui.interact(tile.response.rect, id.with("click"), Sense::click());
                                 if resp.hovered() {
                                     if self.t.hover_since.as_ref().is_none_or(|(k, _)| k != kind) {

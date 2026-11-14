@@ -21,6 +21,14 @@ struct Card {
 
 type Loaded = (PathBuf, Option<(String, Time, usize, String)>, Option<((u32, u32), Vec<u8>)>);
 
+#[derive(Clone, Debug)]
+pub struct NewProjectSurvey {
+    pub name: String,
+    pub format: String,
+    pub fps: u32,
+    pub vibe: &'static str,
+}
+
 pub struct State {
     cards: HashMap<PathBuf, Option<Card>>,
     tx: Sender<Loaded>,
@@ -44,12 +52,14 @@ pub struct State {
     pub cutting: crate::cutting_ui::State,
     /// What the Check tab is following while it plays (see `check_ui.rs`).
     pub check: crate::check_ui::State,
+    /// New-project setup survey modal when starting a project from Home.
+    pub survey: Option<NewProjectSurvey>,
 }
 
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default() }
+        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default(), survey: None }
     }
 }
 
@@ -303,7 +313,12 @@ impl App {
         });
 
         if let Some(f) = start {
-            self.start_project(f);
+            self.h.survey = Some(NewProjectSurvey {
+                name: if f.contains("Shorts") { "My Short".into() } else { "My Video".into() },
+                format: f.to_string(),
+                fps: self.x.settings.fps.map_or(60, |r| (r.0 / r.1.max(1)).max(24)),
+                vibe: if f.contains("Shorts") { "shorts" } else { "blank" },
+            });
         }
         if let Some(path) = forget {
             self.x.settings.recent.retain(|p| *p != path);
@@ -312,6 +327,75 @@ impl App {
         }
         if let Some(path) = open {
             self.open_from_home(path);
+        }
+        self.survey_window(ctx);
+    }
+
+    fn survey_window(&mut self, ctx: &egui::Context) {
+        let Some(mut s) = self.h.survey.take() else { return };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        egui::Window::new("New Project Setup")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(egui::RichText::new("Give your project a name and pick your initial settings.").color(DIM));
+                ui.add_space(10.0);
+
+                ui.label(egui::RichText::new("Project name").strong());
+                ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(f32::INFINITY).hint_text("e.g. Episode 1"));
+                ui.add_space(8.0);
+
+                ui.label(egui::RichText::new("Format & resolution").strong());
+                egui::ComboBox::from_id_salt("survey-format").selected_text(&s.format).width(ui.available_width()).show_ui(ui, |ui| {
+                    for f in &self.project.formats {
+                        let label = format!("{} ({}×{})", f.name, f.width, f.height);
+                        ui.selectable_value(&mut s.format, f.name.clone(), label);
+                    }
+                });
+                ui.add_space(8.0);
+
+                ui.label(egui::RichText::new("Frame rate").strong());
+                ui.horizontal(|ui| {
+                    for fps in [24u32, 30, 60] {
+                        ui.selectable_value(&mut s.fps, fps, format!("{fps} fps"));
+                    }
+                });
+                ui.add_space(8.0);
+
+                ui.label(egui::RichText::new("Project style").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for (id, label) in [("blank", "Blank timeline"), ("youtube", "YouTube video"), ("top10", "Top 10 countdown"), ("shorts", "Short / Reel")] {
+                        ui.selectable_value(&mut s.vibe, id, label);
+                    }
+                });
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("Create Project").color(Color32::WHITE).strong()).fill(accent())).clicked() {
+                        create = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if create {
+            self.start_project(&s.format);
+            let clean_name = s.name.trim();
+            if !clean_name.is_empty() {
+                self.project.name = clean_name.to_string();
+            }
+            self.project.set_fps(s.fps, 1);
+            self.status = format!("Created \"{}\" ({}, {} fps). Drop footage anywhere to begin.", self.project.name, s.format, s.fps);
+        } else if open && !cancel {
+            self.h.survey = Some(s);
         }
     }
 

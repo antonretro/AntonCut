@@ -230,6 +230,10 @@ impl App {
     pub(crate) fn sections_panel(&mut self, ui: &mut egui::Ui) {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Sections");
+        let close_rect = Rect::from_center_size(Pos2::new(head.right() - 16.0, head.center().y), Vec2::new(22.0, 22.0));
+        if ui.put(close_rect, egui::Button::new(egui::RichText::new("✕").color(DIM)).frame(false)).on_hover_text("Close Sections panel").clicked() {
+            self.s.show = false;
+        }
         let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
         let (mut jump, mut zoom, mut up, mut down, mut drop, mut toggle_compound, mut rename) = (None, None, None, None, None, None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {

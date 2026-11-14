@@ -3,7 +3,7 @@
 use crate::*;
 
 /// The zoom range, in pixels per second of video.
-const MIN_PPS: f32 = 4.0;
+const MIN_PPS: f32 = 0.01;
 const MAX_PPS: f32 = 400.0;
 
 /// The thin bright line drawn down the tracks while something is snapped.
@@ -252,7 +252,12 @@ impl App {
         }
         let pps = self.px_per_sec;
 
-        egui::ScrollArea::vertical().id_salt("tracks").drag_to_scroll(false).auto_shrink(false).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("tracks")
+            .drag_to_scroll(false)
+            .auto_shrink(false)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -300,7 +305,11 @@ impl App {
                 hp.line_segment([h.right_top(), h.right_bottom()], Stroke::new(1.0_f32, LINE));
 
                 // Keeps its height to the rows, so the outer area scrolls them.
-                let mut lanes_area = egui::ScrollArea::horizontal().id_salt("lanes").drag_to_scroll(false).auto_shrink([false, true]);
+                let mut lanes_area = egui::ScrollArea::horizontal()
+                    .id_salt("lanes")
+                    .drag_to_scroll(false)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
                 if let Some(x) = self.s.scroll_to.take() {
                     lanes_area = lanes_area.horizontal_scroll_offset(x);
                 }
@@ -1592,8 +1601,32 @@ impl App {
                             let placed = snap_place(at, len, &points, &mut guide);
                             match track {
                                 Some(tracks::Track::V1) if matches!(drop, Some(tracks::MainDrop::Cover(_))) => {
-                                    let lane = if let Some(tracks::MainDrop::Cover(l)) = drop { l } else { 1 };
-                                    self.cover_with(dropped.0, placed, lane);
+                                    // Dropped directly onto V1 inside an existing clip: split at the drop point and insert into V1.
+                                    if let Some(span) = self.project.timeline.span_at(placed) {
+                                        let tol = Time::from_secs(0.15);
+                                        if placed - span.start <= tol {
+                                            self.insert_media_at(dropped.0, span.index);
+                                        } else if span.end - placed <= tol {
+                                            self.insert_media_at(dropped.0, span.index + 1);
+                                        } else {
+                                            let media_opt = self.project.media(dropped.0).cloned();
+                                            let new = self.edit("Split and inserted on V1", |t| {
+                                                t.split_at(placed)?;
+                                                if let Some(m) = media_opt.as_ref() {
+                                                    let dur = Self::media_len(m);
+                                                    t.insert(span.index + 1, m.id, &m.name, Time::ZERO, m.duration, dur)
+                                                } else {
+                                                    Ok(span.id)
+                                                }
+                                            });
+                                            if let Some(id) = new {
+                                                self.selected = Some(id);
+                                            }
+                                        }
+                                    } else {
+                                        let (index, _) = insert_spot(pos.x);
+                                        self.insert_media_at(dropped.0, index);
+                                    }
                                 }
                                 Some(tracks::Track::Connected(lane)) => {
                                     self.connect_media_at(dropped.0, placed, lane);
@@ -1866,19 +1899,19 @@ impl App {
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                                if ui.small_button("❄ Freeze").on_hover_text("Freeze this highlighted range").clicked() {
+                                                if ui.small_button("Freeze").on_hover_text("Freeze this highlighted range").clicked() {
                                                     action = Some((None, true, false));
                                                 }
-                                                if ui.small_button("🐌 0.25×").on_hover_text("Snail slow-motion on highlighted range").clicked() {
+                                                if ui.small_button("0.25×").on_hover_text("Snail slow-motion on highlighted range").clicked() {
                                                     action = Some((Some(0.25), false, false));
                                                 }
                                                 if ui.small_button("0.5×").on_hover_text("Half speed on highlighted range").clicked() {
                                                     action = Some((Some(0.5), false, false));
                                                 }
-                                                if ui.small_button("🔥 2×").on_hover_text("Fast 2× on highlighted range").clicked() {
+                                                if ui.small_button("2×").on_hover_text("Fast 2× on highlighted range").clicked() {
                                                     action = Some((Some(2.0), false, false));
                                                 }
-                                                if ui.small_button("🔥 4×").on_hover_text("Fire 4× on highlighted range").clicked() {
+                                                if ui.small_button("4×").on_hover_text("Fire 4× on highlighted range").clicked() {
                                                     action = Some((Some(4.0), false, false));
                                                 }
                                                 if ui.small_button("◀ Rev").on_hover_text("Reverse highlighted range").clicked() {

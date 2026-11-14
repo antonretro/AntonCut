@@ -238,6 +238,9 @@ enum Look {
     BrightnessFlash,
     Rotate(f64),
     InverseFlash,
+    CameraFlash,
+    GlitchCut,
+    WobbleWipe,
 }
 
 /// (id, Resolve's template name, look). Ids start with `fu-`.
@@ -246,6 +249,13 @@ const LOOKS: &[(&str, &str, Look)] = &[
     ("fu-slide-right", "Slide Right", Look::Slide(Dir::Right, Ease::Cubic, 1.0)),
     ("fu-slide-up", "Slide Up", Look::Slide(Dir::Up, Ease::Cubic, 0.562)),
     ("fu-slide-down", "Slide Down", Look::Slide(Dir::Down, Ease::Cubic, 0.562)),
+    ("fu-whip-left", "Whip Pan Left", Look::Slide(Dir::Left, Ease::Quint, 1.0)),
+    ("fu-whip-right", "Whip Pan Right", Look::Slide(Dir::Right, Ease::Quint, 1.0)),
+    ("fu-whip-up", "Whip Pan Up", Look::Slide(Dir::Up, Ease::Quint, 0.562)),
+    ("fu-whip-down", "Whip Pan Down", Look::Slide(Dir::Down, Ease::Quint, 0.562)),
+    ("fu-elastic-left", "Elastic Slide Left", Look::Slide(Dir::Left, Ease::Elastic, 1.0)),
+    ("fu-elastic-right", "Elastic Slide Right", Look::Slide(Dir::Right, Ease::Elastic, 1.0)),
+    ("fu-bounce-slide-down", "Bounce Slide Down", Look::Slide(Dir::Down, Ease::Bounce, 0.562)),
     ("fu-hold-up", "Slide and Hold", Look::Push(Dir::Up)),
     ("fu-hold-down", "Slide and Hold (Down)", Look::Push(Dir::Down)),
     ("fu-hold-left", "Slide and Hold (Left)", Look::Push(Dir::Left)),
@@ -255,8 +265,13 @@ const LOOKS: &[(&str, &str, Look)] = &[
     ("fu-pop-wobble", "Pop Wobble", Look::PopWobble),
     ("fu-fall-bounce", "Fall and Bounce", Look::FallBounce),
     ("fu-brightness-flash", "Brightness Flash", Look::BrightnessFlash),
+    ("fu-camera-flash", "Camera Flash", Look::CameraFlash),
     ("fu-rotate", "Rotate", Look::Rotate(180.0)),
+    ("fu-spin-360", "Spin 360°", Look::Rotate(360.0)),
+    ("fu-spin-ccw", "Spin Counter-Clockwise", Look::Rotate(-180.0)),
     ("fu-inverse-flash", "Inverse Flash", Look::InverseFlash),
+    ("fu-glitch-flash", "Glitch Cut", Look::GlitchCut),
+    ("fu-wobble-wipe", "Wobble Wipe", Look::WobbleWipe),
 ];
 
 /// (id, name shown) of every transition in this module, for the picker.
@@ -473,6 +488,40 @@ pub fn graph(kind: &str, a: &str, b: &str, size: (u32, u32), fps: (u32, u32), se
             let (mix, neg) = (Curve::new(Shape::Custom(FLASH_CUT)), Curve::new(Shape::Custom(FLASH_NEG)).mirror());
             let (d0, d1, n) = (x.l("d0"), x.l("d1"), x.l("n"));
             format!("{},split[{d0}][{d1}];[{d1}]negate[{n}];{}", x.dissolve(a, b, "m", &mix), x.dissolve(&d0, &n, "k", &neg))
+        }
+        Look::CameraFlash => {
+            // Quick cut with a bright white exposure flash peaking at the midpoint.
+            let cut = Curve::new(Shape::Custom(FLASH_CUT));
+            let flash = Curve::ease(Ease::Expo).mirror();
+            let bright = x.timed(&flash, "t", ("0.95*(", ")"));
+            format!("{},format=yuva444p,eq=brightness='{bright}':eval=frame,format=gbrap", x.dissolve(a, b, "m", &cut))
+        }
+        Look::GlitchCut => {
+            // Quick cut with RGB chromatic aberration split peaking at the midpoint.
+            let cut = Curve::new(Shape::Custom(FLASH_CUT));
+            let shift = ((w as f64 * 0.014).round() as i32).max(4);
+            let neg = Curve::new(Shape::Custom(FLASH_NEG)).mirror();
+            let (d0, d1, rgb) = (x.l("d0"), x.l("d1"), x.l("rgb"));
+            format!(
+                "{},split[{d0}][{d1}];[{d1}]rgbashift=rh={shift}:bh=-{shift}:edge=smear[{rgb}];{}",
+                x.dissolve(a, b, "m", &cut),
+                x.dissolve(&d0, &rgb, "k", &neg)
+            )
+        }
+        Look::WobbleWipe => {
+            // Elastic wipe with a vertical sine wobble along the transition edge.
+            let c = Curve::new(Shape::Easing(None, Some(Ease::Elastic)));
+            let wipe_x = x.timed(&c, "T", ("(", &format!(")*{w}")));
+            let amp = ((w as f64) * 0.035).max(8.0);
+            let mask = x.l("wm");
+            let expr = format!("if(lt(X,({wipe_x})+{amp:.1}*sin(Y*0.04+T*18)),255,0)");
+            let mut m = format!(
+                "color=c=black:s={w}x{h}:r={}/{}:d={:.6},format=gbrap,\
+                 geq=r='{expr}':g='{expr}':b='{expr}':a='{expr}'[{mask}];",
+                x.fps.0, x.fps.1, x.secs + 2.0,
+            );
+            m.push_str(&format!("[{a}][{b}][{mask}]maskedmerge"));
+            m
         }
     })
 }

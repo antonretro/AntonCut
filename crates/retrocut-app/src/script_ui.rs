@@ -63,8 +63,118 @@ fn reading_time(words: usize) -> String {
     }
 }
 
+/// Parse `script` into `(heading, body)` sections split by `# ` lines.
+fn parse_sections(script: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut cur_title = String::new();
+    let mut cur_body = Vec::new();
+    for line in script.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("# ") {
+            if !cur_title.is_empty() || !cur_body.is_empty() {
+                out.push((
+                    if cur_title.is_empty() { "Intro".into() } else { cur_title },
+                    cur_body.join("\n").trim().to_string(),
+                ));
+                cur_body.clear();
+            }
+            cur_title = rest.trim().to_string();
+        } else {
+            cur_body.push(line);
+        }
+    }
+    if !cur_title.is_empty() || !cur_body.is_empty() || out.is_empty() {
+        out.push((
+            if cur_title.is_empty() { "Intro".into() } else { cur_title },
+            cur_body.join("\n").trim().to_string(),
+        ));
+    }
+    out
+}
+
+fn join_sections(sections: &[(String, String)]) -> String {
+    sections
+        .iter()
+        .map(|(title, body)| {
+            let t = if title.trim().is_empty() { "Section" } else { title.trim() };
+            if body.trim().is_empty() {
+                format!("# {t}")
+            } else {
+                format!("# {t}\n{}", body.trim_end())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 impl App {
     pub(crate) fn script_page(&mut self, ctx: &egui::Context) {
+        let mut sections = parse_sections(&self.project.script);
+        let mut scroll_to_idx: Option<usize> = None;
+        let mut changed = false;
+
+        egui::SidePanel::left("script-sections")
+            .frame(egui::Frame::new().fill(BG1).inner_margin(12.0))
+            .default_width(230.0)
+            .width_range(190.0..=320.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Sections").size(15.0).strong().color(Color32::WHITE));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("+ Add").clicked() {
+                            let n = sections.len() + 1;
+                            sections.push((format!("Section {n}"), String::new()));
+                            scroll_to_idx = Some(sections.len() - 1);
+                            changed = true;
+                        }
+                    });
+                });
+                ui.label(egui::RichText::new(format!("{} sections total", sections.len())).small().color(DIM));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().id_salt("script-outline").auto_shrink(false).show(ui, |ui| {
+                    for (idx, (title, body)) in sections.iter().enumerate() {
+                        let w = spoken_words(body);
+                        let label = if title.is_empty() { "Untitled" } else { title.as_str() };
+                        egui::Frame::new()
+                            .fill(BG0)
+                            .corner_radius(6.0)
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if ui.add(egui::Button::new(egui::RichText::new(format!("{}. {}", idx + 1, label)).strong().color(Color32::WHITE)).frame(false)).clicked() {
+                                    scroll_to_idx = Some(idx);
+                                }
+                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w))).small().color(DIM));
+                            });
+                        ui.add_space(4.0);
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Voiceover Auto-Order").size(13.0).strong().color(Color32::WHITE));
+                    ui.label(egui::RichText::new("Matches clip transcripts (or names) to script sections and orders V1 automatically (Ctrl+Z to undo).").small().color(DIM));
+                    ui.add_space(4.0);
+
+                    let plan = match_clips_to_sections(&self.project, &sections);
+                    let matched = plan.iter().filter(|p| p.sec_idx.is_some()).count();
+                    let total = plan.len();
+                    ui.label(egui::RichText::new(format!("{matched}/{total} V1 clips matched")).small().color(if matched > 0 { accent() } else { DIM }));
+
+                    if ui.add_enabled(total > 1 && matched > 0, egui::Button::new("Order V1 by Script")).clicked() {
+                        let mut sorted = plan.clone();
+                        sorted.sort_by_key(|p| (p.sec_idx.unwrap_or(usize::MAX), p.sub_pos, p.orig_idx));
+                        let ordered_ids: Vec<_> = sorted.into_iter().map(|p| p.clip_id).collect();
+                        self.edit("Order clips by script", |t| {
+                            for (target_idx, cid) in ordered_ids.iter().enumerate() {
+                                let _ = t.move_clip(*cid, target_idx);
+                            }
+                            Ok(())
+                        });
+                    }
+                });
+            });
+
         egui::SidePanel::right("recorder").frame(egui::Frame::new().fill(BG1).inner_margin(12.0)).default_width(300.0).width_range(260.0..=420.0).show(ctx, |ui| self.recorder(ui, ctx));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0).inner_margin(16.0)).show(ctx, |ui| {
             let words = spoken_words(&self.project.script);
@@ -76,19 +186,70 @@ impl App {
                     ui.label(egui::RichText::new("Text size").color(DIM));
                 });
             });
-            ui.label(egui::RichText::new("Lines starting with # are headings, and notes in [square brackets] are for you. Neither counts towards the reading time.").small().color(DIM));
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                let edit = egui::TextEdit::multiline(&mut self.project.script)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(24)
-                    .font(egui::FontId::proportional(self.vo.text_size))
-                    .text_color(TEXT)
-                    .hint_text("Write or paste your script here, or open one with \"Open script\".");
-                if ui.add(edit).changed() {
-                    self.dirty = true;
+            ui.label(egui::RichText::new("Organize your video into sections (# Heading). Notes in [square brackets] don't count toward reading time.").small().color(DIM));
+            ui.add_space(8.0);
+
+            let mut remove_idx: Option<usize> = None;
+            let mut move_up: Option<usize> = None;
+            egui::ScrollArea::vertical().id_salt("script-sections-body").auto_shrink(false).show(ui, |ui| {
+                let n_sections = sections.len();
+                for (idx, (title, body)) in sections.iter_mut().enumerate() {
+                    let w = spoken_words(body);
+                    let frame_resp = egui::Frame::new()
+                        .fill(BG1)
+                        .corner_radius(8.0)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(format!("#{}", idx + 1)).strong().color(accent()));
+                                if ui.add(egui::TextEdit::singleline(title).desired_width(240.0).hint_text("Section title")).changed() {
+                                    changed = true;
+                                }
+                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w))).small().color(DIM));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if n_sections > 1 && ui.small_button("Delete").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                    if idx > 0 && ui.small_button("Up").clicked() {
+                                        move_up = Some(idx);
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            let edit = egui::TextEdit::multiline(body)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(5)
+                                .font(egui::FontId::proportional(self.vo.text_size))
+                                .text_color(TEXT)
+                                .hint_text("Write this section's paragraph...");
+                            if ui.add(edit).changed() {
+                                changed = true;
+                            }
+                        });
+                    if scroll_to_idx == Some(idx) {
+                        frame_resp.response.scroll_to_me(Some(egui::Align::TOP));
+                    }
+                    ui.add_space(8.0);
+                }
+                if ui.button("+ Add Section").clicked() {
+                    let n = sections.len() + 1;
+                    sections.push((format!("Section {n}"), String::new()));
+                    changed = true;
                 }
             });
+
+            if let Some(i) = remove_idx {
+                sections.remove(i);
+                changed = true;
+            }
+            if let Some(i) = move_up {
+                sections.swap(i, i - 1);
+                changed = true;
+            }
+            if changed {
+                self.project.script = join_sections(&sections);
+                self.dirty = true;
+            }
         });
     }
 
@@ -199,6 +360,93 @@ impl App {
         let dir = self.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("AntonCut-Voiceovers"));
         dir.join(format!("voiceover-{stamp}.wav"))
     }
+}
+
+#[derive(Clone)]
+struct ClipScriptMatch {
+    clip_id: retrocut_core::timeline::ClipId,
+    orig_idx: usize,
+    sec_idx: Option<usize>,
+    sub_pos: usize,
+}
+
+fn tokenize_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .map(|w| w.to_ascii_lowercase())
+        .filter(|w| w.len() >= 3)
+        .collect()
+}
+
+fn match_clips_to_sections(
+    project: &retrocut_core::project::Project,
+    sections: &[(String, String)],
+) -> Vec<ClipScriptMatch> {
+    let sec_tokens: Vec<Vec<String>> = sections
+        .iter()
+        .map(|(t, b)| tokenize_words(&format!("{t} {b}")))
+        .collect();
+
+    project
+        .timeline
+        .clips
+        .iter()
+        .enumerate()
+        .map(|(orig_idx, clip)| {
+            let mut clip_tokens: Vec<String> = project
+                .transcripts
+                .get(&clip.media)
+                .map(|words| {
+                    let in_range: Vec<String> = words
+                        .iter()
+                        .filter(|w| w.end >= clip.source_in && w.start <= clip.source_out())
+                        .flat_map(|w| tokenize_words(&w.text))
+                        .collect();
+                    if in_range.is_empty() {
+                        words.iter().flat_map(|w| tokenize_words(&w.text)).collect()
+                    } else {
+                        in_range
+                    }
+                })
+                .unwrap_or_default();
+
+            if clip_tokens.is_empty() {
+                clip_tokens = tokenize_words(&clip.name);
+            }
+
+            let mut best: Option<(usize, usize, usize)> = None; // (sec_idx, hits, earliest_pos)
+            for (si, stoks) in sec_tokens.iter().enumerate() {
+                if stoks.is_empty() || clip_tokens.is_empty() {
+                    continue;
+                }
+                let mut hits = 0usize;
+                let mut earliest = usize::MAX;
+                for cw in &clip_tokens {
+                    if let Some(pos) = stoks.iter().position(|sw| sw == cw) {
+                        hits += 1;
+                        if pos < earliest {
+                            earliest = pos;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let replace = match best {
+                        None => true,
+                        Some((_, best_hits, _)) => hits > best_hits,
+                    };
+                    if replace {
+                        best = Some((si, hits, earliest));
+                    }
+                }
+            }
+
+            ClipScriptMatch {
+                clip_id: clip.id,
+                orig_idx,
+                sec_idx: best.map(|b| b.0),
+                sub_pos: best.map(|b| b.2).unwrap_or(usize::MAX),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
