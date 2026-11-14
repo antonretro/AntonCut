@@ -1091,11 +1091,14 @@ impl App {
                             } else if let Some(&(id, _)) = from.and_then(|pos| story_rects.iter().find(|r| r.1.contains(pos))) {
                                 if let Ok(orig_index) = self.project.timeline.index_of(id) {
                                     let duration = self.project.timeline.clips[orig_index].duration;
+                                    let orig_start = spans_now.iter().find(|s| s.index == orig_index).map_or(Time::ZERO, |s| s.start);
                                     self.tracks.story_drag = Some(tracks::StoryDrag {
                                         id,
                                         orig_index,
                                         target_index: orig_index,
                                         duration,
+                                        start_x: from.map_or(0.0, |p| p.x),
+                                        orig_start,
                                         target_lane: None,
                                         target_pos_time: None,
                                     });
@@ -1166,13 +1169,13 @@ impl App {
                     }
                     if let Some(pos) = resp.interact_pointer_pos() {
                         if let Some(drag) = self.tracks.drag {
-                            let dt = ((pos.x - drag.start_x) / pps) as f64;
                             let over = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
                             let reattach_parent = if !drag.from_a1 && !drag.video && drag.from < 0 && over == Some(tracks::Track::A1) {
                                 self.reattach_target_for(drag.id)
                             } else {
                                 None
                             };
+                            let to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
                             let target_time = if drag.from_a1 {
                                 drag.orig_start
                             } else if let Some(parent_id) = reattach_parent {
@@ -1181,11 +1184,22 @@ impl App {
                                     .find(|s| self.project.timeline.clips[s.index].id == parent_id)
                                     .map_or(drag.orig_start, |s| s.start)
                             } else {
-                                let raw = Time::from_secs((drag.orig_start.secs() + dt).max(0.0));
-                                let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                                snap_place(raw, drag.duration, &points, &mut guide)
+                                const CROSS_TRACK_LOCK_PX: f32 = 32.0;
+                                let cross_track = to.is_some_and(|l| l != drag.from);
+                                let dx = pos.x - drag.start_x;
+                                if cross_track && dx.abs() < CROSS_TRACK_LOCK_PX {
+                                    guide = Some(drag.orig_start.secs());
+                                    drag.orig_start
+                                } else {
+                                    let effective_dx = if cross_track { dx - dx.signum() * CROSS_TRACK_LOCK_PX } else { dx };
+                                    let raw = Time::from_secs((drag.orig_start.secs() + effective_dx as f64 / pps as f64).max(0.0));
+                                    let mut points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                                    if cross_track {
+                                        points.push(drag.orig_start.secs());
+                                    }
+                                    snap_place(raw, drag.duration, &points, &mut guide)
+                                }
                             };
-                            let to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
                             // A clip with a picture can come down onto V1 (or by its sound onto A1),
                             // and a standalone audio clip can move onto Main aud (A1).
                             let onto_main = !drag.from_a1
@@ -1388,8 +1402,18 @@ impl App {
                             let can_lift = self.project.timeline.clip(drag.id).is_some_and(|c| self.has_picture(c.media));
                             if let Some(tracks::Track::Connected(lane)) = track.filter(|_| can_lift) {
                                 let lane = lane.max(1);
-                                let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                                let at = snap_place(time_at(pos.x), drag.duration, &points, &mut guide);
+                                const CROSS_TRACK_LOCK_PX: f32 = 32.0;
+                                let dx = pos.x - drag.start_x;
+                                let at = if dx.abs() < CROSS_TRACK_LOCK_PX {
+                                    guide = Some(drag.orig_start.secs());
+                                    drag.orig_start
+                                } else {
+                                    let effective_dx = dx - dx.signum() * CROSS_TRACK_LOCK_PX;
+                                    let raw = Time::from_secs((drag.orig_start.secs() + effective_dx as f64 / pps as f64).max(0.0));
+                                    let mut points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                                    points.push(drag.orig_start.secs());
+                                    snap_place(raw, drag.duration, &points, &mut guide)
+                                };
                                 drag.target_lane = Some((lane, at));
                                 drag.target_pos_time = None;
                                 self.tracks.story_drag = Some(drag);
@@ -1417,8 +1441,9 @@ impl App {
                                 }
                             } else if self.tool == edit_tools::EditTool::Position {
                                 drag.target_lane = None;
+                                let raw = Time::from_secs((drag.orig_start.secs() + (pos.x - drag.start_x) as f64 / pps as f64).max(0.0));
                                 let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                                let at = snap_place(time_at(pos.x).max(Time::ZERO), drag.duration, &points, &mut guide);
+                                let at = snap_place(raw, drag.duration, &points, &mut guide);
                                 drag.target_pos_time = Some(at);
                                 self.tracks.story_drag = Some(drag);
                                 let (top, h) = row_span(tracks::Track::V1);

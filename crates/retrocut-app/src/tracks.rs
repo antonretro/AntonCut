@@ -382,6 +382,8 @@ pub struct StoryDrag {
     pub orig_index: usize,
     pub target_index: usize,
     pub duration: Time,
+    pub start_x: f32,
+    pub orig_start: Time,
     pub target_lane: Option<(i32, Time)>,
     pub target_pos_time: Option<Time>,
 }
