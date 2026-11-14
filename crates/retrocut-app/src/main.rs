@@ -147,6 +147,8 @@ struct App {
     show_pool: bool,
     /// Text typed in the media pool search box.
     lib_filter: String,
+    /// Media pool layout: true = thumbnail grid, false = compact list.
+    lib_grid: bool,
     /// Thumbnails along each video file (or one for a still), filled in by
     /// the background worker.
     strips: HashMap<MediaId, Vec<Option<egui::TextureHandle>>>,
@@ -312,6 +314,7 @@ fn main() -> eframe::Result {
                 auto_play: false,
                 show_pool: true,
                 lib_filter: String::new(),
+                lib_grid: true,
                 strips: HashMap::new(),
                 waves: HashMap::new(),
                 epoch: 0,
@@ -707,6 +710,42 @@ impl App {
         });
         if new.is_some() {
             self.selected = new;
+        }
+    }
+
+    /// Returns the main-track parent clip ID if `conn_id` is a detached audio clip
+    /// that can be re-attached back onto `Main aud (A1)`.
+    pub(crate) fn reattach_target_for(&self, conn_id: ClipId) -> Option<ClipId> {
+        let tl = &self.project.timeline;
+        let c = tl.connected.iter().find(|c| c.id == conn_id)?;
+        if c.lane >= 0 {
+            return None;
+        }
+        if let Ok(i) = tl.index_of(c.anchor) {
+            let p = &tl.clips[i];
+            if p.audio_detached && p.media == c.media {
+                return Some(p.id);
+            }
+        }
+        None
+    }
+
+    /// Re-attaches a detached connected audio clip back onto its parent clip on `Main aud (A1)`.
+    pub(crate) fn reattach_audio_to_main(&mut self, conn_id: ClipId, parent_id: ClipId) {
+        let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == conn_id).cloned() else {
+            return;
+        };
+        let mut sound = c.sound;
+        sound.mute = false;
+        let ok = self.edit("Re-attached audio to A1", |t| {
+            let i = t.index_of(parent_id)?;
+            t.clips[i].audio_detached = false;
+            t.clips[i].sound = sound;
+            t.remove_connected(conn_id)?;
+            Ok(())
+        });
+        if ok.is_some() {
+            self.selected = Some(parent_id);
         }
     }
 
@@ -1908,7 +1947,20 @@ impl App {
         self.missing_bar(ui, ctx);
         let (mut append, mut select) = (None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("Search").desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                let btn_w = 56.0;
+                let search_w = (ui.available_width() - btn_w - 6.0).max(60.0);
+                ui.add(egui::TextEdit::singleline(&mut self.lib_filter).hint_text("Search").desired_width(search_w));
+                let mode_label = if self.lib_grid { "⊞ Grid" } else { "☰ List" };
+                let tip = if self.lib_grid {
+                    "Showing visual thumbnail grid. Click to switch to compact list"
+                } else {
+                    "Showing compact list. Click to switch to visual thumbnail grid"
+                };
+                if ui.add_sized([btn_w, 22.0], egui::Button::new(egui::RichText::new(mode_label).small())).on_hover_text(tip).clicked() {
+                    self.lib_grid = !self.lib_grid;
+                }
+            });
             ui.add_space(4.0);
             if self.project.media.is_empty() {
                 ui.label(egui::RichText::new("Drop files anywhere to import.\nThen drag a clip onto the timeline, or double-click it to add it at the end.").color(DIM));
@@ -1935,59 +1987,40 @@ impl App {
                         ui.label(egui::RichText::new(items.len().to_string()).size(theme::FONT_SMALL).color(DIM));
                     });
                     ui.add_space(4.0);
+                    let avail = ui.available_width();
+                    let spacing = 6.0;
+                    let cols = ((avail + spacing) / 110.0).floor().max(2.0);
+                    let tile_w = if avail >= 165.0 { ((avail - spacing * (cols - 1.0)) / cols).clamp(76.0, 144.0) } else { avail.max(80.0) };
+                    let thumb_h = (tile_w * 0.56).clamp(48.0, 78.0);
+                    let tile_h = thumb_h + 22.0;
                     ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                        ui.spacing_mut().item_spacing = if self.lib_grid { Vec2::splat(spacing) } else { Vec2::new(0.0, 4.0) };
                         for m in items {
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(124.0, 92.0), Sense::click_and_drag());
-                                if resp.drag_started() {
-                                    resp.dnd_set_drag_payload(tracks::MediaDrag(m.id));
-                                }
-                                if resp.dragged() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                                }
+                            let (tint, icon) = if m.still {
+                                (CLIP_STILL, Icon::Picture)
+                            } else if m.has_video {
+                                (CLIP_VIDEO, Icon::Film)
+                            } else {
+                                (CLIP_AUDIO, Icon::Wave)
+                            };
+                            let poster = self.strips.get(&m.id).and_then(|s| s.iter().flatten().next());
+                            let on = self.lib_selected == Some(m.id);
+                            let resp = if self.lib_grid {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), Sense::click_and_drag());
                                 let p = ui.painter();
-                                let thumb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 70.0));
-                                let (tint, icon) = if m.still {
-                                    (CLIP_STILL, Icon::Picture)
-                                } else if m.has_video {
-                                    (CLIP_VIDEO, Icon::Film)
-                                } else {
-                                    (CLIP_AUDIO, Icon::Wave)
-                                };
+                                let thumb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), thumb_h));
                                 p.rect_filled(thumb, 3.0, tint.linear_multiply(0.22));
-                                let poster = self.strips.get(&m.id).and_then(|s| s.iter().flatten().next());
                                 if let Some(tex) = poster {
                                     paint_cover(p, tex, thumb.shrink(1.0));
                                 } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
-                                    // The whole file's waveform across the tile.
-                                    let body = thumb.shrink2(Vec2::new(6.0, 10.0));
+                                    let body = thumb.shrink2(Vec2::new(6.0, 8.0));
                                     let pps = body.width() / (m.duration.secs() as f32).max(0.01);
                                     paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5));
                                 } else {
-                                    paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
+                                    paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(24.0)), tint.linear_multiply(1.3));
                                 }
-                                let on = self.lib_selected == Some(m.id);
                                 let edge = if on { Stroke::new(2.0_f32, accent()) } else if resp.hovered() { Stroke::new(1.0_f32, Color32::from_gray(120)) } else { Stroke::new(1.0_f32, LINE) };
                                 p.rect_stroke(thumb, 3.0, edge, StrokeKind::Inside);
-                                // While it's being dragged, a copy of the tile follows
-                                // the pointer, so you can see what you're carrying.
-                                if resp.dragged() {
-                                    if let Some(pos) = ui.ctx().pointer_interact_pos() {
-                                        let ghost = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("media-drag")));
-                                        let card = Rect::from_min_size(pos + Vec2::new(14.0, 10.0), Vec2::new(124.0, 70.0));
-                                        ghost.rect_filled(card.expand(1.0), 5.0, Color32::from_black_alpha(140));
-                                        ghost.rect_filled(card, 4.0, tint.linear_multiply(0.35));
-                                        if let Some(tex) = poster {
-                                            paint_cover(&ghost, tex, card.shrink(2.0));
-                                        } else {
-                                            paint_icon(&ghost, icon, Rect::from_center_size(card.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
-                                        }
-                                        ghost.rect_stroke(card, 4.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
-                                        let label = Rect::from_min_max(Pos2::new(card.left(), card.bottom() - 18.0), card.right_bottom());
-                                        ghost.rect_filled(label, 0.0, Color32::from_black_alpha(170));
-                                        ghost.with_clip_rect(label).text(label.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, &m.name, FontId::proportional(11.0), Color32::WHITE);
-                                    }
-                                }
                                 p.rect_filled(
                                     Rect::from_min_max(thumb.right_bottom() - Vec2::new(57.0, 18.0), thumb.right_bottom() - Vec2::new(2.0, 2.0)),
                                     2.0,
@@ -1996,7 +2029,7 @@ impl App {
                                 p.text(thumb.right_bottom() - Vec2::new(5.0, 4.0), Align2::RIGHT_BOTTOM, m.duration.timecode(), FontId::monospace(10.0), Color32::WHITE);
                                 if self.x.is_missing(m.id) {
                                     p.rect_filled(thumb, 3.0, Color32::from_rgba_unmultiplied(110, 18, 18, 215));
-                                    p.text(thumb.center(), Align2::CENTER_CENTER, "MISSING", FontId::proportional(12.0), Color32::WHITE);
+                                    p.text(thumb.center(), Align2::CENTER_CENTER, "MISSING", FontId::proportional(11.0), Color32::WHITE);
                                 }
                                 if m.vfr {
                                     p.text(thumb.left_top() + Vec2::new(5.0, 4.0), Align2::LEFT_TOP, "VFR", FontId::proportional(9.5), Color32::from_rgb(255, 200, 80));
@@ -2008,20 +2041,92 @@ impl App {
                                     FontId::proportional(11.0),
                                     if on { Color32::WHITE } else { TEXT },
                                 );
-                                if resp.clicked() {
-                                    select = Some(m.id);
+                                resp
+                            } else {
+                                let row_w = avail.max(120.0);
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 38.0), Sense::click_and_drag());
+                                let p = ui.painter();
+                                let row_bg = if on { BG2 } else if resp.hovered() { BG1 } else { Color32::TRANSPARENT };
+                                if row_bg != Color32::TRANSPARENT {
+                                    p.rect_filled(rect, 3.0, row_bg);
                                 }
-                                if resp.double_clicked() {
-                                    append = Some(m.id);
+                                if on {
+                                    p.rect_stroke(rect, 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
                                 }
-                                let mut tip = m.path.display().to_string();
-                                if m.has_video {
-                                    tip += &format!("\n{}×{}", m.width, m.height);
-                                    if !m.still {
-                                        tip += &format!("  {:.2} fps{}", m.fps, if m.vfr { " (variable)" } else { "" });
+                                let thumb = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(48.0, 30.0));
+                                p.rect_filled(thumb, 2.0, tint.linear_multiply(0.22));
+                                if let Some(tex) = poster {
+                                    paint_cover(p, tex, thumb.shrink(1.0));
+                                } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
+                                    let body = thumb.shrink2(Vec2::new(3.0, 4.0));
+                                    let pps = body.width() / (m.duration.secs() as f32).max(0.01);
+                                    paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5));
+                                } else {
+                                    paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(16.0)), tint.linear_multiply(1.3));
+                                }
+                                if self.x.is_missing(m.id) {
+                                    p.rect_filled(thumb, 2.0, Color32::from_rgba_unmultiplied(110, 18, 18, 215));
+                                }
+                                let text_rect = Rect::from_min_max(Pos2::new(thumb.right() + 8.0, rect.top() + 3.0), Pos2::new(rect.right() - 58.0, rect.bottom() - 3.0));
+                                p.with_clip_rect(text_rect).text(
+                                    text_rect.left_top(),
+                                    Align2::LEFT_TOP,
+                                    &m.name,
+                                    FontId::proportional(11.5),
+                                    if on { Color32::WHITE } else { TEXT },
+                                );
+                                let sub = if m.has_video && !m.still {
+                                    format!("{}×{} · {:.0}fps", m.width, m.height, m.fps)
+                                } else if m.still {
+                                    format!("{}×{} · Image", m.width, m.height)
+                                } else {
+                                    m.codec.clone()
+                                };
+                                p.with_clip_rect(text_rect).text(
+                                    Pos2::new(text_rect.left(), text_rect.top() + 16.0),
+                                    Align2::LEFT_TOP,
+                                    sub,
+                                    FontId::proportional(9.5),
+                                    DIM,
+                                );
+                                p.text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, m.duration.timecode(), FontId::monospace(10.0), DIM);
+                                resp
+                            };
+                            if resp.drag_started() {
+                                resp.dnd_set_drag_payload(tracks::MediaDrag(m.id));
+                            }
+                            if resp.dragged() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                                    let ghost = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("media-drag")));
+                                    let card = Rect::from_min_size(pos + Vec2::new(14.0, 10.0), Vec2::new(124.0, 70.0));
+                                    ghost.rect_filled(card.expand(1.0), 5.0, Color32::from_black_alpha(140));
+                                    ghost.rect_filled(card, 4.0, tint.linear_multiply(0.35));
+                                    if let Some(tex) = poster {
+                                        paint_cover(&ghost, tex, card.shrink(2.0));
+                                    } else {
+                                        paint_icon(&ghost, icon, Rect::from_center_size(card.center(), Vec2::splat(26.0)), tint.linear_multiply(1.3));
                                     }
+                                    ghost.rect_stroke(card, 4.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                    let label = Rect::from_min_max(Pos2::new(card.left(), card.bottom() - 18.0), card.right_bottom());
+                                    ghost.rect_filled(label, 0.0, Color32::from_black_alpha(170));
+                                    ghost.with_clip_rect(label).text(label.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, &m.name, FontId::proportional(11.0), Color32::WHITE);
                                 }
-                                resp.on_hover_text(format!("{tip}\n{}", m.codec));
+                            }
+                            if resp.clicked() {
+                                select = Some(m.id);
+                            }
+                            if resp.double_clicked() {
+                                append = Some(m.id);
+                            }
+                            let mut tip = m.path.display().to_string();
+                            if m.has_video {
+                                tip += &format!("\n{}×{}", m.width, m.height);
+                                if !m.still {
+                                    tip += &format!("  {:.2} fps{}", m.fps, if m.vfr { " (variable)" } else { "" });
+                                }
+                            }
+                            resp.on_hover_text(format!("{tip}\n{}", m.codec));
                         }
                     });
                     ui.add_space(10.0);

@@ -167,6 +167,24 @@ impl App {
         p.circle_filled(Pos2::new(cut_x, top + 4.0), 5.0, accent());
     }
 
+    /// FCPX-style yellow `[ ]` brackets straddling the cut when dragging a transition onto it.
+    pub(crate) fn paint_cut_brackets(&self, p: &egui::Painter, cut_x: f32, top: f32, bottom: f32) {
+        let gold = Color32::from_rgb(255, 214, 48);
+        let stroke = Stroke::new(2.5_f32, gold);
+        let gap = 3.0;
+        let arm = 6.0;
+        let lx = cut_x - gap;
+        let rx = cut_x + gap;
+        // Left bracket `]`
+        p.line_segment([Pos2::new(lx - arm, top + 2.0), Pos2::new(lx, top + 2.0)], stroke);
+        p.line_segment([Pos2::new(lx, top + 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
+        p.line_segment([Pos2::new(lx - arm, bottom - 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
+        // Right bracket `[`
+        p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx + arm, top + 2.0)], stroke);
+        p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx, bottom - 2.0)], stroke);
+        p.line_segment([Pos2::new(rx, bottom - 2.0), Pos2::new(rx + arm, bottom - 2.0)], stroke);
+    }
+
     /// The selected transition's controls in the timeline tool strip, on
     /// the pages without the Inspector.
     pub(crate) fn transition_controls(&mut self, ui: &mut egui::Ui) {
@@ -334,12 +352,24 @@ impl App {
                                     if self.t.hover_since.as_ref().is_none_or(|(k, _)| k != kind) {
                                         self.t.hover_since = Some((kind.to_string(), now));
                                     }
+                                    ui.painter().rect_stroke(
+                                        Rect::from_min_size(resp.rect.min, Vec2::new(100.0, 56.0)),
+                                        3.0,
+                                        Stroke::new(1.5_f32, accent()),
+                                        StrokeKind::Inside,
+                                    );
                                     ui.ctx().request_repaint();
                                 }
                                 if resp.double_clicked() {
                                     apply = Some(kind.to_string());
+                                } else if resp.clicked() {
+                                    if self.project.timeline.cut_near(self.playhead).is_none() {
+                                        self.status = "A transition needs a cut between two clips — split a clip (B) or add another clip first.".into();
+                                    } else {
+                                        self.status = format!("{name}: drag onto a cut on the timeline, or double-click to apply to the nearest cut.");
+                                    }
                                 }
-                                resp.on_hover_text(format!("{name}\nDrag onto a cut, or double-click"));
+                                resp.on_hover_text(format!("{name}\nDrag onto a cut between two clips, or double-click"));
                             }
                         });
                         ui.add_space(2.0);

@@ -504,6 +504,9 @@ impl App {
         for row in 0..layout.rows() {
             let Some(track) = layout.track(row) else { continue };
             let th = layout.track_height(track);
+            if th <= 0.0 {
+                continue;
+            }
             let r = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, th));
             p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0_f32, LINE));
             let toggles = toggles_for(track);

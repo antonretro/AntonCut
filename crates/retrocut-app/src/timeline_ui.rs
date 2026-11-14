@@ -178,6 +178,16 @@ impl App {
                     if tool_text(ui, "Snap", on).on_hover_text(tip).clicked() {
                         self.toggle_snapping();
                     }
+                    ui.add_space(4.0);
+                    let sub_on = self.tracks.integrated_audio;
+                    let sub_tip = if sub_on {
+                        "Integrated audio sublayer is ON (FCPX style): clip audio is tucked into the bottom of each video clip. Click to show separate A1 / A2+ rows"
+                    } else {
+                        "Integrated audio sublayer is OFF: clip audio is shown on separate A1 / A2+ rows. Click to tuck audio inside video clips"
+                    };
+                    if tool_text(ui, "Sublayer", sub_on).on_hover_text(sub_tip).clicked() {
+                        self.tracks.integrated_audio = !self.tracks.integrated_audio;
+                    }
                 });
             });
         });
@@ -629,7 +639,8 @@ impl App {
                         } else {
                             CLIP_VIDEO
                         };
-                        for (track, show, fill) in [(tracks::Track::V1, video, picture_fill), (tracks::Track::A1, audio && !c.audio_detached, CLIP_AUDIO)] {
+                        let integrated = self.tracks.integrated_audio && video && audio && !c.audio_detached;
+                        for (track, show, fill) in [(tracks::Track::V1, video, picture_fill), (tracks::Track::A1, audio && !c.audio_detached && !integrated, CLIP_AUDIO)] {
                             if show {
                                 let picture = track == tracks::Track::V1;
                                 let fill = self.track_fill(track, fill);
@@ -653,8 +664,30 @@ impl App {
                                 }
                                 let body = clip_body(rect);
                                 if picture {
+                                    let (video_body, wave_strip) = if integrated {
+                                        let sub_h = (body.height() * 0.30).clamp(8.0, 22.0);
+                                        let vb = Rect::from_min_max(body.min, Pos2::new(body.max.x, (body.max.y - sub_h).max(body.min.y)));
+                                        let ws = Rect::from_min_max(Pos2::new(body.min.x, body.max.y - sub_h), body.max);
+                                        (vb, Some(ws))
+                                    } else {
+                                        (body, None)
+                                    };
                                     if let Some(strip) = self.strips.get(&c.media) {
-                                        paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                                        paint_filmstrip(&p, video_body, view, strip, c.source_in.secs(), secs, pps);
+                                    }
+                                    if let Some(ws) = wave_strip {
+                                        let sub_fill = CLIP_AUDIO.linear_multiply(if c.sound.mute { 0.35 } else { 0.85 });
+                                        p.rect_filled(ws, 0.0, sub_fill);
+                                        p.line_segment([ws.left_top(), ws.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(20, 74, 52)));
+                                        if !c.sound.mute {
+                                            if let Some(peaks) = self.waves.get(&c.media) {
+                                                paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE);
+                                            }
+                                        }
+                                        if !c.sound.is_neutral() {
+                                            sound_marks(ws, &c.sound);
+                                        }
+                                        a1_detach_rects.push((c.id, ws, s.start, c.duration));
                                     }
                                     if is_freeze {
                                         paint_freeze_area(rect, c.duration.secs(), on);
@@ -735,9 +768,32 @@ impl App {
                         }
                         let body = clip_body(rect);
                         if above {
+                            let has_audio = m.is_some_and(|m| m.has_audio);
+                            let integrated_conn = self.tracks.integrated_audio && has_audio;
+                            let (video_body, wave_strip) = if integrated_conn {
+                                let sub_h = (body.height() * 0.30).clamp(8.0, 22.0);
+                                let vb = Rect::from_min_max(body.min, Pos2::new(body.max.x, (body.max.y - sub_h).max(body.min.y)));
+                                let ws = Rect::from_min_max(Pos2::new(body.min.x, body.max.y - sub_h), body.max);
+                                (vb, Some(ws))
+                            } else {
+                                (body, None)
+                            };
                             if let Some(strip) = self.strips.get(&c.media) {
                                 let secs = m.map_or(0.0, |m| m.duration.secs());
-                                paint_filmstrip(&p, body, view, strip, c.source_in.secs(), secs, pps);
+                                paint_filmstrip(&p, video_body, view, strip, c.source_in.secs(), secs, pps);
+                            }
+                            if let Some(ws) = wave_strip {
+                                let sub_fill = CLIP_AUDIO.linear_multiply(if c.sound.mute { 0.35 } else { 0.85 });
+                                p.rect_filled(ws, 0.0, sub_fill);
+                                p.line_segment([ws.left_top(), ws.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(20, 74, 52)));
+                                if !c.sound.mute {
+                                    if let Some(peaks) = self.waves.get(&c.media) {
+                                        paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE);
+                                    }
+                                }
+                                if !c.sound.is_neutral() {
+                                    sound_marks(ws, &c.sound);
+                                }
                             }
                             if is_freeze {
                                 paint_freeze_area(rect, c.duration.secs(), on);
@@ -818,6 +874,7 @@ impl App {
                         if let Some(pos) = ui.ctx().pointer_hover_pos() {
                             if let Some((_, cut)) = self.project.timeline.cut_near(time_at(pos.x)) {
                                 self.paint_drop_target(&p, x_of(cut), rows_top, rows_top + layout.height());
+                                self.paint_cut_brackets(&p, x_of(cut), v1_top, v1_top + v1_h);
                             }
                         }
                     } else if resp.dnd_hover_payload::<fx_ui::Dragged>().is_some() {
@@ -915,6 +972,7 @@ impl App {
                                             to: None,
                                             sound_part: false,
                                             to_main: None,
+                                            to_a1: None,
                                         });
                                         if !self.tracks.multi.contains(&id) {
                                             self.click_clip(Some(id), false);
@@ -938,6 +996,7 @@ impl App {
                                     to: None,
                                     sound_part: false,
                                     to_main: None,
+                                    to_a1: None,
                                 });
                                 if !self.tracks.multi.contains(&id) {
                                     self.click_clip(Some(id), false);
@@ -961,6 +1020,7 @@ impl App {
                                             to: None,
                                             sound_part: true,
                                             to_main: None,
+                                            to_a1: None,
                                         });
                                         if !self.tracks.multi.contains(&id) {
                                             self.click_clip(Some(id), false);
@@ -1042,22 +1102,43 @@ impl App {
                             }
                         }
                     }
-                    if let (Some(drag), Some(pos)) = (&mut self.tracks.drag, resp.interact_pointer_pos()) {
-                        let dt = ((pos.x - drag.start_x) / pps) as f64;
-                        drag.target_time = if drag.from_a1 {
-                            drag.orig_start
-                        } else {
-                            let raw = Time::from_secs((drag.orig_start.secs() + dt).max(0.0));
-                            let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                            snap_place(raw, drag.duration, &points, &mut guide)
-                        };
-                        drag.to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
-                        // A clip with a picture can come down onto the main
-                        // track: by its picture onto V1, or by its sound onto A1.
-                        let over = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
-                        let onto_main = !drag.from_a1
-                            && ((drag.video && over == Some(tracks::Track::V1)) || (drag.sound_part && over == Some(tracks::Track::A1)));
-                        drag.to_main = onto_main.then(|| insert_spot(pos.x).0);
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        if let Some(drag) = self.tracks.drag {
+                            let dt = ((pos.x - drag.start_x) / pps) as f64;
+                            let over = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r));
+                            let reattach_parent = if !drag.from_a1 && !drag.video && drag.from < 0 && over == Some(tracks::Track::A1) {
+                                self.reattach_target_for(drag.id)
+                            } else {
+                                None
+                            };
+                            let target_time = if drag.from_a1 {
+                                drag.orig_start
+                            } else if let Some(parent_id) = reattach_parent {
+                                spans_now
+                                    .iter()
+                                    .find(|s| self.project.timeline.clips[s.index].id == parent_id)
+                                    .map_or(drag.orig_start, |s| s.start)
+                            } else {
+                                let raw = Time::from_secs((drag.orig_start.secs() + dt).max(0.0));
+                                let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
+                                snap_place(raw, drag.duration, &points, &mut guide)
+                            };
+                            let to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
+                            // A clip with a picture can come down onto V1 (or by its sound onto A1),
+                            // and a standalone audio clip can move onto Main aud (A1).
+                            let onto_main = !drag.from_a1
+                                && reattach_parent.is_none()
+                                && ((drag.video && over == Some(tracks::Track::V1))
+                                    || (drag.sound_part && over == Some(tracks::Track::A1))
+                                    || (!drag.video && drag.from < 0 && over == Some(tracks::Track::A1)));
+                            let to_main = onto_main.then(|| insert_spot(pos.x).0);
+                            if let Some(d) = &mut self.tracks.drag {
+                                d.target_time = target_time;
+                                d.to = to;
+                                d.to_a1 = reattach_parent;
+                                d.to_main = to_main;
+                            }
+                        }
                     }
                     if let Some(drag) = self.tracks.drag {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -1067,10 +1148,14 @@ impl App {
                             let (a1_top, a1_h) = row_span(tracks::Track::A1);
                             self.paint_drop_target(&p, x, top, a1_top + a1_h);
                         }
-                        let target_track = match drag.to {
-                            Some(l) => tracks::Track::Connected(l),
-                            None if drag.from_a1 => tracks::Track::A1,
-                            None => tracks::Track::Connected(drag.from),
+                        let target_track = if drag.to_a1.is_some() {
+                            tracks::Track::A1
+                        } else {
+                            match drag.to {
+                                Some(l) => tracks::Track::Connected(l),
+                                None if drag.from_a1 => tracks::Track::A1,
+                                None => tracks::Track::Connected(drag.from),
+                            }
                         };
                         let (top, h) = row_span(target_track);
                         let ghost = Rect::from_min_max(
@@ -1107,7 +1192,9 @@ impl App {
                         }
                         if !resp.dragged() {
                             self.tracks.drag = None;
-                            if let Some(index) = drag.to_main {
+                            if let Some(parent_id) = drag.to_a1 {
+                                self.reattach_audio_to_main(drag.id, parent_id);
+                            } else if let Some(index) = drag.to_main {
                                 let len = self.project.timeline.connected.iter().find(|c| c.id == drag.id).and_then(|c| self.project.media(c.media)).map_or(drag.duration, Self::media_len);
                                 if let Some(new) = self.edit("Moved to the main track", |t| t.move_connected_to_storyline(drag.id, index, len)) {
                                     self.selected = Some(new);
@@ -1323,8 +1410,9 @@ impl App {
                         }
                     } else if let Some(dropped) = resp.dnd_release_payload::<transitions_ui::Dragged>() {
                         let at = ui.ctx().pointer_latest_pos().map_or(self.playhead, |pos| time_at(pos.x));
-                        if let Some((clip, _)) = self.project.timeline.cut_near(at) {
-                            self.apply_transition(clip, &dropped.0);
+                        match self.project.timeline.cut_near(at) {
+                            Some((clip, _)) => self.apply_transition(clip, &dropped.0),
+                            None => self.status = "A transition needs a cut between two clips — split a clip (B) or add another clip first.".into(),
                         }
                     } else if let Some(id) = section_hit {
                         self.jump_to_group(id, resp.double_clicked());
@@ -1420,28 +1508,43 @@ impl App {
                         }
                     }
 
-                    // DaVinci-style skimming: hovering over clips shows a faded white line and previews that frame.
+                    // Individual clip skimming (FCPX-style): hovering over a clip shows
+                    // the skimmer line confined to that clip's height and previews its frame.
                     let can_skim = !self.player.is_playing()
                         && self.trim_drag.is_none()
                         && self.tracks.drag.is_none()
                         && self.tracks.story_drag.is_none()
                         && !resp.dragged();
-                    let skim_pos = if can_skim {
-                        ui.ctx().pointer_hover_pos().filter(|pos| {
-                            rows_view.contains(*pos)
-                                && (story_rects.iter().any(|(_, r)| r.contains(*pos))
-                                    || conn_rects.iter().any(|(_, r, ..)| r.contains(*pos)))
-                        })
+                    let skim_hit = if can_skim {
+                        ui.ctx()
+                            .pointer_hover_pos()
+                            .filter(|pos| rows_view.contains(*pos))
+                            .and_then(|pos| {
+                                conn_rects
+                                    .iter()
+                                    .find(|(_, r, ..)| r.contains(pos))
+                                    .map(|(_, r, ..)| (pos, *r))
+                                    .or_else(|| {
+                                        story_rects
+                                            .iter()
+                                            .find(|(_, r)| r.contains(pos))
+                                            .map(|(_, r)| (pos, *r))
+                                    })
+                            })
                     } else {
                         None
                     };
-                    if let Some(pos) = skim_pos {
+                    if let Some((pos, clip_rect)) = skim_hit {
                         let t = time_at(pos.x).clamp(Time::ZERO, self.project.timeline.duration());
                         self.skim = Some(t);
                         let sx = pos.x.round() + 0.5;
                         p.line_segment(
-                            [Pos2::new(sx, band_top + 10.0), Pos2::new(sx, resp.rect.max.y)],
-                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 115)),
+                            [Pos2::new(sx, clip_rect.top()), Pos2::new(sx, clip_rect.bottom())],
+                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 195)),
+                        );
+                        p.line_segment(
+                            [Pos2::new(sx, band_top + 10.0), Pos2::new(sx, band_top + 22.0)],
+                            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 140)),
                         );
                     } else {
                         self.skim = None;

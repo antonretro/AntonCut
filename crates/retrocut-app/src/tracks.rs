@@ -91,6 +91,8 @@ pub struct Layout {
     subs: [u8; MAX_TRACK_ROWS],
     /// Vertical height multiplier (default 1.0; adjustable via the timeline Height slider).
     pub scale: f32,
+    /// When true (FCPX-style integrated audio sublayer), `A1` is collapsed to 0 height.
+    pub hide_a1: bool,
 }
 
 /// The rows needed for these lanes (as drawn, see `shown_lane`), plus one
@@ -104,7 +106,7 @@ pub fn layout(lanes: impl IntoIterator<Item = i32>, extra_video: i32, extra_audi
     }
     let above = top.max((top + 1 + extra_video.max(0)).min(CAP));
     let below = (-bottom).max((-bottom + 1 + extra_audio.max(0)).min(CAP));
-    Layout { above, below, subs: [0; MAX_TRACK_ROWS], scale: 1.0 }
+    Layout { above, below, subs: [0; MAX_TRACK_ROWS], scale: 1.0, hide_a1: false }
 }
 
 impl Layout {
@@ -137,7 +139,19 @@ impl Layout {
         self
     }
 
+    /// Hides the separate `A1` row when integrated FCPX-style clip audio sublayers are used.
+    pub fn with_hide_a1(mut self, hide: bool) -> Layout {
+        self.hide_a1 = hide;
+        self
+    }
+
     pub fn track_height(self, track: Track) -> f32 {
+        if self.hide_a1 && track == Track::A1 {
+            return 0.0;
+        }
+        if self.hide_a1 && track == Track::V1 {
+            return 56.0 * self.scale;
+        }
         track.height() * self.scale
     }
 
@@ -295,6 +309,8 @@ pub struct LaneDrag {
     pub sound_part: bool,
     /// Dropped onto the main track: the storyline position it would go to.
     pub to_main: Option<usize>,
+    /// Dropped onto `Main aud (A1)` to re-attach detached audio to its storyline clip.
+    pub to_a1: Option<ClipId>,
 }
 
 /// Where the sound of each clip above the main track is drawn: on the
@@ -412,6 +428,8 @@ pub struct State {
     pub key_drag: Option<crate::sublayers::KeyDrag>,
     /// A track name being retyped on its header: (short name, text so far).
     pub renaming: Option<(String, String)>,
+    /// FCPX-style integrated audio sublayer at the bottom of video clips (default true).
+    pub integrated_audio: bool,
     /// A caption being retyped on the Captions sub-layer: (its line, text so far).
     pub caption_edit: Option<(retrocut_core::captions::Line, String)>,
 }
@@ -435,6 +453,7 @@ impl Default for State {
             lanes_view: None,
             key_drag: None,
             renaming: None,
+            integrated_audio: true,
             caption_edit: None,
         }
     }
@@ -464,7 +483,12 @@ impl App {
         }
         let mut lanes: Vec<i32> = self.project.timeline.connected.iter().map(|c| shown_lane(c.lane, self.has_picture(c.media))).collect();
         lanes.extend(self.sound_parts().into_iter().map(|(_, lane)| lane));
-        let base = layout(lanes, self.tracks.extra_video, self.tracks.extra_audio).with_scale(self.tracks.height_scale);
+        let has_audio_only_story = self.project.timeline.clips.iter().any(|c| {
+            self.project.media(c.media).is_some_and(|m| !m.has_video && m.has_audio)
+        });
+        let base = layout(lanes, self.tracks.extra_video, self.tracks.extra_audio)
+            .with_scale(self.tracks.height_scale)
+            .with_hide_a1(self.tracks.integrated_audio && !has_audio_only_story);
         // Open sub-layers add their rows under their tracks.
         self.open_sublayers(base).iter().fold(base, |l, (track, rows)| l.with_subs(*track, rows.len()))
     }
@@ -472,6 +496,9 @@ impl App {
     /// The row each clip above the main track shows its sound on (see
     /// `sound_rows`). Only clips whose file has sound that isn't muted.
     pub(crate) fn sound_parts(&self) -> Vec<(ClipId, i32)> {
+        if self.tracks.integrated_audio {
+            return Vec::new();
+        }
         let tl = &self.project.timeline;
         let mut pictures = Vec::new();
         let mut sounds = Vec::new();
@@ -590,6 +617,30 @@ impl App {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
+                let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
+                if is_conn_freeze {
+                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
+                        let max_len = Time::from_secs(24.0 * 3600.0);
+                        for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
+                            if ui.button(format!("{secs:.0}s")).clicked() {
+                                self.edit(&format!("Freeze duration {secs:.0}s"), |t| {
+                                    let cur = t.connected.iter().find(|c| c.id == id).map(|c| c.duration).unwrap_or(Time::ZERO);
+                                    t.trim_connected_end(id, Time::from_secs(secs) - cur, max_len)
+                                });
+                                done = true;
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("+1.0s longer").clicked() {
+                            self.edit("Extended freeze (+1s)", |t| t.trim_connected_end(id, Time::from_secs(1.0), max_len));
+                            done = true;
+                        }
+                        if ui.button("-0.5s shorter").clicked() {
+                            self.edit("Shortened freeze (-0.5s)", |t| t.trim_connected_end(id, Time::from_secs(-0.5), max_len));
+                            done = true;
+                        }
+                    });
+                }
                 if ui.button("Delete   Del").clicked() {
                     self.delete_selected();
                     done = true;
@@ -609,6 +660,30 @@ impl App {
                         done = true;
                     }
                 }
+                let is_freeze = self.project.timeline.clip(id).is_some_and(|c| c.name.starts_with("❄ "));
+                if is_freeze {
+                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
+                        for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
+                            if ui.button(format!("{secs:.0}s")).clicked() {
+                                self.edit(&format!("Freeze duration {secs:.0}s"), |t| {
+                                    let i = t.index_of(id)?;
+                                    let delta = Time::from_secs(secs) - t.clips[i].duration;
+                                    t.trim_end(id, delta)
+                                });
+                                done = true;
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("+1.0s longer").clicked() {
+                            self.edit("Extended freeze (+1s)", |t| t.trim_end(id, Time::from_secs(1.0)));
+                            done = true;
+                        }
+                        if ui.button("-0.5s shorter").clicked() {
+                            self.edit("Shortened freeze (-0.5s)", |t| t.trim_end(id, Time::from_secs(-0.5)));
+                            done = true;
+                        }
+                    });
+                }
                 let cut = self.project.timeline.cut_near(at).map(|(clip, _)| clip);
                 let dissolve = ui.add_enabled(cut.is_some(), egui::Button::new("Add a cross dissolve")).on_hover_text("On the cut nearest where you clicked");
                 if dissolve.clicked() {
@@ -616,6 +691,25 @@ impl App {
                         self.apply_transition(clip, DEFAULT_KIND);
                     }
                     done = true;
+                }
+                if let Some(clip) = cut {
+                    ui.menu_button("Add transition at cut ▸", |ui| {
+                        for &(kind, label) in [
+                            ("fade", "Cross Dissolve"),
+                            ("fadeblack", "Dip to Black"),
+                            ("fadewhite", "Dip to White"),
+                            ("wipeleft", "Wipe Left"),
+                            ("wiperight", "Wipe Right"),
+                            ("slideleft", "Slide Left"),
+                            ("zoomin", "Zoom In"),
+                            ("pixelize", "Pixelize"),
+                        ].iter() {
+                            if ui.button(label).clicked() {
+                                self.apply_transition(clip, kind);
+                                done = true;
+                            }
+                        }
+                    });
                 }
                 let several = self.selection().len() > 1;
                 let group = if several { "Group the selected clips   G" } else { "Group into a section   G" };
@@ -666,6 +760,30 @@ impl App {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
+                let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
+                if is_conn_freeze {
+                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
+                        let max_len = Time::from_secs(24.0 * 3600.0);
+                        for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
+                            if ui.button(format!("{secs:.0}s")).clicked() {
+                                self.edit(&format!("Freeze duration {secs:.0}s"), |t| {
+                                    let cur = t.connected.iter().find(|c| c.id == id).map(|c| c.duration).unwrap_or(Time::ZERO);
+                                    t.trim_connected_end(id, Time::from_secs(secs) - cur, max_len)
+                                });
+                                done = true;
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("+1.0s longer").clicked() {
+                            self.edit("Extended freeze (+1s)", |t| t.trim_connected_end(id, Time::from_secs(1.0), max_len));
+                            done = true;
+                        }
+                        if ui.button("-0.5s shorter").clicked() {
+                            self.edit("Shortened freeze (-0.5s)", |t| t.trim_connected_end(id, Time::from_secs(-0.5), max_len));
+                            done = true;
+                        }
+                    });
+                }
                 if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {
                     self.copy_attributes(id);
                     done = true;
@@ -695,6 +813,12 @@ impl App {
                     }
                     if ui.button("Delete audio only (keep video)").on_hover_text("Removes the audio from this video clip while keeping the video").clicked() {
                         self.delete_connected_audio(id);
+                        done = true;
+                    }
+                }
+                if let Some(parent_id) = self.reattach_target_for(id) {
+                    if ui.button("Re-attach audio to Main (A1)").on_hover_text("Moves this detached audio clip back onto Main aud (A1) with its video").clicked() {
+                        self.reattach_audio_to_main(id, parent_id);
                         done = true;
                     }
                 }
