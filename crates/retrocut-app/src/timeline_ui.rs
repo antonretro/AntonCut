@@ -844,7 +844,11 @@ impl App {
                                             sound_part: false,
                                             to_main: None,
                                         });
-                                        self.click_clip(Some(id), false);
+                                        if !self.tracks.multi.contains(&id) {
+                                            self.click_clip(Some(id), false);
+                                        } else {
+                                            self.selected = Some(id);
+                                        }
                                         self.t.selected = None;
                                         self.ti.selected = None;
                                     }
@@ -863,7 +867,11 @@ impl App {
                                     sound_part: false,
                                     to_main: None,
                                 });
-                                self.click_clip(Some(id), false);
+                                if !self.tracks.multi.contains(&id) {
+                                    self.click_clip(Some(id), false);
+                                } else {
+                                    self.selected = Some(id);
+                                }
                                 self.t.selected = None;
                                 self.ti.selected = None;
                             } else if let Some(&(id, _, row)) = from.and_then(|pos| sound_rects.iter().find(|r| r.1.contains(pos))) {
@@ -882,7 +890,11 @@ impl App {
                                             sound_part: true,
                                             to_main: None,
                                         });
-                                        self.click_clip(Some(id), false);
+                                        if !self.tracks.multi.contains(&id) {
+                                            self.click_clip(Some(id), false);
+                                        } else {
+                                            self.selected = Some(id);
+                                        }
                                         self.t.selected = None;
                                         self.ti.selected = None;
                                     }
@@ -898,7 +910,11 @@ impl App {
                                         target_lane: None,
                                         target_pos_time: None,
                                     });
-                                    self.click_clip(Some(id), false);
+                                    if !self.tracks.multi.contains(&id) {
+                                        self.click_clip(Some(id), false);
+                                    } else {
+                                        self.selected = Some(id);
+                                    }
                                     self.t.selected = None;
                                     self.ti.selected = None;
                                 }
@@ -991,6 +1007,32 @@ impl App {
                         ).shrink2(Vec2::new(0.5, 2.0));
                         p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
                         p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                        let delta_secs = drag.target_time.secs() - drag.orig_start.secs();
+                        let multi_conn = self.tracks.multi.len() > 1
+                            && self.tracks.multi.contains(&drag.id)
+                            && !drag.from_a1
+                            && !drag.sound_part;
+                        if multi_conn {
+                            for &cid in &self.tracks.multi {
+                                if cid == drag.id {
+                                    continue;
+                                }
+                                if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
+                                    if let Some(orig_s) = self.project.timeline.connected_start(c) {
+                                        let shifted = Time::from_secs((orig_s.secs() + delta_secs).max(0.0));
+                                        let video = self.has_picture(c.media) && c.lane >= 0;
+                                        let lane = tracks::shown_lane(c.lane, video);
+                                        let (m_top, m_h) = row_span(tracks::Track::Connected(lane));
+                                        let m_ghost = Rect::from_min_max(
+                                            Pos2::new(x_of(shifted), m_top),
+                                            Pos2::new(x_of(shifted + c.duration), m_top + m_h),
+                                        ).shrink2(Vec2::new(0.5, 2.0));
+                                        p.rect_filled(m_ghost, 3.0, accent().linear_multiply(0.15));
+                                        p.rect_stroke(m_ghost, 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
+                                    }
+                                }
+                            }
+                        }
                         if !resp.dragged() {
                             self.tracks.drag = None;
                             if let Some(index) = drag.to_main {
@@ -1003,12 +1045,32 @@ impl App {
                                     self.detach_audio_to_lane(drag.id, to);
                                 }
                             } else if drag.sound_part {
-                                let time_changed = (drag.target_time.secs() - drag.orig_start.secs()).abs() > 0.01;
+                                let time_changed = delta_secs.abs() > 0.01;
                                 if time_changed || drag.to.is_some() {
                                     self.detach_connected_audio(drag.id, drag.to, Some(drag.target_time));
                                 }
+                            } else if multi_conn && delta_secs.abs() > 0.01 {
+                                let mut moves: Vec<(ClipId, Time)> = Vec::new();
+                                for &cid in &self.tracks.multi {
+                                    if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
+                                        if let Some(orig_s) = self.project.timeline.connected_start(c) {
+                                            let new_s = Time::from_secs((orig_s.secs() + delta_secs).max(0.0));
+                                            moves.push((cid, new_s));
+                                        }
+                                    }
+                                }
+                                if !moves.is_empty() {
+                                    let count = moves.len();
+                                    self.edit(&format!("Moved {count} clips"), |t| {
+                                        for &(cid, new_t) in &moves {
+                                            let lane_to = if cid == drag.id { drag.to } else { None };
+                                            let _ = t.move_connected(cid, new_t, lane_to);
+                                        }
+                                        Ok(())
+                                    });
+                                }
                             } else {
-                                let time_changed = (drag.target_time.secs() - drag.orig_start.secs()).abs() > 0.01;
+                                let time_changed = delta_secs.abs() > 0.01;
                                 if time_changed || drag.to.is_some() {
                                     self.edit("Moved clip", |t| t.move_connected(drag.id, drag.target_time, drag.to));
                                 }

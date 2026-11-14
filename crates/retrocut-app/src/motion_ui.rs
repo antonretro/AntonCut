@@ -145,29 +145,41 @@ impl App {
         let mut outline = corners.clone();
         outline.push(corners[0]);
         p.add(egui::Shape::line(outline, Stroke::new(1.5_f32, accent())));
-        let size_at = corners[2];
         let turn_at = c + rot(Vec2::new(0.0, -half.y - 22.0));
         p.line_segment([c + rot(Vec2::new(0.0, -half.y)), turn_at], Stroke::new(1.0_f32, accent()));
-        p.circle(size_at, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
+        for &corner_pt in &corners {
+            p.circle(corner_pt, 6.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK));
+        }
         p.circle(turn_at, 6.0, accent(), Stroke::new(1.0_f32, Color32::BLACK));
         p.circle(c, 3.0, accent(), Stroke::NONE);
 
         let body = ui.interact(Rect::from_center_size(c, (half * 2.0).abs().max(Vec2::splat(20.0))).intersect(canvas.expand(40.0)), ui.id().with("mo-body"), Sense::drag());
-        let size = ui.interact(Rect::from_center_size(size_at, Vec2::splat(18.0)), ui.id().with("mo-size"), Sense::drag());
+        let corner_resps: Vec<_> = corners
+            .iter()
+            .enumerate()
+            .map(|(i, &pt)| ui.interact(Rect::from_center_size(pt, Vec2::splat(18.0)), ui.id().with(("mo-size", i)), Sense::drag()))
+            .collect();
         let turn = ui.interact(Rect::from_center_size(turn_at, Vec2::splat(18.0)), ui.id().with("mo-turn"), Sense::drag());
-        for (r, h) in [(&turn, Handle::Turn), (&size, Handle::Size), (&body, Handle::Move)] {
+        if turn.drag_started() && self.mo.drag.is_none() {
+            self.mo.drag = Some(Handle::Turn);
+        }
+        for r in &corner_resps {
             if r.drag_started() && self.mo.drag.is_none() {
-                self.mo.drag = Some(h);
+                self.mo.drag = Some(Handle::Size);
             }
+        }
+        if body.drag_started() && self.mo.drag.is_none() {
+            self.mo.drag = Some(Handle::Move);
         }
         let mut v = t;
         let pointer = ui.input(|i| i.pointer.interact_pos());
+        let any_size_dragged = corner_resps.iter().any(|r| r.dragged());
         match (self.mo.drag, pointer) {
             (Some(Handle::Move), _) if body.dragged() => {
                 let d = body.drag_delta();
                 v.pos = [v.pos[0] + d.x / canvas.width(), v.pos[1] + d.y / canvas.height()];
             }
-            (Some(Handle::Size), Some(q)) if size.dragged() => {
+            (Some(Handle::Size), Some(q)) if any_size_dragged => {
                 let base = (half / t.scale.max(0.01)).length().max(1.0);
                 v.scale = ((q - c).length() / base).clamp(0.02, 5.0);
             }
@@ -183,11 +195,18 @@ impl App {
             }
             _ => {}
         }
-        if !body.dragged() && !size.dragged() && !turn.dragged() {
+        if !body.dragged() && !any_size_dragged && !turn.dragged() {
             self.mo.drag = None;
         }
         body.on_hover_cursor(egui::CursorIcon::Move);
-        size.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        for (i, r) in corner_resps.into_iter().enumerate() {
+            let icon = if i == 0 || i == 2 {
+                egui::CursorIcon::ResizeNwSe
+            } else {
+                egui::CursorIcon::ResizeNeSw
+            };
+            r.on_hover_cursor(icon);
+        }
         turn.on_hover_cursor(egui::CursorIcon::Grab);
         if v != t {
             self.set_transform(id, v);

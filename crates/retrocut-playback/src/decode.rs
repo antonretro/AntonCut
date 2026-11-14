@@ -208,7 +208,27 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     let scale = m.expr(o.offset, "t", |t| t.scale.max(0.01));
     let scale_h = m.expr(o.offset, "t", |t| t.scale.max(0.01) * t.stretch.max(0.01));
     let (sx, sy) = (now.scale.max(0.01), now.scale.max(0.01) * now.stretch.max(0.01));
-    if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale || k.value.stretch != m.keys[0].value.stretch) {
+    // A still picture zoomed far past the screen: enlarge only the part that
+    // shows, so a 16x zoom doesn't make a frame gigabytes big.
+    let moves = animated || now.rotation.abs() > 1e-3 || o.src.effects.iter().any(|e| e.on && e.moves_overlay());
+    let shadowed = retrocut_core::effects::shadow_filter(&o.src.effects, size, "x").is_some();
+    let mut placed = None;
+    if !moves && !shadowed && (cw * sx > 2.0 * w as f32 || ch * sy > 2.0 * h as f32) {
+        let (big_w, big_h) = (cw * sx, ch * sy);
+        let left = w as f32 / 2.0 + now.pos[0] * w as f32 - big_w / 2.0;
+        let top = h as f32 / 2.0 + now.pos[1] * h as f32 - big_h / 2.0;
+        // The source pixels that land on screen, with a little margin.
+        let span = |start: f32, screen: f32, scale: f32, len: f32| {
+            let a = ((-start).max(0.0) / scale - 2.0).floor().clamp(0.0, len - 2.0);
+            let b = ((screen - start).min(len * scale) / scale + 2.0).ceil().clamp(a + 2.0, len);
+            (a, b)
+        };
+        let (x0, x1) = span(left, w as f32, sx, cw);
+        let (y0, y1) = span(top, h as f32, sy, ch);
+        f += &format!(",crop={}:{}:{}:{}", (x1 - x0) as u32, (y1 - y0) as u32, x0 as u32, y0 as u32);
+        f += &format!(",scale={}:{}:flags={flags}", ((x1 - x0) * sx).round().max(2.0) as u32, ((y1 - y0) * sy).round().max(2.0) as u32);
+        placed = Some((left + x0 * sx, top + y0 * sy));
+    } else if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale || k.value.stretch != m.keys[0].value.stretch) {
         f += &format!(
             ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear"
         );
@@ -243,6 +263,10 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         y = format!("({y})+{amount:.5}*cos({phase}*{vertical})");
     }
     let eval = if animated || movement.is_some() { "frame" } else { "init" };
+    if let Some((px, py)) = placed {
+        f += &format!("[{under}][o{input}]overlay=x={px:.2}:y={py:.2}:eval=init:format=auto,format=rgba[{out}]");
+        return f;
+    }
     f += &format!(
         "[{under}][o{input}]overlay=x='{w}/2+({x})*{w}-overlay_w/2':y='{h}/2+({y})*{h}-overlay_h/2':eval={eval}:format=auto,format=rgba[{out}]"
     );

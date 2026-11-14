@@ -178,6 +178,25 @@ pub fn loudness_gain(measured: f32, target: f32) -> f32 {
 /// The ffmpeg inputs and the filter graph for a job. Separate from
 /// [`export`] so it can be tested without running ffmpeg. `loudness_db` is
 /// the gain that brings the mix to the loudness target, if one is set.
+/// A busy edit opens many files at once, and ffmpeg gives each one a
+/// decoder with a thread per CPU core and its own frame buffers. Dozens of
+/// them run the PC out of memory, so past a handful each gets two threads.
+fn fewer_decoder_threads(inputs: Vec<OsString>) -> Vec<OsString> {
+    let count = inputs.iter().filter(|a| *a == "-i").count();
+    if count <= 8 {
+        return inputs;
+    }
+    let mut out = Vec::with_capacity(inputs.len() + count * 2);
+    for a in inputs {
+        if a == "-i" {
+            out.push("-threads".into());
+            out.push("2".into());
+        }
+        out.push(a);
+    }
+    out
+}
+
 pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Option<f32>) -> (Vec<OsString>, String) {
     let burn = match (captions_file, job.overlay_from > Time::ZERO) {
         (Some(f), true) => format!(",setpts=PTS+{}/TB,ass={f},setpts=PTS-STARTPTS", secs(job.overlay_from)),
@@ -491,6 +510,11 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
         }
     }
     let (inputs, filter) = build_with(job, caps.as_ref().map(|_| caps_name.as_str()), loudness_db);
+    let inputs = fewer_decoder_threads(inputs);
+    // For tracking down a failing export: keep the exact ffmpeg inputs and graph.
+    if let Some(dump) = std::env::var_os("RETROCUT_DUMP_GRAPH") {
+        std::fs::write(&dump, format!("{}\n\n{filter}", inputs.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))).ok();
+    }
     let mut cmd = retrocut_media::command("ffmpeg");
     cmd.current_dir(&temp);
     cmd.args(["-v", "error", "-y", "-progress", "pipe:1", "-nostats"]);
@@ -625,6 +649,21 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     on_progress(1.0, "Done");
     finish(Ok(Report { path, seconds, frames, size: job.size, audio, bytes, note }))
+}
+
+#[cfg(test)]
+mod decoder_thread_tests {
+    use super::*;
+
+    #[test]
+    fn many_inputs_get_two_decoder_threads_each_and_few_are_left_alone() {
+        let few: Vec<OsString> = ["-i", "a.mp4", "-i", "b.mp4"].map(OsString::from).to_vec();
+        assert_eq!(fewer_decoder_threads(few.clone()), few);
+        let many: Vec<OsString> = (0..10).flat_map(|n| ["-ss".into(), "1".into(), "-i".into(), OsString::from(format!("{n}.mp4"))]).collect();
+        let out = fewer_decoder_threads(many);
+        assert_eq!(out.iter().filter(|a| *a == "-threads").count(), 10);
+        assert_eq!(&out[2..5], &["-threads", "2", "-i"].map(OsString::from));
+    }
 }
 
 #[cfg(test)]

@@ -1619,28 +1619,66 @@ impl App {
         if icon_at(ui, import, "import", Icon::Import, "Import media", true, false) {
             self.pick_files(ctx);
         }
-        ui.menu_button("Elements", |ui| {
-            if ui.button("Import subscribe animation").clicked() {
-                let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
-                if path.is_file() {
-                    self.import(vec![path], ctx);
-                } else {
-                    self.pick_files(ctx);
+        ui.horizontal(|ui| {
+            ui.menu_button("Elements", |ui| {
+                if ui.button("Import subscribe animation").clicked() {
+                    let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
+                    if path.is_file() {
+                        self.import(vec![path], ctx);
+                    } else {
+                        self.pick_files(ctx);
+                    }
+                    ui.close_menu();
                 }
-                ui.close_menu();
-            }
-            if ui.button("Import Y2K / XP Startup Song (.wav)").clicked() {
-                let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
-                if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
-                    self.import(vec![wav], ctx);
+                if ui.button("Import Y2K / XP Startup Song (.wav)").clicked() {
+                    let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
+                    if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
+                        self.import(vec![wav], ctx);
+                    }
+                    ui.close_menu();
                 }
-                ui.close_menu();
-            }
-            if ui.button("Replay Y2K Startup Splash & Song").clicked() {
-                self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
-                retrocut_playback::audio::play_startup_jingle();
-                ui.close_menu();
-            }
+                if ui.button("Replay Y2K Startup Splash & Song").clicked() {
+                    self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
+                    retrocut_playback::audio::play_startup_jingle();
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("🔊 + Retro SFX ▾", |ui| {
+                for &(kind, label) in retrocut_playback::audio::RETRO_SFX {
+                    if ui.button(label).clicked() {
+                        let wav_path = std::env::temp_dir().join("antoncut_sfx").join(format!("{kind}.wav"));
+                        if let Some(id) = self.project.media.iter().find(|m| m.path == wav_path).map(|m| m.id) {
+                            if !wav_path.exists() {
+                                let _ = retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path);
+                            }
+                            self.lib_selected = Some(id);
+                            self.connect_media_at(id, self.playhead, -1);
+                        } else if retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path).is_ok() {
+                            let samples = retrocut_playback::audio::synth_retro_sfx(kind, 48_000);
+                            let secs = (samples.len() / 2) as f64 / 48_000.0;
+                            let id = self.project.add_media(MediaItem {
+                                id: 0,
+                                path: wav_path,
+                                name: label.to_string(),
+                                duration: Time::from_secs(secs),
+                                width: 0,
+                                height: 0,
+                                fps: 0.0,
+                                has_video: false,
+                                has_audio: true,
+                                vfr: false,
+                                still: false,
+                                codec: "pcm_s16le".into(),
+                            });
+                            self.queue_assets(id);
+                            self.lib_selected = Some(id);
+                            self.dirty = true;
+                            self.connect_media_at(id, self.playhead, -1);
+                        }
+                        ui.close_menu();
+                    }
+                }
+            });
         });
         self.missing_bar(ui, ctx);
         let (mut append, mut select) = (None, None);
@@ -1835,6 +1873,27 @@ impl App {
         match self.page {
             Page::Look => self.mask_on_canvas(ui),
             Page::Motion => self.motion_on_canvas(ui),
+            Page::Edit => {
+                if !self.player.is_playing() && self.ti.selected.is_none() {
+                    if let Some(sel_id) = self.selected {
+                        let is_overlay = self
+                            .project
+                            .timeline
+                            .connected
+                            .iter()
+                            .any(|c| c.id == sel_id && c.lane > 0);
+                        let has_motion = self
+                            .project
+                            .timeline
+                            .motion(sel_id)
+                            .is_some_and(|m| !m.is_identity());
+                        if is_overlay || has_motion {
+                            self.motion_on_canvas(ui);
+                        }
+                    }
+                }
+                self.titles_on_canvas(ui, canvas);
+            }
             _ => self.titles_on_canvas(ui, canvas),
         }
         self.draw_captions(&p, canvas);

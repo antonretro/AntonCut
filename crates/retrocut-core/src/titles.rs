@@ -30,10 +30,12 @@ pub enum Anim {
     GlitchIn,
     /// Resolve "Crash Zoom" title curve (0.6x -> 1.0x Quad in, 1.0x -> 1.4x out).
     CrashZoom,
+    /// Animated `#10 -> #1` ranking number countdown during entry.
+    CountDown,
 }
 
 impl Anim {
-    pub const ALL: [Anim; 10] = [
+    pub const ALL: [Anim; 11] = [
         Anim::None,
         Anim::Fade,
         Anim::Pop,
@@ -44,6 +46,7 @@ impl Anim {
         Anim::ZoomSlam,
         Anim::GlitchIn,
         Anim::CrashZoom,
+        Anim::CountDown,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -57,8 +60,41 @@ impl Anim {
             Anim::ZoomSlam => "Zoom slam",
             Anim::GlitchIn => "Glitch in",
             Anim::CrashZoom => "Crash zoom",
+            Anim::CountDown => "Count Down",
         }
     }
+}
+
+/// Computes the display string at `local` seconds; for [`Anim::CountDown`],
+/// the first `#<n>` token ticks down from `#(n + 9)` to `#n` before locking in.
+pub fn animated_text(text: &str, anim: Anim, local: f64, anim_secs: f32) -> String {
+    if anim != Anim::CountDown {
+        return text.to_string();
+    }
+    let secs = anim_secs.max(0.05) as f64;
+    let p = (local / secs).clamp(0.0, 1.0);
+    if p >= 0.88 {
+        return text.to_string();
+    }
+    if let Some(hash_pos) = text.find('#') {
+        let rest = &text[hash_pos + 1..];
+        let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits_len > 0 {
+            if let Ok(target) = rest[..digits_len].parse::<i32>() {
+                let start_num = (target + 9).min(99);
+                let steps = (start_num - target).max(1);
+                let idx = ((p / 0.88) * steps as f64).floor() as i32;
+                let shown = (start_num - idx).max(target);
+                let mut out = String::with_capacity(text.len() + 2);
+                out.push_str(&text[..hash_pos]);
+                out.push('#');
+                out.push_str(&shown.to_string());
+                out.push_str(&rest[digits_len..]);
+                return out;
+            }
+        }
+    }
+    text.to_string()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -206,6 +242,12 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "Switch Top 10 Hero",
             "#10\nSUPER MARIO ODYSSEY",
             TitleLook { font: "LEMON MILK Bold".into(), size: 0.14, sub_size: 0.48, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.08, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::CrashZoom, anim_secs: 0.35, ..base.clone() },
+        ),
+        (
+            "rank_ticker",
+            "🔢 #10→#1 Rank Ticker",
+            "#1\nGAME OF THE YEAR",
+            TitleLook { font: "LEMON MILK Bold Italic".into(), size: 0.16, sub_size: 0.42, fill: [255, 225, 74], outline: [0, 0, 0], outline_size: 0.09, shadow: true, pos: [0.5, 0.5], anchor: 5, anim: Anim::CountDown, anim_secs: 0.85, ..base.clone() },
         ),
         (
             "top10_switch_corner",
@@ -500,7 +542,7 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 Anim::GlitchIn => {
                     tags += &format!("\\fad({},{out_ms})", ms / 2);
                 }
-                Anim::CrashZoom => {
+                Anim::CrashZoom | Anim::CountDown => {
                     tags += &format!("\\fscx60\\fscy60\\t(0,{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 2);
                 }
                 _ => tags += &format!("\\fad(0,{out_ms})"),
@@ -585,7 +627,7 @@ pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -
             alpha = if p < 1.0 && ((p * 18.0) as i32 % 3 == 1) { 0.25 } else { step.max(0.2) };
             scale = if p < 1.0 && ((p * 12.0) as i32 % 2 == 0) { 1.04 } else { 1.0 };
         }
-        Anim::CrashZoom => {
+        Anim::CrashZoom | Anim::CountDown => {
             let ease = 1.0 - (1.0 - p) * (1.0 - p);
             alpha = p * p * (3.0 - 2.0 * p);
             scale = 0.6 + 0.4 * ease;
@@ -704,5 +746,7 @@ mod tests {
         look.anim = Anim::Typewriter;
         assert_eq!(anim_state(&look, 0.25, 4.0, 10).3, 5);
         assert_eq!(anim_state(&look, 2.0, 4.0, 10).3, 10);
+        assert_eq!(animated_text("#1\nGAME", Anim::CountDown, 0.0, 1.0), "#10\nGAME");
+        assert_eq!(animated_text("#1\nGAME", Anim::CountDown, 0.95, 1.0), "#1\nGAME");
     }
 }

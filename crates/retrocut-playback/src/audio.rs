@@ -368,10 +368,155 @@ pub fn play_startup_jingle() {
     });
 }
 
-/// Writes the Y2K startup song as a 16-bit stereo WAV file at `path`.
-pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
-    let rate = 48_000u32;
-    let samples = synth_y2k_startup_song(rate);
+/// Available synthesized Y2K / retro video essay sound effects: `(id, display_name)`.
+pub const RETRO_SFX: &[(&str, &str)] = &[
+    ("whoosh", "SFX - Fast Whoosh"),
+    ("joycon", "SFX - Switch Click"),
+    ("coin", "SFX - 16-Bit Coin"),
+    ("powerup", "SFX - Y2K Chime"),
+    ("shutter", "SFX - Camera Shutter"),
+    ("bassdrop", "SFX - Sub Bass Drop"),
+    ("record_scratch", "SFX - Vinyl Scratch"),
+    ("xp_ding", "SFX - XP Chord Ding"),
+];
+
+/// Deterministic fast noise for percussion / whoosh / shutter textures.
+fn sfx_noise(i: usize) -> f32 {
+    let mut x = (i as u32).wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    x = ((x >> ((x >> 28).wrapping_add(4))) ^ x).wrapping_mul(277_803_737);
+    let u = (x >> 22) ^ x;
+    (u as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+/// Synthesizes one of the `RETRO_SFX` effects as interleaved stereo `f32` PCM at `rate` Hz.
+pub fn synth_retro_sfx(kind: &str, rate: u32) -> Vec<f32> {
+    let dur = match kind {
+        "joycon" | "shutter" => 0.24,
+        "whoosh" | "coin" | "record_scratch" => 0.45,
+        "xp_ding" => 0.65,
+        "powerup" => 0.78,
+        "bassdrop" => 0.95,
+        _ => 0.45,
+    };
+    let frames = ((dur * rate as f32).round() as usize).max(1);
+    let mut out = vec![0.0_f32; frames * 2];
+    let tau = std::f32::consts::TAU;
+    let mut phase = 0.0_f32;
+    let mut lp = 0.0_f32;
+
+    for i in 0..frames {
+        let t = i as f32 / rate as f32;
+        let (mut l, mut r) = (0.0_f32, 0.0_f32);
+        match kind {
+            "whoosh" => {
+                let p = t / dur;
+                let bell = (std::f32::consts::PI * p).sin().powf(1.4);
+                let cutoff = 0.02 + 0.35 * bell;
+                let n = sfx_noise(i);
+                lp += cutoff * (n - lp);
+                let sub = (tau * (180.0 - 110.0 * p) * t).sin() * (-t * 6.0).exp() * 0.25;
+                let sig = (lp * 2.1 * bell + sub).tanh() * 0.85;
+                l = sig * (1.0 - 0.12 * p);
+                r = sig * (0.88 + 0.12 * p);
+            }
+            "joycon" => {
+                // Iconic two-stage wooden/plastic snap click at 0ms and 68ms
+                for &(at, pitch) in &[(0.002_f32, 920.0_f32), (0.070_f32, 1340.0_f32)] {
+                    if t >= at {
+                        let dt = t - at;
+                        let snap = (tau * pitch * dt * (-dt * 12.0).exp()).sin() * (-dt * 85.0).exp();
+                        let tick = sfx_noise(i + 17) * (-dt * 140.0).exp() * 0.45;
+                        let s = (snap * 0.75 + tick) * 0.9;
+                        l += s;
+                        r += s * 0.95;
+                    }
+                }
+            }
+            "coin" => {
+                // B5 (987.77 Hz) for 0..85ms then E6 (1318.51 Hz) sparkling square+sine
+                let (freq, dt, decay) = if t < 0.085 {
+                    (987.77_f32, t, 8.0_f32)
+                } else {
+                    (1318.51_f32, t - 0.085, 9.5_f32)
+                };
+                let fund = (tau * freq * dt).sin();
+                let harm = (tau * freq * 3.0 * dt).sin() * 0.22 + (tau * freq * 5.0 * dt).sin() * 0.08;
+                let env = (dt * 240.0).min(1.0) * (-dt * decay).exp();
+                let sig = (fund + harm) * env * 0.65;
+                l = sig;
+                r = sig;
+            }
+            "powerup" => {
+                // Rising Y2K glass shimmer arpeggio: C5, E5, G5, B5, D6, G6
+                let notes = [523.25_f32, 659.25, 783.99, 987.77, 1174.66, 1567.98];
+                for (ni, &freq) in notes.iter().enumerate() {
+                    let at = ni as f32 * 0.068;
+                    if t >= at {
+                        let dt = t - at;
+                        let env = (dt * 140.0).min(1.0) * (-dt * 5.2).exp();
+                        let fm = (tau * freq * 2.0 * dt).sin() * 1.1 * (-dt * 12.0).exp();
+                        let tone = (tau * freq * dt + fm).sin() * env * 0.34;
+                        let pan = (ni as f32 / (notes.len() - 1) as f32) * 2.0 - 1.0;
+                        l += tone * (1.0 - pan * 0.25);
+                        r += tone * (1.0 + pan * 0.25);
+                    }
+                }
+            }
+            "shutter" => {
+                for &(at, freq) in &[(0.001_f32, 1650.0_f32), (0.058_f32, 1150.0_f32)] {
+                    if t >= at {
+                        let dt = t - at;
+                        let click = sfx_noise(i * 3 + 5) * (-dt * 180.0).exp() * 0.7;
+                        let body = (tau * freq * dt).sin() * (-dt * 95.0).exp() * 0.45;
+                        l += click + body;
+                        r += click * 0.9 + body;
+                    }
+                }
+            }
+            "bassdrop" => {
+                let p = (t / dur).clamp(0.0, 1.0);
+                let freq = 38.0 + 98.0 * (-t * 7.5).exp();
+                phase += tau * freq / rate as f32;
+                let sub = phase.sin();
+                let click = (tau * 220.0 * t).sin() * (-t * 60.0).exp() * 0.35;
+                let env = (t * 250.0).min(1.0) * (1.0 - p).powf(0.8);
+                let sig = ((sub * 1.3 + click) * env).tanh() * 0.9;
+                l = sig;
+                r = sig;
+            }
+            "record_scratch" => {
+                let chirp = (t * 26.0).sin();
+                let freq = 420.0 + 980.0 * chirp.abs();
+                phase += tau * freq / rate as f32 * if chirp >= 0.0 { 1.0 } else { -0.85 };
+                let grit = sfx_noise(i) * 0.14;
+                let env = (t * 100.0).min(1.0) * ((dur - t) * 14.0).clamp(0.0, 1.0);
+                let sig = (phase.sin() * 0.65 + (phase * 2.0).sin() * 0.25 + grit) * env;
+                l = sig;
+                r = sig;
+            }
+            _ => {
+                // Warm glassy XP chord ding: Eb5 + G5 + Bb5
+                let chord = [(622.25_f32, 0.36_f32), (783.99, 0.30), (932.33, 0.28)];
+                for (ci, &(freq, amp)) in chord.iter().enumerate() {
+                    let at = ci as f32 * 0.025;
+                    if t >= at {
+                        let dt = t - at;
+                        let env = (dt * 160.0).min(1.0) * (-dt * 5.0).exp();
+                        let fm = (tau * freq * 3.0 * dt).sin() * 0.55 * (-dt * 14.0).exp();
+                        let sig = (tau * freq * dt + fm).sin() * amp * env;
+                        l += sig * (1.0 - (ci as f32 - 1.0) * 0.15);
+                        r += sig * (1.0 + (ci as f32 - 1.0) * 0.15);
+                    }
+                }
+            }
+        }
+        out[2 * i] = (l * 0.9).tanh();
+        out[2 * i + 1] = (r * 0.9).tanh();
+    }
+    out
+}
+
+fn write_stereo_wav(path: &std::path::Path, rate: u32, samples: &[f32]) -> std::io::Result<()> {
     let data_bytes = (samples.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -386,7 +531,7 @@ pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
     bytes.extend_from_slice(&16u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_bytes.to_le_bytes());
-    for s in samples {
+    for &s in samples {
         let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         bytes.extend_from_slice(&q.to_le_bytes());
     }
@@ -394,4 +539,18 @@ pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
         let _ = std::fs::create_dir_all(parent);
     }
     std::fs::write(path, bytes)
+}
+
+/// Synthesizes one of the `RETRO_SFX` effects and writes it as a 48 kHz 16-bit stereo WAV file.
+pub fn write_retro_sfx_wav(kind: &str, path: &std::path::Path) -> std::io::Result<()> {
+    let rate = 48_000u32;
+    let samples = synth_retro_sfx(kind, rate);
+    write_stereo_wav(path, rate, &samples)
+}
+
+/// Writes the Y2K startup song as a 16-bit stereo WAV file at `path`.
+pub fn write_startup_jingle_wav(path: &std::path::Path) -> std::io::Result<()> {
+    let rate = 48_000u32;
+    let samples = synth_y2k_startup_song(rate);
+    write_stereo_wav(path, rate, &samples)
 }

@@ -256,7 +256,8 @@ impl App {
             let Some(title) = self.project.timeline.title(id).cloned() else { continue };
             // While moving it, show it fully in.
             let local = if self.ti.drag_from.is_some() && self.ti.selected == Some(id) { len / 2.0 } else { local };
-            let block = draw_title(&p, canvas, &title.text, &title.look, local, len);
+            let display_text = titles::animated_text(&title.text, title.look.anim, local, title.look.anim_secs);
+            let block = draw_title(&p, canvas, &display_text, &title.look, local, len);
             let resp = ui.interact(block.expand(6.0), ui.id().with(("title-on-canvas", id)), Sense::click_and_drag());
             if self.ti.selected == Some(id) {
                 p.rect_stroke(block.expand(6.0), 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Outside);
