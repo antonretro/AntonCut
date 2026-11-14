@@ -11,10 +11,9 @@ Status: **milestone 1** (early). See [PLAN.md](PLAN.md) for the full roadmap.
 
 ## What works now
 
-- Import by drag and drop or File > Import (needs `ffprobe` from ffmpeg on PATH).
-- Library list with length, size, frame rate and a VFR warning.
-- Magnetic timeline: add, split (B), delete (Del), reorder (Alt+Left/Right),
-  connected clips, unlimited undo/redo (Ctrl+Z / Ctrl+Y).
+- **Import & Media Pool**: Drag and drop files from File Explorer into the Media Pool to import, or drop **directly onto the Timeline** to import and add them right away (`ffprobe` on PATH). Toggle between **⊞ Grid** (2+ column thumbnail cards) and **☰ List** views, with clip length, size, frame rate, and VFR warnings.
+- **Magnetic timeline & Integrated Audio Sublayer**: Add, split (`B`), delete (`Del`), reorder (`Alt+Left/Right`), multi-clip box select, connected clips, and unlimited undo/redo (`Ctrl+Z` / `Ctrl+Y`). Clip audio is tucked into an **FCPX-style bottom sublayer** on `V1`/`V2+` by default (toggle **Sublayer** anytime, drag the audio strip down to detach to `A2+`, or drag/right-click to re-attach to `A1`).
+- **Freeze Frames & Individual Clip Skimming**: Right-click any clip to insert a **Freeze Frame**, resize it by dragging its edges or using quick duration presets (`1s`–`10s`, `+1s`, `-0.5s`). Hovering a clip skims just that clip.
 - Format switcher (the viewer changes shape).
 - Save and open `.rcproj` projects (Ctrl+S / Ctrl+O).
 - **Playback with sound** (Space): the sound card's clock drives the picture,
@@ -63,9 +62,10 @@ Also working:
   (fade, pop, slide up, typewriter). Titles ride along with the clip they
   sit on, and look the same in the viewer and the export.
 - **Transitions**: 57 looks in a browser with moving previews. Drag one
-  onto a cut, double-click it, or press Ctrl+T for a cross dissolve. They
-  sit centred on the cut, keep the timeline length, crossfade the sound,
-  and render the same in the preview and the export.
+  onto a cut (yellow `[ ]` cut brackets light up on hover), right-click a clip
+  for **Add transition at cut ▸**, double-click a transition, or press `Ctrl+T`
+  for a cross dissolve. They sit centred on the cut, keep the timeline length,
+  crossfade the sound, and render the same in the preview and the export.
 - **Sections and linked sound**: group clips into named sections (G) and
   jump between them; link a voice to its clip so it trims and splits with it.
 - **Find missing files**: when footage has been moved, a red bar in the

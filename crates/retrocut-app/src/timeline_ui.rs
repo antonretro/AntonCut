@@ -102,38 +102,38 @@ impl App {
                     self.nudge(1);
                 }
                 tool_gap(ui);
-                if tool_text(ui, "Select (A)", self.tool == edit_tools::EditTool::Select)
-                    .on_hover_text("Click or drag clips, or drag in empty space (or Shift+drag anywhere) to box-select multiple clips")
+                if tool_text(ui, "Select", self.tool == edit_tools::EditTool::Select)
+                    .on_hover_text("Select (A): Click or drag clips, or drag in empty space (or Shift+drag anywhere) to box-select multiple clips")
                     .clicked()
                 {
                     self.tool = edit_tools::EditTool::Select;
                 }
-                if tool_text(ui, "Box Select", self.tool == edit_tools::EditTool::BoxSelect)
-                    .on_hover_text("Drag a selection box anywhere across V1, V2+, A1, and A2+ to select multiple clips at once")
+                if tool_text(ui, "Box", self.tool == edit_tools::EditTool::BoxSelect)
+                    .on_hover_text("Box Select: Drag a selection box anywhere across V1, V2+, A1, and A2+ to select multiple clips at once")
                     .clicked()
                 {
                     self.tool = edit_tools::EditTool::BoxSelect;
                     self.status = "Box Select mode — drag a rectangle anywhere across the timeline to select multiple clips".into();
                 }
-                if tool_text(ui, "Trim (T)", self.tool == edit_tools::EditTool::Trim).on_hover_text("Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
+                if tool_text(ui, "Trim", self.tool == edit_tools::EditTool::Trim).on_hover_text("Trim (T): Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
                     self.tool = edit_tools::EditTool::Trim;
                 }
-                if tool_text(ui, "Blade", self.tool == edit_tools::EditTool::Blade).on_hover_text("Click any clip to split it right under the pointer (or press B to split at the playhead)").clicked() {
+                if tool_text(ui, "Blade", self.tool == edit_tools::EditTool::Blade).on_hover_text("Blade (B): Click any clip to split it right under the pointer").clicked() {
                     self.tool = edit_tools::EditTool::Blade;
                 }
-                if tool_text(ui, "Range (R)", self.tool == edit_tools::EditTool::Range).on_hover_text("Drag a range on the timeline, then press Delete to ripple-cut that slice (FCPX style)").clicked() {
+                if tool_text(ui, "Range", self.tool == edit_tools::EditTool::Range).on_hover_text("Range (R): Drag a range on the timeline, then press Delete to ripple-cut that slice").clicked() {
                     self.tool = edit_tools::EditTool::Range;
                 }
-                if tool_text(ui, "Pos (P)", self.tool == edit_tools::EditTool::Position).on_hover_text("Position tool (P): drag storyline clips without rippling, leaving Gap Clips behind").clicked() {
+                if tool_text(ui, "Pos", self.tool == edit_tools::EditTool::Position).on_hover_text("Position tool (P): drag storyline clips without rippling, leaving Gap Clips behind").clicked() {
                     self.tool = edit_tools::EditTool::Position;
                 }
-                if tool_text(ui, "Compound", false).on_hover_text("Collapse selected clips into a Compound Clip, or open an existing one (Alt+G)").clicked() {
+                if tool_text(ui, "Group", false).on_hover_text("Compound / Group (Alt+G): Collapse selected clips into a Compound Clip, or open an existing one").clicked() {
                     self.compound_selection();
                 }
-                if tool_text(ui, "Marker (M)", false).on_hover_text("Add a marker / YouTube chapter at the playhead").clicked() {
+                if tool_text(ui, "Marker", false).on_hover_text("Marker (M): Add a marker / YouTube chapter at the playhead").clicked() {
                     self.add_marker_at_playhead();
                 }
-                if tool_text(ui, "Script & Voice", false).on_hover_text("Go to the Script page: write or open your script and record the voiceover").clicked() {
+                if tool_text(ui, "Script", false).on_hover_text("Go to the Script & Voice page: write or open your script and record the voiceover").clicked() {
                     self.page = Page::Script;
                 }
                 tool_gap(ui);
@@ -151,7 +151,7 @@ impl App {
                     if icon_btn(ui, Icon::Plus, "Zoom in (Ctrl +, or Ctrl + mouse wheel over the timeline)", true, false) {
                         self.zoom_timeline(1.4, None);
                     }
-                    ui.spacing_mut().slider_width = 110.0;
+                    ui.spacing_mut().slider_width = 88.0;
                     let mut pps = self.px_per_sec;
                     let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
                     if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() {
@@ -160,8 +160,8 @@ impl App {
                     if icon_btn(ui, Icon::Minus, "Zoom out (Ctrl −)", true, false) {
                         self.zoom_timeline(1.0 / 1.4, None);
                     }
-                    ui.add_space(6.0);
-                    ui.spacing_mut().slider_width = 64.0;
+                    ui.add_space(4.0);
+                    ui.spacing_mut().slider_width = 50.0;
                     let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
                     if h_slider.double_clicked() {
                         self.tracks.height_scale = 1.0;
@@ -185,7 +185,7 @@ impl App {
                     } else {
                         "Integrated audio sublayer is OFF: clip audio is shown on separate A1 / A2+ rows. Click to tuck audio inside video clips"
                     };
-                    if tool_text(ui, "Sublayer", sub_on).on_hover_text(sub_tip).clicked() {
+                    if tool_text(ui, "Sub", sub_on).on_hover_text(sub_tip).clicked() {
                         self.tracks.integrated_audio = !self.tracks.integrated_audio;
                     }
                 });
@@ -205,7 +205,9 @@ impl App {
         const HEAD: f32 = 160.0;
         const RULER: f32 = 28.0;
         const SECT: f32 = 20.0;
-        const TITLES: f32 = 24.0;
+        let (title_rows, _) = self.title_lane_layout();
+        #[allow(non_snake_case)]
+        let TITLES: f32 = (title_rows as f32) * 24.0;
         let layout = self.track_layout();
         // The sub-layer rows open under each track (see `sublayers.rs`).
         let open = self.open_sublayers(layout);
@@ -214,7 +216,8 @@ impl App {
         let height = ui.available_height().max(RULER + SECT + TITLES + layout.height() + 34.0).max(190.0);
         // The ruler, sections and titles rows: pinned at the top of the view
         // while the track rows scroll up and down under them.
-        const BANDS: f32 = RULER + SECT + TITLES;
+        #[allow(non_snake_case)]
+        let BANDS: f32 = RULER + SECT + TITLES;
 
         // Ctrl + mouse wheel over the lanes zooms around the pointer. Done
         // before anything is drawn so this frame already uses the new zoom.
@@ -639,7 +642,9 @@ impl App {
                         } else {
                             CLIP_VIDEO
                         };
+                        let v1_open = self.project.tracks.get("V1").is_some_and(|s| s.open);
                         let integrated = self.tracks.integrated_audio && video && audio && !c.audio_detached;
+                        let inline_audio = integrated && !v1_open;
                         for (track, show, fill) in [(tracks::Track::V1, video, picture_fill), (tracks::Track::A1, audio && !c.audio_detached && !integrated, CLIP_AUDIO)] {
                             if show {
                                 let picture = track == tracks::Track::V1;
@@ -664,7 +669,7 @@ impl App {
                                 }
                                 let body = clip_body(rect);
                                 if picture {
-                                    let (video_body, wave_strip) = if integrated {
+                                    let (video_body, wave_strip) = if inline_audio {
                                         let sub_h = (body.height() * 0.30).clamp(8.0, 22.0);
                                         let vb = Rect::from_min_max(body.min, Pos2::new(body.max.x, (body.max.y - sub_h).max(body.min.y)));
                                         let ws = Rect::from_min_max(Pos2::new(body.min.x, body.max.y - sub_h), body.max);
@@ -769,7 +774,8 @@ impl App {
                         let body = clip_body(rect);
                         if above {
                             let has_audio = m.is_some_and(|m| m.has_audio);
-                            let integrated_conn = self.tracks.integrated_audio && has_audio;
+                            let track_open = self.project.tracks.get(&track.short_name()).is_some_and(|s| s.open);
+                            let integrated_conn = self.tracks.integrated_audio && has_audio && !track_open;
                             let (video_body, wave_strip) = if integrated_conn {
                                 let sub_h = (body.height() * 0.30).clamp(8.0, 22.0);
                                 let vb = Rect::from_min_max(body.min, Pos2::new(body.max.x, (body.max.y - sub_h).max(body.min.y)));

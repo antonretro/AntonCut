@@ -149,6 +149,8 @@ struct App {
     lib_filter: String,
     /// Media pool layout: true = thumbnail grid, false = compact list.
     lib_grid: bool,
+    /// True when the Elements library tab is active in the left panel.
+    el_browsing: bool,
     /// Thumbnails along each video file (or one for a still), filled in by
     /// the background worker.
     strips: HashMap<MediaId, Vec<Option<egui::TextureHandle>>>,
@@ -315,6 +317,7 @@ fn main() -> eframe::Result {
                 show_pool: true,
                 lib_filter: String::new(),
                 lib_grid: true,
+                el_browsing: false,
                 strips: HashMap::new(),
                 waves: HashMap::new(),
                 epoch: 0,
@@ -1875,6 +1878,106 @@ impl App {
         self.h.areas.insert("pages", pages.response.rect);
     }
 
+    /// Elements tab: channel overlays, crumpled paper stills (1-8), FX layer, and Retro SFX.
+    fn elements_browser(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let head = strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Elements");
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.label(egui::RichText::new("Channel & Overlays").color(TEXT).strong());
+                ui.add_space(4.0);
+                if ui.button("🔔 Subscribe / Like / Bell (Green Screen)").on_hover_text("Add your green-screen subscribe animation onto V2 at the playhead").clicked() {
+                    let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
+                    if let Some(id) = self.project.media.iter().find(|m| m.path == path).map(|m| m.id) {
+                        self.connect_media_at(id, self.playhead, 1);
+                    } else if path.is_file() {
+                        self.import(vec![path], ctx);
+                    } else {
+                        self.pick_files(ctx);
+                    }
+                }
+                if ui.button("🏷 Subscribe Title Card").on_hover_text("Add the built-in Subscribe title at the playhead").clicked() {
+                    let at = self.playhead;
+                    self.add_title_at("subscribe", at);
+                }
+                if ui.button("✨ FX Adjustment Layer").on_hover_text("Add an FX layer at the playhead to stack effects above clips").clicked() {
+                    let at = self.playhead;
+                    let id = self.add_fx_layer_media();
+                    self.connect_media_at(id, at, 1);
+                }
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Crumpled Paper Stills (1–8)").color(TEXT).strong());
+                ui.add_space(4.0);
+                let mut papers: Vec<retrocut_media::background::Background> = vec![retrocut_media::background::Background::CrumpledPaper { moving: true }];
+                for n in 1..=8u8 {
+                    papers.push(retrocut_media::background::Background::CrumpledPaperFrame(n));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for bg in papers {
+                        let label = bg.name();
+                        if ui.button(label).on_hover_text("Click to add onto the timeline").clicked() {
+                            let id = self.add_background(bg);
+                            self.connect_media_at(id, self.playhead, 1);
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Retro SFX & Startup Chime").color(TEXT).strong());
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for &(kind, label) in retrocut_playback::audio::RETRO_SFX {
+                        if ui.button(label).on_hover_text("Add SFX to A2 at the playhead").clicked() {
+                            let wav_path = std::env::temp_dir().join("antoncut_sfx").join(format!("{kind}.wav"));
+                            if let Some(id) = self.project.media.iter().find(|m| m.path == wav_path).map(|m| m.id) {
+                                if !wav_path.exists() {
+                                    let _ = retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path);
+                                }
+                                self.lib_selected = Some(id);
+                                self.connect_media_at(id, self.playhead, -1);
+                            } else if retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path).is_ok() {
+                                let samples = retrocut_playback::audio::synth_retro_sfx(kind, 48_000);
+                                let secs = (samples.len() / 2) as f64 / 48_000.0;
+                                let id = self.project.add_media(MediaItem {
+                                    id: 0,
+                                    path: wav_path,
+                                    name: label.to_string(),
+                                    duration: Time::from_secs(secs),
+                                    width: 0,
+                                    height: 0,
+                                    fps: 0.0,
+                                    has_video: false,
+                                    has_audio: true,
+                                    vfr: false,
+                                    still: false,
+                                    codec: "pcm_s16le".into(),
+                                });
+                                self.queue_assets(id);
+                                self.lib_selected = Some(id);
+                                self.dirty = true;
+                                self.connect_media_at(id, self.playhead, -1);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("🎵 Import Startup Song (.wav)").clicked() {
+                        let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
+                        if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
+                            self.import(vec![wav], ctx);
+                        }
+                    }
+                    if ui.button("▶ Replay Splash").clicked() {
+                        self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
+                        retrocut_playback::audio::play_startup_jingle();
+                    }
+                });
+            });
+        });
+    }
+
     /// Media pool: a searchable grid of everything imported.
     fn media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
@@ -2460,6 +2563,8 @@ impl eframe::App for App {
                                 self.backgrounds_browser(ui);
                             } else if self.fx.browsing {
                                 self.fx_browser(ui);
+                            } else if self.el_browsing {
+                                self.elements_browser(ui, ctx);
                             } else {
                                 self.media_pool(ui, ctx);
                             }
@@ -2560,9 +2665,17 @@ impl eframe::App for App {
         // A hint while files are dragged over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let screen = ctx.screen_rect();
+            let over_tl = self.page == Page::Edit
+                && ctx.input(|i| i.pointer.latest_pos())
+                    .is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0));
+            let msg = if self.page == Page::Home || over_tl {
+                "Drop onto Timeline to import & add"
+            } else {
+                "Drop into Media Pool to import"
+            };
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
             p.rect_filled(screen, 0.0, Color32::from_black_alpha(170));
-            p.text(screen.center(), Align2::CENTER_CENTER, "Drop to import", FontId::proportional(32.0), Color32::WHITE);
+            p.text(screen.center(), Align2::CENTER_CENTER, msg, FontId::proportional(30.0), Color32::WHITE);
         }
         // Last, so a message set anywhere this frame shows straight away.
         self.toasts(ctx);

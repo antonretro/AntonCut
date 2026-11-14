@@ -430,6 +430,8 @@ pub struct State {
     pub renaming: Option<(String, String)>,
     /// FCPX-style integrated audio sublayer at the bottom of video clips (default true).
     pub integrated_audio: bool,
+    /// Track whose Layer Properties popover/window is open.
+    pub layer_props: Option<Track>,
     /// A caption being retyped on the Captions sub-layer: (its line, text so far).
     pub caption_edit: Option<(retrocut_core::captions::Line, String)>,
 }
@@ -454,6 +456,7 @@ impl Default for State {
             key_drag: None,
             renaming: None,
             integrated_audio: true,
+            layer_props: None,
             caption_edit: None,
         }
     }

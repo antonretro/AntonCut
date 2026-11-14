@@ -154,6 +154,9 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("aberration", "Colour fringe", "Glitch", "Red and blue edges, like a cheap lens"),
     ("float", "Gentle float", "Distort", "Make a picture hover gently"),
     ("paper-wobble", "Hand-drawn wobble", "Distort", "Move a picture in short, uneven steps"),
+    ("line-boil", "Line boil (Squiggle)", "Distort", "Hand-drawn boiling outline vibration like classic cartoons"),
+    ("tile-loop", "Infinite scroll tile", "Distort", "Seamless wraparound tiling loop for stacked images and patterns"),
+    ("spin-loop", "Infinite spin loop", "Distort", "Continuous infinite 360° rotation loop"),
     ("stopmotion", "Stop motion", "Distort", "Stepped frame rate and subtle hand-held wiggle, like stop-motion"),
     ("green-screen", "Green screen", "Glitch", "Remove a green background from an overlay"),
     ("blue-screen", "Blue screen", "Glitch", "Remove a blue background from an overlay"),
@@ -567,6 +570,29 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
                 "scale={zw}:{zh}:flags=bilinear,crop={w}:{h}:x='{}*(1+0.9*sin({time}*13.1)*sin({time}*7.3+1))':y='{}*(1+0.9*sin({time}*11.7+2)*sin({time}*5.9))'",
                 n(mx), n(my)
             )
+        }
+        "line-boil" => {
+            let amp = (a * (wf.min(hf) * 0.0055).max(2.0)).clamp(1.0, 14.0);
+            let step = "floor(T*8)";
+            let freq = n(0.045 * (720.0 / hf.max(1.0)));
+            let dx = format!("{}*sin(Y*{freq}+{step}*2.3)", n(amp));
+            let dy = format!("{}*cos(X*{freq}+{step}*3.1)", n(amp));
+            format!(
+                "geq=r='r(clip(X+{dx},0,W-1),clip(Y+{dy},0,H-1))':g='g(clip(X+{dx},0,W-1),clip(Y+{dy},0,H-1))':b='b(clip(X+{dx},0,W-1),clip(Y+{dy},0,H-1))'"
+            )
+        }
+        "tile-loop" => {
+            let sx = n(180.0 * a);
+            let sy = n(95.0 * a);
+            let tx = format!("mod(X+T*{sx},W)");
+            let ty = format!("mod(Y+T*{sy},H)");
+            format!(
+                "geq=r='r({tx},{ty})':g='g({tx},{ty})':b='b({tx},{ty})'"
+            )
+        }
+        "spin-loop" => {
+            let rps = n(0.35 * a);
+            format!("rotate=2*PI*{rps}*{time}:ow=iw:oh=ih:fillcolor=black@0")
         }
         "stopmotion" => {
             let rate = e.dial("rate").round().clamp(4.0, 16.0);

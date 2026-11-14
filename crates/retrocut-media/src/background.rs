@@ -165,6 +165,7 @@ impl StarburstPreset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Background {
     CrumpledPaper { moving: bool },
+    CrumpledPaperFrame(u8),
     Wood { moving: bool },
     Gradient { preset: GradientPreset, moving: bool },
     Starburst { preset: StarburstPreset, moving: bool },
@@ -180,6 +181,7 @@ impl Background {
     pub fn path(self) -> PathBuf {
         match self {
             Background::CrumpledPaper { moving } => PathBuf::from(format!("{PREFIX}crumpled-paper{}", if moving { "" } else { "-still" })),
+            Background::CrumpledPaperFrame(n) => PathBuf::from(format!("{PREFIX}crumpled-paper-{}", n.clamp(1, 8))),
             Background::Wood { moving } => PathBuf::from(format!("{PREFIX}wood{}", if moving { "" } else { "-still" })),
             Background::Gradient { preset, moving } => {
                 PathBuf::from(format!("{PREFIX}gradient/{}{}", preset.slug(), if moving { "" } else { "-still" }))
@@ -199,6 +201,7 @@ impl Background {
     pub fn name(self) -> String {
         match self {
             Background::CrumpledPaper { moving } => if moving { "Crumpled paper" } else { "Crumpled paper (still)" }.into(),
+            Background::CrumpledPaperFrame(n) => format!("Crumpled paper {}", n.clamp(1, 8)),
             Background::Wood { moving } => if moving { "Walnut drift" } else { "Walnut (still)" }.into(),
             Background::Gradient { preset, moving } => {
                 if moving { format!("{} drift", preset.label()) } else { preset.label().into() }
@@ -244,6 +247,16 @@ pub fn parse(path: &Path) -> Option<Background> {
     match rest {
         "crumpled-paper" => return Some(Background::CrumpledPaper { moving: true }),
         "crumpled-paper-still" => return Some(Background::CrumpledPaper { moving: false }),
+        _ => {}
+    }
+    if let Some(num) = rest.strip_prefix("crumpled-paper-") {
+        if let Ok(n) = num.parse::<u8>() {
+            if (1..=8).contains(&n) {
+                return Some(Background::CrumpledPaperFrame(n));
+            }
+        }
+    }
+    match rest {
         "wood" => return Some(Background::Wood { moving: true }),
         "wood-still" => return Some(Background::Wood { moving: false }),
         "grid" => return Some(Background::Grid),
@@ -570,6 +583,16 @@ pub fn source_graph_with_speed(bg: Background, frame: (u32, u32), fps: (u32, u32
             let y = format!("floor({idx}/{PAPER_COLS})*{PAPER_TILE_H}");
             return Some(format!(
                 "movie=filename={},loop=-1:1,setpts=N*{d}/{n}/TB,crop={PAPER_TILE_W}:{PAPER_TILE_H}:x='{x}':y='{y}',scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
+                filter_path(&sheet),
+            ));
+        }
+        Background::CrumpledPaperFrame(frame) => {
+            let sheet = ensure_asset("crumpled-paper-frames.webp", PAPER_FRAMES_SHEET)?;
+            let idx = (frame.saturating_sub(1) as u32).min(PAPER_FRAME_COUNT - 1);
+            let col = (idx % PAPER_COLS) * PAPER_TILE_W;
+            let row = (idx / PAPER_COLS) * PAPER_TILE_H;
+            return Some(format!(
+                "movie=filename={},loop=-1:1,setpts=N*{d}/{n}/TB,crop={PAPER_TILE_W}:{PAPER_TILE_H}:{col}:{row},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
                 filter_path(&sheet),
             ));
         }

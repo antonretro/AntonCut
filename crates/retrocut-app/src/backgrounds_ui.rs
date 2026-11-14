@@ -195,8 +195,11 @@ impl App {
 
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Still textures").color(TEXT).strong());
-                let stills = [Background::CrumpledPaper { moving: false }, Background::Wood { moving: false }];
-                for bg in stills { self.ask_preview(bg, ui.ctx()); }
+                let mut stills = vec![Background::CrumpledPaper { moving: false }, Background::Wood { moving: false }];
+                for n in 1..=8u8 {
+                    stills.push(Background::CrumpledPaperFrame(n));
+                }
+                for &bg in &stills { self.ask_preview(bg, ui.ctx()); }
                 for row in stills.chunks(cols) {
                     self.background_row(ui, row, &mut add, &mut drag);
                 }
@@ -246,6 +249,7 @@ impl App {
                     }
                     Background::AntonRetro { .. }
                     | Background::CrumpledPaper { .. }
+                    | Background::CrumpledPaperFrame(_)
                     | Background::Wood { .. }
                     | Background::Gradient { .. }
                     | Background::Starburst { .. }

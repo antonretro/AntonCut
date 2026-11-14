@@ -73,6 +73,7 @@ pub fn key_touches(m: &Motion, i: usize, prop: Prop) -> bool {
 /// One sub-layer row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SubRow {
+    Audio,
     /// Keyframes for one property, or every keyframe (`None`) while the
     /// clips on the track don't animate anything yet.
     Keys(Option<Prop>),
@@ -83,6 +84,7 @@ pub enum SubRow {
 impl SubRow {
     pub fn label(self) -> &'static str {
         match self {
+            SubRow::Audio => "Audio",
             SubRow::Keys(Some(p)) => p.name(),
             SubRow::Keys(None) => "Keyframes",
             SubRow::Effects => "Effects",
@@ -91,16 +93,18 @@ impl SubRow {
     }
 }
 
-/// The rows a track opens. A picture track: one Motion row per property
+/// The rows a track opens. A picture track: Audio sublayer, one Motion row per property
 /// that `props` says its clips animate (or a single Keyframes row when they
 /// animate nothing, so there is somewhere to add the first), then Effects.
 /// A sound track: its Captions, only when it carries a transcribed voice.
 pub fn sub_rows(video: bool, props: &[Prop], has_voice: bool) -> Vec<SubRow> {
     if video {
-        let mut rows: Vec<SubRow> = Prop::ALL.into_iter().filter(|p| props.contains(p)).map(|p| SubRow::Keys(Some(p))).collect();
-        if rows.is_empty() {
-            rows.push(SubRow::Keys(None));
+        let mut rows: Vec<SubRow> = vec![SubRow::Audio];
+        let mut keys: Vec<SubRow> = Prop::ALL.into_iter().filter(|p| props.contains(p)).map(|p| SubRow::Keys(Some(p))).collect();
+        if keys.is_empty() {
+            keys.push(SubRow::Keys(None));
         }
+        rows.append(&mut keys);
         rows.push(SubRow::Effects);
         rows
     } else if has_voice {
@@ -178,6 +182,7 @@ pub enum Toggle {
     Solo,
     Lock,
     Hide,
+    Props,
 }
 
 impl Toggle {
@@ -191,6 +196,7 @@ impl Toggle {
             (Toggle::Lock, true) => "Locked: click to unlock",
             (Toggle::Hide, false) => "Hide this track's pictures in the viewer and the export",
             (Toggle::Hide, true) => "Hidden: click to show it again",
+            (Toggle::Props, _) => "Layer properties: mute, volume, colour, name, and captions",
         }
     }
 }
@@ -199,17 +205,17 @@ impl Toggle {
 /// solo through the mixer; picture tracks above the main one can be hidden.
 pub fn toggles_for(track: Track) -> &'static [Toggle] {
     match track {
-        Track::V1 => &[Toggle::Lock],
-        Track::Connected(l) if l > 0 => &[Toggle::Hide, Toggle::Lock],
-        _ => &[Toggle::Mute, Toggle::Solo, Toggle::Lock],
+        Track::V1 => &[Toggle::Mute, Toggle::Lock, Toggle::Props],
+        Track::Connected(l) if l > 0 => &[Toggle::Hide, Toggle::Lock, Toggle::Props],
+        _ => &[Toggle::Mute, Toggle::Solo, Toggle::Lock, Toggle::Props],
     }
 }
 
-/// The mixer lane a sound track's mute and solo use (see `Mix`): A1 is
-/// the main audio (0), A2 is -1 and so on. Picture tracks have none.
+/// The mixer lane a sound track's mute and solo use (see `Mix`): A1/V1 is
+/// the main audio (0), A2 is -1 and so on. Connected video tracks have none.
 pub fn mixer_lane(track: Track) -> Option<i32> {
     match track {
-        Track::A1 => Some(0),
+        Track::A1 | Track::V1 => Some(0),
         Track::Connected(l) if l < 0 => Some(l),
         _ => None,
     }
@@ -443,6 +449,7 @@ impl App {
             Toggle::Solo => mixer_lane(track).is_some_and(|l| mix.solo.contains(&l)),
             Toggle::Lock => self.track_locked(track),
             Toggle::Hide => self.track_hidden(track),
+            Toggle::Props => self.tracks.layer_props == Some(track),
         }
     }
 
@@ -452,6 +459,9 @@ impl App {
         let name = track.short_name();
         let on = self.toggle_on(track, t);
         match t {
+            Toggle::Props => {
+                self.tracks.layer_props = if on { None } else { Some(track) };
+            }
             Toggle::Mute | Toggle::Solo => {
                 let Some(lane) = mixer_lane(track) else { return };
                 let what = match (t, on) {
@@ -535,7 +545,7 @@ impl App {
                 let fill = match (t, on) {
                     (_, false) => BG2,
                     (Toggle::Solo, true) => Color32::from_rgb(196, 160, 40),
-                    (Toggle::Mute | Toggle::Hide, true) => accent().linear_multiply(0.85),
+                    (Toggle::Mute | Toggle::Hide | Toggle::Props, true) => accent().linear_multiply(0.85),
                     (Toggle::Lock, true) => Color32::from_gray(96),
                 };
                 p.rect_filled(*b, 3.0, fill);
@@ -549,6 +559,9 @@ impl App {
                     }
                     Toggle::Lock => paint_lock(p, b.shrink(4.0), ink),
                     Toggle::Hide => paint_eye(p, b.shrink(3.0), ink, on),
+                    Toggle::Props => {
+                        p.text(b.center(), Align2::CENTER_CENTER, "⚙", FontId::proportional(11.0), ink);
+                    }
                 }
             }
             y += th;
@@ -669,11 +682,96 @@ impl App {
                 }
             });
         }
+        self.layer_props_window(ui.ctx());
+    }
+
+    /// Floating Layer Properties window for adjusting an entire track/layer
+    /// (mute, solo, hide, lock, volume, name, colour, and caption settings).
+    fn layer_props_window(&mut self, ctx: &egui::Context) {
+        let Some(track) = self.tracks.layer_props else { return };
+        let short = track.short_name();
+        let mut open = true;
+        egui::Window::new(format!("Layer Properties · {short}"))
+            .id(egui::Id::new("layer-props-win"))
+            .open(&mut open)
+            .resizable(false)
+            .default_width(270.0)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let mut name = self.track_name(track);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Name").color(DIM));
+                    if ui.text_edit_singleline(&mut name).changed() {
+                        let own = if name.trim() == track.long_name() { String::new() } else { name.trim().to_string() };
+                        self.project.set_track_style(&short, |s| s.name = own);
+                        self.dirty = true;
+                    }
+                });
+                ui.separator();
+                if mixer_lane(track).is_some() {
+                    let mut muted = self.toggle_on(track, Toggle::Mute);
+                    if ui.checkbox(&mut muted, "Mute entire layer").changed() {
+                        self.flip_toggle(track, Toggle::Mute);
+                    }
+                    let mut solo = self.toggle_on(track, Toggle::Solo);
+                    if ui.checkbox(&mut solo, "Solo layer").changed() {
+                        self.flip_toggle(track, Toggle::Solo);
+                    }
+                }
+                if matches!(track, Track::Connected(l) if l > 0) {
+                    let mut hidden = self.toggle_on(track, Toggle::Hide);
+                    if ui.checkbox(&mut hidden, "Hide video layer").changed() {
+                        self.flip_toggle(track, Toggle::Hide);
+                    }
+                }
+                let mut locked = self.toggle_on(track, Toggle::Lock);
+                if ui.checkbox(&mut locked, "Lock layer").changed() {
+                    self.flip_toggle(track, Toggle::Lock);
+                }
+                if let Some(lane) = mixer_lane(track) {
+                    ui.separator();
+                    let cur = self.project.timeline.mix.tracks.get(&lane).copied().unwrap_or(0.0);
+                    let mut db = cur;
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Layer volume").color(DIM));
+                        ui.add(egui::Slider::new(&mut db, -36.0..=12.0).suffix(" dB").fixed_decimals(1));
+                    });
+                    if (db - cur).abs() > 0.05 {
+                        self.project.timeline.mix.tracks.insert(lane, db);
+                        self.rev += 1;
+                        self.dirty = true;
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Captions on project").color(DIM).small());
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.project.captions.show, "Show captions").changed() {
+                        self.dirty = true;
+                    }
+                    let mut style = self.project.captions.style;
+                    egui::ComboBox::from_id_salt("layer-props-cap-style").selected_text(style.name()).width(90.0).show_ui(ui, |ui| {
+                        for s in retrocut_core::CaptionStyle::ALL {
+                            ui.selectable_value(&mut style, s, s.name());
+                        }
+                    });
+                    if style != self.project.captions.style {
+                        self.project.captions.style = style;
+                        self.dirty = true;
+                    }
+                });
+            });
+        if !open {
+            self.tracks.layer_props = None;
+        }
     }
 
     /// The right-click menu on a track header.
     fn track_menu(&mut self, ui: &mut egui::Ui, track: Track) {
         let short = track.short_name();
+        if ui.button("Layer properties…").clicked() {
+            self.tracks.layer_props = Some(track);
+            ui.close_menu();
+        }
         if ui.button("Rename track…").on_hover_text("Or double-click its name").clicked() {
             self.tracks.renaming = Some((short.clone(), self.track_name(track)));
             ui.close_menu();
@@ -765,6 +863,38 @@ impl App {
                 }
                 let cy = row.center().y;
                 match sub {
+                    SubRow::Audio => {
+                        let track_muted = mixer_lane(*track).is_some_and(|l| self.project.timeline.mix.muted.contains(&l));
+                        for c in &clips {
+                            let has_audio = self.project.media(c.media).is_some_and(|m| m.has_audio);
+                            if !has_audio {
+                                continue;
+                            }
+                            let (source_in, clip_muted, detached, _sound) = if let Some(sc) = self.project.timeline.clip(c.id) {
+                                (sc.source_in, sc.sound.mute, sc.audio_detached, sc.sound.clone())
+                            } else if let Some(cc) = self.project.timeline.connected.iter().find(|x| x.id == c.id) {
+                                (cc.source_in, cc.sound.mute, false, cc.sound.clone())
+                            } else {
+                                continue;
+                            };
+                            if detached {
+                                continue;
+                            }
+                            let bar = Rect::from_min_max(Pos2::new(x_of(c.start), top + 2.0), Pos2::new(x_of(c.start + c.len), top + h - 2.0)).shrink2(Vec2::new(0.5, 0.0));
+                            let muted = clip_muted || track_muted;
+                            let fill = CLIP_AUDIO.linear_multiply(if muted { 0.35 } else { 0.85 });
+                            p.rect_filled(bar, 3.0, fill);
+                            if sel == Some(c.id) {
+                                p.rect_stroke(bar, 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Inside);
+                            }
+                            if !muted {
+                                if let Some(peaks) = self.waves.get(&c.media) {
+                                    crate::paint_wave(p, bar, rows_view, peaks, source_in.secs(), pps, crate::WAVE);
+                                }
+                            }
+                            hits.push((bar, Hit::Effects(c.id)));
+                        }
+                    }
                     SubRow::Keys(prop) => {
                         for c in &clips {
                             let Some(m) = self.project.timeline.motion(c.id) else { continue };
@@ -1155,8 +1285,8 @@ mod tests {
 
     #[test]
     fn picture_tracks_open_motion_and_effects_and_voice_tracks_open_captions() {
-        assert_eq!(sub_rows(true, &[], false), vec![SubRow::Keys(None), SubRow::Effects]);
-        assert_eq!(sub_rows(true, &[Prop::Crop, Prop::Size, Prop::Crop], false), vec![SubRow::Keys(Some(Prop::Size)), SubRow::Keys(Some(Prop::Crop)), SubRow::Effects]);
+        assert_eq!(sub_rows(true, &[], false), vec![SubRow::Audio, SubRow::Keys(None), SubRow::Effects]);
+        assert_eq!(sub_rows(true, &[Prop::Crop, Prop::Size, Prop::Crop], false), vec![SubRow::Audio, SubRow::Keys(Some(Prop::Size)), SubRow::Keys(Some(Prop::Crop)), SubRow::Effects]);
         assert_eq!(sub_rows(false, &[], true), vec![SubRow::Captions]);
         // A sound track with no voice has nothing to open.
         assert!(sub_rows(false, &[], false).is_empty());
@@ -1196,7 +1326,7 @@ mod tests {
     fn header_buttons_sit_right_of_the_name_inside_the_row() {
         let row = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(160.0, 32.0));
         let parts = header_parts(row, toggles_for(Track::A1));
-        assert_eq!(parts.buttons.iter().map(|b| b.0).collect::<Vec<_>>(), vec![Toggle::Mute, Toggle::Solo, Toggle::Lock]);
+        assert_eq!(parts.buttons.iter().map(|b| b.0).collect::<Vec<_>>(), vec![Toggle::Mute, Toggle::Solo, Toggle::Lock, Toggle::Props]);
         for (_, b) in &parts.buttons {
             assert!(row.contains_rect(*b));
             assert!(b.left() >= parts.name.right());
@@ -1212,10 +1342,10 @@ mod tests {
     fn mute_and_solo_use_the_mixer_lanes_and_only_sound_tracks_have_them() {
         assert_eq!(mixer_lane(Track::A1), Some(0));
         assert_eq!(mixer_lane(Track::Connected(-2)), Some(-2));
-        assert_eq!(mixer_lane(Track::V1), None);
+        assert_eq!(mixer_lane(Track::V1), Some(0));
         assert_eq!(mixer_lane(Track::Connected(1)), None);
-        assert_eq!(toggles_for(Track::Connected(2)), &[Toggle::Hide, Toggle::Lock]);
-        assert_eq!(toggles_for(Track::V1), &[Toggle::Lock]);
+        assert_eq!(toggles_for(Track::Connected(2)), &[Toggle::Hide, Toggle::Lock, Toggle::Props]);
+        assert_eq!(toggles_for(Track::V1), &[Toggle::Mute, Toggle::Lock, Toggle::Props]);
     }
 
     #[test]

@@ -83,9 +83,9 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
 
 /// The tour: (area to point at, title, text).
 const TOUR: [(&str, &str, &str); 6] = [
-    ("pool", "Your media", "Drop files anywhere in the window to import them. Double-click one to add it to the timeline. The Transitions tab is next to Media."),
-    ("viewer", "The viewer", "Shows the edit at the playhead. Space plays and pauses, with sound."),
-    ("timeline", "The magnetic timeline", "Clips always sit edge to edge: delete one and the gap closes by itself. B splits at the playhead, G groups clips into a section, Ctrl+T adds a transition."),
+    ("pool", "Your media", "Switch between ⊞ Grid and ☰ List next to Search. Drop files from File Explorer here to import—or drop directly onto the Timeline to import & add them right away. Transitions & FX sit in the tabs beside Media."),
+    ("viewer", "The viewer", "Shows the edit at the playhead, or hover any timeline clip to skim it. Space plays and pauses with sound."),
+    ("timeline", "The magnetic timeline", "Clips snap edge to edge with clip audio tucked cleanly into the bottom sublayer (toggle Sublayer anytime, or drag the audio strip down to detach to A2+). Press B to split, G to group, Ctrl+T or drag over yellow [ ] cut brackets for transitions, or right-click for freeze frames."),
     ("format", "One edit, every shape", "Switch the same edit between YouTube, Shorts and Instagram here. The frame rate stays where you set it, and Backdrop puts a picture behind footage that doesn't fill the frame."),
     ("pages", "Pages", "Library lists your footage folders, Captions writes subtitles from what's said, Ship exports the video. Home brings you back to your projects."),
     ("", "You're set", "Help ▸ Getting started brings this tour back any time. Help ▸ Keyboard shortcuts lists every key."),

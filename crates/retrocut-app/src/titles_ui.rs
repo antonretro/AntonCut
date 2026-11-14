@@ -175,7 +175,7 @@ impl App {
                         for (id, name, text, look) in row {
                             let drag_id = egui::Id::new(("title-tile", id));
                             let tile = ui.dnd_drag_source(drag_id, TitleDrag(id), |ui| {
-                                let (rect, _) = ui.allocate_exact_size(Vec2::new(130.0, 92.0), Sense::hover());
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(130.0, 92.0), Sense::click_and_drag());
                                 let p = ui.painter();
                                 let thumb = Rect::from_min_size(rect.min, Vec2::new(130.0, 73.0));
                                 p.rect_filled(thumb, 4.0, Color32::from_rgb(34, 38, 52));
@@ -185,14 +185,15 @@ impl App {
                                 let fit = if look.font.contains("Press Start") { 1.5 } else { 2.6 };
                                 let big = TitleLook { size: (look.size * 2.6).min(0.32).min(fit / longest), ..look.clone() };
                                 draw_title(p, thumb.shrink(1.0), text, &big, 30.0, 60.0);
-                                p.rect_stroke(thumb, 4.0, Stroke::new(1.0_f32, Color32::from_gray(70)), StrokeKind::Inside);
+                                let edge = if resp.hovered() { Stroke::new(1.5_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(70)) };
+                                p.rect_stroke(thumb, 4.0, edge, StrokeKind::Inside);
                                 p.text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
+                                resp
                             });
-                            let resp = ui.interact(tile.response.rect, drag_id.with("click"), Sense::click());
-                            if resp.double_clicked() {
+                            if tile.inner.double_clicked() {
                                 add = Some(id);
                             }
-                            resp.on_hover_text(format!("{name}\nDrag onto the timeline, or double-click"));
+                            tile.response.on_hover_text(format!("{name}\nDrag onto the timeline, or double-click to add at playhead"));
                         }
                     });
                     ui.add_space(2.0);
@@ -206,14 +207,42 @@ impl App {
 
     // ---- the timeline row ------------------------------------------------
 
-    /// Titles in their row above the tracks. Returns the one clicked.
+    /// Packs overlapping titles into stacked sub-rows (row 0, 1, 2...).
+    /// Returns `(total_rows, [(title_id, row_index)])`.
+    pub(crate) fn title_lane_layout(&self) -> (usize, Vec<(TitleId, usize)>) {
+        let tl = &self.project.timeline;
+        let mut ends: Vec<Time> = Vec::new();
+        let mut placed = Vec::with_capacity(tl.titles.len());
+        for t in &tl.titles {
+            let Some(start) = tl.title_start(t) else { continue };
+            let end = start + t.duration;
+            let row = if let Some(idx) = ends.iter().position(|&e| e <= start) {
+                ends[idx] = end;
+                idx
+            } else {
+                ends.push(end);
+                ends.len() - 1
+            };
+            placed.push((t.id, row));
+        }
+        (ends.len().max(1), placed)
+    }
+
+    /// Titles in their row(s) above the tracks. Overlapping titles stack onto
+    /// extra rows automatically so multiple title layers stay visible.
     pub(crate) fn paint_title_row(&self, p: &egui::Painter, row: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>) -> Option<TitleId> {
         p.rect_filled(row, 0.0, Color32::from_rgb(22, 20, 26));
         let tl = &self.project.timeline;
+        let (rows, placed) = self.title_lane_layout();
+        let lane_h = (row.height() / rows.max(1) as f32).max(16.0);
         let mut hit = None;
-        for t in &tl.titles {
+        for (t, lane) in tl.titles.iter().filter_map(|t| {
+            let lane = placed.iter().find(|(id, _)| *id == t.id)?.1;
+            Some((t, lane))
+        }) {
             let Some(start) = tl.title_start(t) else { continue };
-            let r = Rect::from_min_max(Pos2::new(x_of(start), row.top() + 2.0), Pos2::new(x_of(start + t.duration), row.bottom() - 2.0));
+            let top = row.top() + lane as f32 * lane_h;
+            let r = Rect::from_min_max(Pos2::new(x_of(start), top + 2.0), Pos2::new(x_of(start + t.duration), top + lane_h - 2.0));
             let on = self.ti.selected == Some(t.id);
             p.rect_filled(r, 3.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
             p.rect_stroke(r, 3.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);

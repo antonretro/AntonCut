@@ -394,22 +394,25 @@ impl App {
     pub(crate) fn left_tabs(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let media = !self.t.browsing && !self.ti.browsing && !self.bg.browsing && !self.fx.browsing;
+            ui.horizontal_wrapped(|ui| {
+                let media = !self.t.browsing && !self.ti.browsing && !self.bg.browsing && !self.fx.browsing && !self.el_browsing;
                 if ui.selectable_label(media, "Media").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, false, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, false);
                 }
                 if ui.selectable_label(self.t.browsing, "Transitions").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (true, false, false, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (true, false, false, false, false);
                 }
                 if ui.selectable_label(self.ti.browsing, "Titles").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, true, false, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, true, false, false, false);
                 }
                 if ui.selectable_label(self.bg.browsing, "Backgrounds").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, true, false);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, true, false, false);
                 }
                 if ui.selectable_label(self.fx.browsing, "FX").on_hover_text("Effects: drag one onto a clip").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing) = (false, false, false, true);
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, true, false);
+                }
+                if ui.selectable_label(self.el_browsing, "Elements").on_hover_text("Subscribe animations, paper stills, SFX, and overlays").clicked() {
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, true);
                 }
             });
         });
