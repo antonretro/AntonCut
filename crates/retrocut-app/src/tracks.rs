@@ -503,6 +503,30 @@ pub struct StoryDrag {
     pub target_pos_time: Option<Time>,
 }
 
+/// Where the timeline's rows were drawn last frame, kept in egui's memory
+/// under "timeline-spots" so windowless tests can aim drags at a row and time.
+#[derive(Clone, Copy, Debug)]
+pub struct Spots {
+    /// Screen x of time zero.
+    pub origin_x: f32,
+    pub pps: f32,
+    /// Screen y where the first row starts.
+    pub rows_top: f32,
+    pub layout: Layout,
+    /// The title strip, pinned at the top.
+    pub title_row: Rect,
+    /// The part of the rows that can be seen (they scroll under the bands).
+    pub rows_view: Rect,
+}
+
+impl Spots {
+    /// The middle of `track`'s row at time `secs`, if the row exists.
+    pub fn at(&self, track: Track, secs: f64) -> Option<Pos2> {
+        let (top, h) = self.layout.span(track, self.rows_top)?;
+        Some(Pos2::new(self.origin_x + secs as f32 * self.pps, top + h / 2.0))
+    }
+}
+
 /// What was right-clicked on the timeline.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuTarget {
@@ -849,6 +873,8 @@ impl App {
                 self.select_title(id, false);
             }
             MenuTarget::Storyline(id, _) if self.selection().contains(&id) => {}
+            // Right-clicking one of several selected clips keeps them all selected.
+            MenuTarget::Connected(id) if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) => {}
             MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) | MenuTarget::Keyframe(id, _) => {
                 self.click_clip(Some(id), false);
                 self.t.selected = None;
@@ -897,7 +923,7 @@ impl App {
                     }
                 }
                 let over = self.project.timeline.span_of(id).is_ok_and(|s| s.start < self.playhead && self.playhead < s.end);
-                let split = ui.add_enabled(over, egui::Button::new("Split at the playhead   B")).on_disabled_hover_text("Put the playhead over this clip first");
+                let split = ui.add_enabled(over, egui::Button::new("Split at the playhead   Ctrl+B")).on_disabled_hover_text("Put the playhead over this clip first");
                 if split.clicked() {
                     self.split();
                     done = true;
@@ -1132,7 +1158,7 @@ impl App {
                     })
                     .unwrap_or(false);
                 if ui
-                    .add_enabled(can_split, egui::Button::new("Split at the playhead   B"))
+                    .add_enabled(can_split, egui::Button::new("Split at the playhead   Ctrl+B"))
                     .clicked()
                 {
                     self.split_clip_or_playhead(Some(id), self.playhead);
@@ -1143,6 +1169,27 @@ impl App {
                     done = true;
                 }
                 let sel_count = self.tracks.multi.len();
+                if sel_count > 1
+                    && ui
+                        .button("Bake to one row")
+                        .on_hover_text("Cuts the selected clips wherever one covers another, removes the hidden parts and puts what is left on one row. Clips you can see through (keyed, faded or shrunk) will look different afterwards.")
+                        .clicked()
+                {
+                    let ids = self.tracks.multi.clone();
+                    match self.edit("Baked to one row", |t| t.bake_to_one_row(&ids)) {
+                        Some((pieces, lane)) => {
+                            self.tracks.multi.clear();
+                            self.selected = None;
+                            let row = match retrocut_core::timeline::bg_row(lane) {
+                                Some(n) => format!("BG{n}"),
+                                None => format!("V{}", lane + 1),
+                            };
+                            self.status = format!("Baked into {pieces} clips on {row}.");
+                        }
+                        None => self.status = "Bake needs two or more picture clips selected on the rows above or below the main track.".into(),
+                    }
+                    done = true;
+                }
                 let in_link = !self.project.timeline.link_peers(id).is_empty()
                     || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
                 ui.separator();

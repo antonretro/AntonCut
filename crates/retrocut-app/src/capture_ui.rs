@@ -73,6 +73,20 @@ fn safe_name(raw: &str, fallback: &str) -> String {
 
 impl App {
     pub(crate) fn toggle_game_recording(&mut self) {
+        // AntonRecord is the suite's recorder. When it is installed, Record
+        // and F9 open it; the small recorder below is the fallback, and still
+        // stops a recording it has already started.
+        if self.cap.session.is_none() {
+            if let Some(exe) = anton_record_exe() {
+                match std::process::Command::new(&exe).spawn() {
+                    Ok(_) => {
+                        self.status = "Opened AntonRecord.".into();
+                        return;
+                    }
+                    Err(e) => self.status = format!("Couldn't open AntonRecord ({e}); using the built-in recorder."),
+                }
+            }
+        }
         if let Some(session) = self.cap.session.take() {
             self.cap.started = None;
             match session.stop() {
@@ -288,4 +302,13 @@ impl App {
             }
         }
     }
+}
+
+/// Where AntonRecord is, if it is installed: named by `ANTONRECORD_EXE`,
+/// beside this program, or in the user's Downloads folder.
+fn anton_record_exe() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "AntonRecord.exe" } else { "AntonRecord" };
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name)));
+    let downloads = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads").join(name));
+    std::env::var_os("ANTONRECORD_EXE").map(PathBuf::from).into_iter().chain(beside).chain(downloads).find(|p| p.is_file())
 }

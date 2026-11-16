@@ -406,14 +406,27 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         // cropped to what is inside the border and scaled up to fill the frame.
         "autocrop" => {
             let side = |k: &str| e.dials.get(k).copied().unwrap_or(0.0).clamp(0.0, 0.45);
-            let (cl, ct, cr, cb) = (side("cl"), side("ct"), side("cr"), side("cb"));
+            let (mut cl, mut ct, mut cr, mut cb) = (side("cl"), side("ct"), side("cr"), side("cb"));
+            // "sides": 0 all four, 1 top and bottom only, 2 left and right only.
+            match e.dials.get("sides").copied().unwrap_or(0.0).round() as i32 {
+                1 => (cl, cr) = (0.0, 0.0),
+                2 => (ct, cb) = (0.0, 0.0),
+                _ => {}
+            }
             if cl + ct + cr + cb < 0.002 {
                 "crop=iw:ih:0:0".to_string()
             } else {
-                format!(
-                    "crop=w='trunc(iw*{}/2)*2':h='trunc(ih*{}/2)*2':x='trunc(iw*{}/2)*2':y='trunc(ih*{}/2)*2',                     scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h}",
+                let crop = format!(
+                    "crop=w='trunc(iw*{}/2)*2':h='trunc(ih*{}/2)*2':x='trunc(iw*{}/2)*2':y='trunc(ih*{}/2)*2'",
                     n(1.0 - cl - cr), n(1.0 - ct - cb), n(cl), n(ct)
-                )
+                );
+                // "fit": 0 fills the frame, trimming the picture if its shape
+                // differs; 1 keeps all of the picture and leaves black beside it.
+                if e.dials.get("fit").copied().unwrap_or(0.0) >= 0.5 {
+                    format!("{crop},scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bicubic,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black")
+                } else {
+                    format!("{crop},scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,crop={w}:{h}")
+                }
             }
         }
         "sharpen" => format!("unsharp=5:5:{}:5:5:0", n(a * 2.0)),

@@ -196,6 +196,135 @@ pub(crate) const TOPICS: &[DocTopic] = &[
         target: GuideTarget::Viewer,
         buddy_tip: "Switch Quality to Full and hit F11 to watch your edit in YouTube-style fullscreen with your blue markers as chapters!",
     },
+    DocTopic {
+        id: "cutting_blade_bake",
+        chapter: "07",
+        category: "Cutting",
+        title: "The Blade, Cutting at the Playhead & Bake",
+        summary: "Three ways to cut: the Blade for cutting anywhere with the mouse, Ctrl+B for cutting exactly at the playhead, and Bake for flattening stacked clips onto one row.",
+        sections: &[
+            DocSection {
+                heading: "The Blade (B)",
+                body: "Press B. Over the timeline the mouse turns into a blade, and a red line shows where the cut will land. Click a clip to cut it there. The line snaps to the playhead and to markers so a cut can land exactly on them. Press B again or Esc to put the blade away.",
+            },
+            DocSection {
+                heading: "Cut at the Playhead (Ctrl+B)",
+                body: "Park the playhead where you want the cut and press Ctrl+B. The selected clip is cut there; with nothing selected, the clip under the playhead on the main track is cut.",
+            },
+            DocSection {
+                heading: "Bake to One Row",
+                body: "Select two or more clips stacked on rows above or below the main track (Shift+click, or drag a box round them), right-click one and choose Bake to one row. Wherever one clip covers another, the hidden part is cut away, and what is left sits on the lowest of those rows, end to end. One Undo puts it all back.",
+            },
+            DocSection {
+                heading: "When Not to Bake",
+                body: "Bake goes by time only. If the clip on top lets the one underneath show through (a green-screen overlay, a faded clip, a small picture in a corner), the part underneath is still removed and the picture will change. Bake clips that fully cover what is below them.",
+            },
+        ],
+        pro_tip: "Cut first with the Blade, then delete the pieces you don't want: nothing behind a clip is ever erased until you choose to remove it.",
+        shortcut: Some("B = Blade  ·  Ctrl+B = Cut at Playhead  ·  Esc = Put Blade Away"),
+        target: GuideTarget::Timeline,
+        buddy_tip: "Press B and I'll hand you the blade. Click any clip to slice it right where the red line is!",
+    },
+    DocTopic {
+        id: "rows_and_moving",
+        chapter: "08",
+        category: "Timeline",
+        title: "Rows, Background Tracks & Moving Clips",
+        summary: "The main track (V1) is the spine of the video. Rows above it lay over the picture; background rows (BG1, BG2) sit under it; sound rows sit below.",
+        sections: &[
+            DocSection {
+                heading: "Dropping Files In",
+                body: "Drag a video, picture or sound from a Windows folder onto the timeline and it is imported and placed there in one step. Drop it on the Media Pool instead and it is only imported, ready to use later.",
+            },
+            DocSection {
+                heading: "Background Rows",
+                body: "BG1 and BG2 sit under the main track and take backgrounds or any clip. More can be added from the track menus. Nothing on a background row can erase or push the clips above it.",
+            },
+            DocSection {
+                heading: "Moving Several Clips at Once",
+                body: "Select several clips, then drag any one of them. Dragged sideways they all shift in time together. Dragged to another row, every selected clip that shared the dragged clip's row moves to the new row with it; selected clips on other rows keep their rows.",
+            },
+        ],
+        pro_tip: "A straight up-or-down drag changes the row and leaves the timing exactly as it was.",
+        shortcut: Some("Shift+Click = Add to Selection  ·  Ctrl+A = Select Everything"),
+        target: GuideTarget::Timeline,
+        buddy_tip: "Select a few clips, grab one, and drag it to another row. Its neighbours come along for the ride!",
+    },
+    DocTopic {
+        id: "captions_styles",
+        chapter: "09",
+        category: "Captions",
+        title: "Captions & the 20 Caption Styles",
+        summary: "AntonCut listens to your video, writes the words as captions, and lights up each word as it is spoken.",
+        sections: &[
+            DocSection {
+                heading: "Making Captions",
+                body: "Open the Captions page from the bottom bar and press Make captions. The words appear as a list you can read through and correct.",
+            },
+            DocSection {
+                heading: "Picking a Style",
+                body: "Use the style drop-down on the Captions page. There are 20: clean outlines, boxed and pill styles, heavy creator styles, pixel-font retro styles and the 3DS Phone look. Each has its own colour for the word being spoken.",
+            },
+            DocSection {
+                heading: "In the Finished Video",
+                body: "With captions switched on, they are burned into the exported video in the style you picked, so they show everywhere the video is played.",
+            },
+        ],
+        pro_tip: "Pick the style before you fine-tune the wording: wide pixel fonts fit fewer words on a line than the outline styles.",
+        shortcut: None,
+        target: GuideTarget::Viewer,
+        buddy_tip: "Try a few caption styles from the drop-down. The viewer shows each one straight away!",
+    },
+    DocTopic {
+        id: "auto_crop",
+        chapter: "10",
+        category: "Clean-up",
+        title: "Auto Crop: Removing Black Borders",
+        summary: "Auto crop looks at a clip once, finds the black border on each side, and cuts it off.",
+        sections: &[
+            DocSection {
+                heading: "Adding It",
+                body: "Add Auto crop to a clip from the FX tab, under Clean-up. It measures the left, top, right and bottom borders separately, then tells you in the status bar how much it cut from each side.",
+            },
+            DocSection {
+                heading: "Sides",
+                body: "All sides is the usual choice. Top and bottom removes only letterbox bars and leaves the sides alone. Left and right removes only the side bars.",
+            },
+            DocSection {
+                heading: "After Crop: Fill or Fit",
+                body: "Fill the frame zooms the picture until the frame is full, which can trim a little off the picture if its shape differs from the frame. Fit, keep it all shows the whole picture and leaves empty space beside it instead.",
+            },
+        ],
+        pro_tip: "Captures from consoles and capture cards usually want All sides and Fill. Wide films in a tall Short usually want Top and bottom and Fit.",
+        shortcut: None,
+        target: GuideTarget::FxTab,
+        buddy_tip: "Black bars round your gameplay? Drop Auto crop on the clip and watch them disappear!",
+    },
+    DocTopic {
+        id: "saving_recording",
+        chapter: "11",
+        category: "Saving & Recording",
+        title: "Saving, Closing & Recording",
+        summary: "Your work is saved for you as you go, AntonCut asks before closing with unsaved changes, and Record starts a recording without leaving the editor.",
+        sections: &[
+            DocSection {
+                heading: "Saving",
+                body: "Ctrl+S saves the project; Ctrl+Shift+S saves it under a new name. AntonCut also saves by itself a few moments after each change, unless you switch that off in Preferences.",
+            },
+            DocSection {
+                heading: "Closing",
+                body: "If you close the window while something is not yet saved, AntonCut asks: Save and close, Close without saving, or Cancel. With everything saved it simply closes.",
+            },
+            DocSection {
+                heading: "Recording (F9)",
+                body: "Press F9 or the Record button in the top bar. If AntonRecord is installed beside AntonCut or in your Downloads folder, it opens. Otherwise AntonCut's own small recorder starts, and F9 again stops it. The gear beside Record holds the small recorder's settings.",
+            },
+        ],
+        pro_tip: "Because saving happens as you go, Close without saving only throws away the last few moments of changes, not the whole session.",
+        shortcut: Some("Ctrl+S = Save  ·  Ctrl+Shift+S = Save As  ·  F9 = Record"),
+        target: GuideTarget::Timeline,
+        buddy_tip: "Don't worry about losing work. I save as you go, and I'll ask before you close with anything unsaved!",
+    },
 ];
 
 pub(crate) struct ActiveGuide {

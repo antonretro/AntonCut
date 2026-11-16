@@ -17,11 +17,16 @@
 //! pattern is drawn once into a big picture (kept on disk) and each frame
 //! is a window cut out of it that slides with time. Sliding by a whole tile
 //! looks the same, so it carries on forever without a seam.
+//!
+//! The abstract looks (Aurora, Orbs, Prism and the rest) are the exception:
+//! the app draws those itself and streams them to ffmpeg. See [`crate::scenes`].
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+
+pub use crate::scenes::Scene;
 
 /// Every background path starts with this.
 pub const PREFIX: &str = "antoncut-bg:";
@@ -213,6 +218,8 @@ pub enum Background {
     Starburst { preset: StarburstPreset, moving: bool },
     Grid,
     Checker,
+    /// An abstract moving look drawn by the app (see [`crate::scenes`]).
+    Scene(Scene),
     /// The moving pattern. `size` is the tile width on a 1080-pixel frame.
     AntonRetro { size: u32 },
     /// One plain colour.
@@ -233,6 +240,7 @@ impl Background {
             }
             Background::Grid => PathBuf::from(format!("{PREFIX}grid")),
             Background::Checker => PathBuf::from(format!("{PREFIX}checker")),
+            Background::Scene(s) => PathBuf::from(format!("{PREFIX}scene/{}", s.slug())),
             Background::AntonRetro { size } if size == DEFAULT_SIZE => PathBuf::from(format!("{PREFIX}anton-retro")),
             Background::AntonRetro { size } => PathBuf::from(format!("{PREFIX}anton-retro?size={size}")),
             Background::Color(c) => PathBuf::from(format!("{PREFIX}color/{}", hex(c))),
@@ -253,6 +261,7 @@ impl Background {
             }
             Background::Grid => "Synthwave grid".into(),
             Background::Checker => "Checker drift".into(),
+            Background::Scene(s) => s.label().into(),
             Background::AntonRetro { size } => match SIZES.iter().find(|s| s.1 == size) {
                 Some((_, DEFAULT_SIZE)) => "Anton Retro".into(),
                 Some((label, _)) => format!("Anton Retro ({})", label.to_lowercase()),
@@ -275,6 +284,7 @@ impl Background {
                 | Background::Starburst { moving: true, .. }
                 | Background::Grid
                 | Background::Checker
+                | Background::Scene(_)
         )
     }
 }
@@ -318,6 +328,9 @@ pub fn parse(path: &Path) -> Option<Background> {
             None => (s, true),
         };
         return StarburstPreset::parse(slug).map(|preset| Background::Starburst { preset, moving });
+    }
+    if let Some(slug) = rest.strip_prefix("scene/") {
+        return Scene::parse(slug).map(Background::Scene);
     }
     if let Some(hex) = rest.strip_prefix("color/") {
         if hex.len() != 6 || !hex.is_ascii() {
@@ -555,6 +568,8 @@ pub fn source_graph_with_speed(bg: Background, frame: (u32, u32), fps: (u32, u32
     let color = |c: [u8; 3]| format!("color=c=0x{}:s={w}x{h}:r={n}/{d}", hex(c));
     let size = match bg {
         Background::Color(c) => return Some(color(c)),
+        // Drawn by the app, not by a filter: see `input_args_with_speed`.
+        Background::Scene(_) => return None,
         Background::Gradient { preset, moving } => {
             let (a, b) = preset.colors();
             let mix = if moving {
@@ -690,6 +705,12 @@ pub fn input_args(bg: Background, frame: (u32, u32), fps: (u32, u32), len: f64, 
 /// Like [`input_args`], with a movement speed multiplier (`1.0` = normal).
 pub fn input_args_with_speed(bg: Background, frame: (u32, u32), fps: (u32, u32), len: f64, offset: f64, speed_mul: f64) -> Vec<OsString> {
     let (w, h) = (even(frame.0), even(frame.1));
+    if let Background::Scene(scene) = bg {
+        // The app draws these and ffmpeg reads the frames from it.
+        if let Some(args) = crate::scenes::stream_args(scene, (w, h), fps, len, offset, speed_mul) {
+            return args;
+        }
+    }
     let graph = source_graph_with_speed(bg, frame, fps, offset, speed_mul)
         .unwrap_or_else(|| format!("color=c=0x{}:s={w}x{h}:r={}/{}", hex(RED), fps.0.max(1), fps.1.max(1)));
     ["-f", "lavfi", "-t", &format!("{:.6}", len.max(0.001)), "-i", &graph].map(OsString::from).to_vec()
@@ -707,6 +728,12 @@ mod tests {
             Background::Color([0, 0, 0]),
             Background::Color(RED),
             Background::Color([0x12, 0xab, 0xff]),
+            Background::Scene(Scene::Aurora),
+            Background::Scene(Scene::Glass),
+            Background::Scene(Scene::Orbs),
+            Background::Scene(Scene::Ribbons),
+            Background::Scene(Scene::Prism),
+            Background::Scene(Scene::Dotwave),
         ] {
             assert_eq!(parse(&bg.path()), Some(bg), "{:?}", bg.path());
             assert!(is_generated(&bg.path()));
@@ -736,6 +763,9 @@ mod tests {
         assert_eq!(Background::AntonRetro { size: 800 }.name(), "Anton Retro (small)");
         assert_eq!(Background::Color(RED).name(), "Anton Retro red");
         assert_eq!(Background::Color([1, 2, 3]).name(), "Colour #010203");
+        assert_eq!(Background::Scene(Scene::Dotwave).name(), "Dotwave");
+        assert_eq!(Background::Scene(Scene::Prism).path(), PathBuf::from("antoncut-bg:scene/prism"));
+        assert!(Background::Scene(Scene::Orbs).animated());
     }
 
     #[test]
@@ -813,6 +843,23 @@ mod tests {
     fn colours_need_no_files() {
         let g = source_graph(Background::Color([0, 0, 0]), (1080, 1920), (30, 1), 0.0).unwrap();
         assert_eq!(g, "color=c=0x000000:s=1080x1920:r=30/1");
+    }
+
+    #[test]
+    fn an_abstract_look_reaches_ffmpeg_exactly_as_the_app_draws_it() {
+        // What the viewer and the export read is the app's own drawing, at
+        // the clip's own time: 12.5 s in, the second frame.
+        for (frame, bg) in [((160, 90), Scene::Ribbons), ((90, 160), Scene::Dotwave), ((96, 120), Scene::Prism)] {
+            let out = crate::command("ffmpeg")
+                .args(["-v", "error", "-nostdin"])
+                .args(input_args(Background::Scene(bg), frame, (30, 1), 0.5, 12.5))
+                .args(["-vf", r"select=eq(n\,1)", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .expect("ffmpeg runs");
+            assert!(out.stdout == crate::scenes::render(bg, frame, 12.5 + 1.0 / 30.0), "{bg:?} at {frame:?}: {} bytes", out.stdout.len());
+        }
     }
 
     #[test]

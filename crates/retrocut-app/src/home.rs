@@ -605,7 +605,7 @@ impl App {
 
     pub(crate) fn help_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Help", |ui| {
-            if ui.button("📘 Learn & Interactive Docs   F1").clicked() {
+            if ui.button("📘 Documentation   F1").clicked() {
                 ui.close_menu();
                 self.learn.open = true;
             }

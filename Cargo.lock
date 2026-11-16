@@ -2603,6 +2603,7 @@ dependencies = [
  "anton-ui",
  "eframe",
  "embed-resource",
+ "png",
  "retrocut-core",
  "retrocut-import",
  "retrocut-media",

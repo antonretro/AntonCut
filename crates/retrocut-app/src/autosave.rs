@@ -202,9 +202,54 @@ pub(crate) fn keep_version_of(path: &Path) {
 
 impl App {
     /// Call once a frame.
+    /// Asks before the window closes with changes not yet saved: save them,
+    /// throw them away, or stay. With nothing unsaved the window just closes.
+    pub(crate) fn exit_confirm(&mut self, ctx: &egui::Context) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.windowless {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !EXIT_DECIDED.load(Relaxed) && (self.dirty || self.tabs.any_dirty()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            EXIT_ASKING.store(true, Relaxed);
+        }
+        if !EXIT_ASKING.load(Relaxed) {
+            return;
+        }
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::new("exit-confirm")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Save your changes before closing?");
+            ui.add_space(4.0);
+            ui.label(format!("\"{}\" has changes that are not saved yet.", self.project.name));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save and close").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Close without saving").clicked() {
+                    choice = Some(false);
+                }
+                if ui.button("Cancel").clicked() {
+                    EXIT_ASKING.store(false, Relaxed);
+                }
+            });
+        });
+        if modal.should_close() {
+            EXIT_ASKING.store(false, Relaxed);
+        }
+        if let Some(save) = choice {
+            EXIT_DISCARD.store(!save, Relaxed);
+            EXIT_DECIDED.store(true, Relaxed);
+            EXIT_ASKING.store(false, Relaxed);
+            // Closing runs `on_exit`, which saves everything unless told not to.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     pub(crate) fn autosave(&mut self, ctx: &egui::Context) {
         // Switched off in Preferences. Closing the window still saves.
-        if self.x.settings.no_autosave {
+        if self.x.settings.no_autosave || self.windowless {
             return;
         }
         let since = egui::Id::new("autosave-changed-at");
@@ -382,4 +427,16 @@ mod tests {
         assert_eq!(listed[0].1, "2026-10-12 10-00");
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// The closing question is on screen.
+static EXIT_ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The closing question has been answered, so the window may close.
+static EXIT_DECIDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The answer was "Close without saving".
+static EXIT_DISCARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether closing should leave the project files untouched.
+pub(crate) fn exit_discards() -> bool {
+    EXIT_DISCARD.load(std::sync::atomic::Ordering::Relaxed)
 }

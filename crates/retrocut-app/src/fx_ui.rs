@@ -460,6 +460,28 @@ impl App {
                         }
                     });
                 }
+                if e.kind == "autocrop" {
+                    // Two choices kept as dials: which sides to cut, and
+                    // whether the picture then fills the frame or fits in it.
+                    for (key, label, names) in [
+                        ("sides", "Sides", &["All sides", "Top and bottom", "Left and right"][..]),
+                        ("fit", "After crop", &["Fill the frame", "Fit, keep it all"][..]),
+                    ] {
+                        let now = (e.dial(key).round() as usize).min(names.len() - 1);
+                        let mut pick = now;
+                        crate::theme::prop_row(ui, label, now != 0, |ui| {
+                            egui::ComboBox::from_id_salt(("autocrop", key, i)).selected_text(names[now]).show_ui(ui, |ui| {
+                                for (n, name) in names.iter().enumerate() {
+                                    ui.selectable_value(&mut pick, n, *name);
+                                }
+                            });
+                        });
+                        if pick != now {
+                            edited.dials.insert(key.to_string(), pick as f32);
+                            slid = Some((i, edited.clone()));
+                        }
+                    }
+                }
                 if let Some(mut c) = e.colour {
                     crate::theme::prop_row(ui, "Colour", Some(c) != usual.colour, |ui| {
                         if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {

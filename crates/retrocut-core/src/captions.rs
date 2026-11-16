@@ -40,12 +40,32 @@ pub enum CaptionStyle {
     NeonCyber,
     /// Clean white text inside a dark charcoal pill box with orange spoken word.
     DarkPill,
+    /// White heavy text with an orange outline, spoken word yellow.
+    Sunset,
+    /// Rounded white text with a teal outline, spoken word mint.
+    MintPop,
+    /// White text on a blue box, spoken word yellow.
+    SkyBox,
+    /// Black text on a gold box, spoken word red.
+    GoldBar,
+    /// Small clean white text with a thin outline, spoken word light blue.
+    Minimal,
+    /// White heavy text with a purple outline, spoken word yellow.
+    RoyalPurple,
+    /// Pixel font on a pea-green box in four-shade handheld greens.
+    GameBoy,
+    /// Pixel font, white with a navy outline, spoken word red.
+    Arcade,
+    /// Rounded white text with a navy outline, spoken word cyan.
+    Ice,
+    /// Rounded white text on a pink box, spoken word yellow.
+    Bubblegum,
     #[default]
     ThreeDsPhone,
 }
 
 impl CaptionStyle {
-    pub const ALL: [CaptionStyle; 10] = [
+    pub const ALL: [CaptionStyle; 20] = [
         CaptionStyle::Outline,
         CaptionStyle::Box,
         CaptionStyle::Rounded,
@@ -55,6 +75,16 @@ impl CaptionStyle {
         CaptionStyle::CinemaYellow,
         CaptionStyle::NeonCyber,
         CaptionStyle::DarkPill,
+        CaptionStyle::Sunset,
+        CaptionStyle::MintPop,
+        CaptionStyle::SkyBox,
+        CaptionStyle::GoldBar,
+        CaptionStyle::Minimal,
+        CaptionStyle::RoyalPurple,
+        CaptionStyle::GameBoy,
+        CaptionStyle::Arcade,
+        CaptionStyle::Ice,
+        CaptionStyle::Bubblegum,
         CaptionStyle::ThreeDsPhone,
     ];
 
@@ -69,6 +99,16 @@ impl CaptionStyle {
             CaptionStyle::CinemaYellow => "Cinema Yellow",
             CaptionStyle::NeonCyber => "Neon Glow",
             CaptionStyle::DarkPill => "Dark Pill",
+            CaptionStyle::Sunset => "Sunset",
+            CaptionStyle::MintPop => "Mint Pop",
+            CaptionStyle::SkyBox => "Sky Box",
+            CaptionStyle::GoldBar => "Gold Bar",
+            CaptionStyle::Minimal => "Minimal",
+            CaptionStyle::RoyalPurple => "Royal Purple",
+            CaptionStyle::GameBoy => "Handheld Green",
+            CaptionStyle::Arcade => "Arcade",
+            CaptionStyle::Ice => "Ice",
+            CaptionStyle::Bubblegum => "Bubblegum",
             CaptionStyle::ThreeDsPhone => "3DS Phone",
         }
     }
@@ -159,6 +199,106 @@ impl CaptionStyle {
                 highlight: [255, 46, 178],
                 shadow: true,
                 boxed: false,
+            },
+            CaptionStyle::Sunset => Look {
+                font: "Poppins Black",
+                size: 0.074,
+                fill: [255, 255, 255],
+                outline: [255, 106, 0],
+                outline_size: 0.09,
+                highlight: [255, 225, 74],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::MintPop => Look {
+                font: "Arial Rounded MT Bold",
+                size: 0.074,
+                fill: [255, 255, 255],
+                outline: [0, 150, 136],
+                outline_size: 0.08,
+                highlight: [180, 255, 220],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::SkyBox => Look {
+                font: "Open Sans",
+                size: 0.05,
+                fill: [255, 255, 255],
+                outline: [30, 110, 255],
+                outline_size: 0.3,
+                highlight: [255, 225, 74],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::GoldBar => Look {
+                font: "Poppins Black",
+                size: 0.052,
+                fill: [0, 0, 0],
+                outline: [255, 200, 40],
+                outline_size: 0.28,
+                highlight: [200, 0, 20],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::Minimal => Look {
+                font: "Open Sans",
+                size: 0.05,
+                fill: [255, 255, 255],
+                outline: [0, 0, 0],
+                outline_size: 0.04,
+                highlight: [120, 200, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::RoyalPurple => Look {
+                font: "Poppins Black",
+                size: 0.074,
+                fill: [255, 255, 255],
+                outline: [90, 40, 200],
+                outline_size: 0.09,
+                highlight: [255, 225, 74],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::GameBoy => Look {
+                font: "Press Start 2P",
+                size: 0.036,
+                fill: [15, 56, 15],
+                outline: [155, 188, 15],
+                outline_size: 0.34,
+                highlight: [48, 98, 48],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::Arcade => Look {
+                font: "Press Start 2P",
+                size: 0.04,
+                fill: [255, 255, 255],
+                outline: [20, 20, 120],
+                outline_size: 0.12,
+                highlight: [255, 60, 60],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::Ice => Look {
+                font: "Arial Rounded MT Bold",
+                size: 0.074,
+                fill: [255, 255, 255],
+                outline: [10, 60, 130],
+                outline_size: 0.08,
+                highlight: [90, 220, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::Bubblegum => Look {
+                font: "Arial Rounded MT Bold",
+                size: 0.052,
+                fill: [255, 255, 255],
+                outline: [255, 92, 170],
+                outline_size: 0.3,
+                highlight: [255, 225, 74],
+                shadow: false,
+                boxed: true,
             },
             CaptionStyle::ThreeDsPhone => Look {
                 font: "Open Sans SemiCondensed ExtraBold",

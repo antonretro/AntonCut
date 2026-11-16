@@ -3,6 +3,7 @@
 
 pub mod background;
 pub mod cache;
+pub mod scenes;
 pub mod thumbs;
 pub mod transcribe;
 

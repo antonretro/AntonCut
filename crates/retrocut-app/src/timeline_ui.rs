@@ -82,7 +82,7 @@ impl App {
                     self.add_default_transition();
                 }
                 tool_gap(ui);
-                if icon_btn(ui, Icon::Blade, "Split at the playhead (B)", true, false) {
+                if icon_btn(ui, Icon::Blade, "Split at the playhead (Ctrl+B)", true, false) {
                     self.split();
                 }
                 if tool_text(ui, "❄ Freeze (F)", false)
@@ -677,6 +677,8 @@ impl App {
                     let sect_row = Rect::from_min_size(Pos2::new(o.x, band_top + RULER), Vec2::new(size.x, SECT));
                     let lanes_rect = Rect::from_min_max(Pos2::new(o.x, rows_view.top()), resp.rect.max);
                     let title_row = Rect::from_min_size(Pos2::new(o.x, band_top + RULER + SECT), Vec2::new(size.x, TITLES));
+                    // Where things are, for the windowless tests that replay drags.
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("timeline-spots"), tracks::Spots { origin_x: o.x, pps, rows_top, layout, title_row, rows_view }));
                     let section_hit = self.paint_sections(&full, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                     let mut hit: Option<ClipId> = None;
                     let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
@@ -1106,9 +1108,26 @@ impl App {
                     if blade {
                         if let Some(pos) = ui.ctx().pointer_hover_pos().filter(over_rows) {
                             let s = ((pos.x - o.x) / pps).max(0.0) as f64;
-                            if let Some(at) = tracks::snap(s, &blade_points, pps, BLADE_SNAP_PX) {
+                            let snapped = tracks::snap(s, &blade_points, pps, BLADE_SNAP_PX);
+                            if let Some(at) = snapped {
                                 guide = Some(at);
                             }
+                            // The mouse becomes the blade: a cut line down the rows
+                            // where the cut will land, and a razor riding on it.
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                            let x = snapped.map_or(pos.x, |at| o.x + at as f32 * pps);
+                            let tip = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("blade-cursor")));
+                            tip.line_segment([Pos2::new(x, rows_top), Pos2::new(x, rows_top + layout.height())], Stroke::new(1.5, Color32::from_rgb(255, 70, 70)));
+                            let blade_at = Pos2::new(x, pos.y);
+                            let body = [
+                                blade_at,
+                                blade_at + Vec2::new(9.0, -13.0),
+                                blade_at + Vec2::new(9.0, -30.0),
+                                blade_at + Vec2::new(-1.0, -30.0),
+                                blade_at + Vec2::new(-1.0, -4.0),
+                            ];
+                            tip.add(egui::Shape::convex_polygon(body.to_vec(), Color32::from_rgb(235, 235, 240), Stroke::new(1.0, Color32::BLACK)));
+                            tip.rect_filled(Rect::from_min_size(blade_at + Vec2::new(-1.0, -30.0), Vec2::new(10.0, 9.0)), 1.5, Color32::from_rgb(230, 0, 18));
                         }
                     }
                     if resp.dnd_hover_payload::<transitions_ui::Dragged>().is_some() {
@@ -1548,13 +1567,17 @@ impl App {
                                 if time_changed || drag.to.is_some() {
                                     self.detach_connected_audio(drag.id, drag.to, Some(drag.target_time));
                                 }
-                            } else if multi_conn && delta_secs.abs() > 0.01 {
-                                let mut conn_moves: Vec<(ClipId, Time)> = Vec::new();
+                            } else if multi_conn && (delta_secs.abs() > 0.01 || drag.to.is_some()) {
+                                // Clips that share the dragged clip's row change rows with it;
+                                // selected clips on other rows only move in time.
+                                let from_lane = self.project.timeline.connected.iter().find(|c| c.id == drag.id).map(|c| c.lane);
+                                let mut conn_moves: Vec<(ClipId, Time, Option<i32>)> = Vec::new();
                                 let mut title_moves: Vec<(retrocut_core::titles::TitleId, Time)> = Vec::new();
                                 for &cid in &group_ids {
                                     if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == cid) {
                                         if let Some(orig_s) = self.project.timeline.connected_start(c) {
-                                            conn_moves.push((cid, Time::from_secs((orig_s.secs() + delta_secs).max(0.0))));
+                                            let lane_to = if Some(c.lane) == from_lane { drag.to } else { None };
+                                            conn_moves.push((cid, Time::from_secs((orig_s.secs() + delta_secs).max(0.0)), lane_to));
                                         }
                                     } else if let Some(ti) = self.project.timeline.title(cid) {
                                         if let Some(orig_s) = self.project.timeline.title_start(ti) {
@@ -1565,8 +1588,7 @@ impl App {
                                 let count = conn_moves.len() + title_moves.len();
                                 if count > 0 {
                                     self.edit(&format!("Moved {count} clips"), |t| {
-                                        for &(cid, new_t) in &conn_moves {
-                                            let lane_to = if cid == drag.id { drag.to } else { None };
+                                        for &(cid, new_t, lane_to) in &conn_moves {
                                             let _ = t.move_connected(cid, new_t, lane_to);
                                         }
                                         for &(tid, new_t) in &title_moves {

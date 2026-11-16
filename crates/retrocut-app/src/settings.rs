@@ -6,6 +6,15 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 12;
 
+/// Set by the windowless mode so pictures and tests never write the user's
+/// settings file (the recent list, for one, is saved on every open).
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stop `Settings::save` writing anything, for the rest of this run.
+pub fn read_only() {
+    READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -71,6 +80,9 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        if READ_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let file = Self::file();
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).ok();

@@ -1,5 +1,5 @@
-//! The Backgrounds tab on the Edit page: the moving Anton Retro pattern and
-//! plain colours, ready to drag onto the timeline.
+//! The Backgrounds tab on the Edit page: the moving Anton Retro pattern, the
+//! abstract looks and plain colours, ready to drag onto the timeline.
 //!
 //! A background goes on the timeline like any clip and can be stretched to
 //! any length. It is made by ffmpeg as it plays (see
@@ -10,7 +10,7 @@
 use crate::{tracks, App, accent, BG2, DIM, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{MediaId, MediaItem, Time};
-use retrocut_media::background::{self, Background, GradientPreset, StarburstPreset, RED, SIZES};
+use retrocut_media::background::{self, Background, GradientPreset, Scene, StarburstPreset, RED, SIZES};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -79,7 +79,12 @@ pub fn from_kind(kind: &str, colour: Option<&str>, size: Option<u32>) -> Option<
         let s = s.trim_start_matches('#');
         background::parse(std::path::Path::new(&format!("{}color/{s}", background::PREFIX)))
     };
-    match kind.to_lowercase().replace([' ', '_'], "-").as_str() {
+    let kind = kind.to_lowercase().replace([' ', '_'], "-");
+    if let Some(scene) = Scene::parse(&kind) {
+        return Some(Background::Scene(scene));
+    }
+    match kind.as_str() {
+        "dots" | "dot-wave" => Some(Background::Scene(Scene::Dotwave)),
         "crumpled-paper" | "paper" => Some(Background::CrumpledPaper { moving: true }),
         "anton-retro" | "retro" | "pattern" => Some(Background::AntonRetro { size: size.unwrap_or(background::DEFAULT_SIZE).clamp(400, 3000) }),
         "black" => Some(Background::Color([0, 0, 0])),
@@ -146,6 +151,17 @@ impl App {
                 let cols = (((width - 16.0 + 8.0) / 108.0).floor() as usize).max(1);
 
                 ui.add_space(6.0);
+                ui.label(egui::RichText::new("Abstract").color(TEXT).strong());
+                ui.add_space(2.0);
+                let scenes = Scene::ALL.map(Background::Scene);
+                for bg in scenes {
+                    self.ask_preview(bg, ui.ctx());
+                }
+                for row in scenes.chunks(cols) {
+                    self.background_row(ui, row, &mut add, &mut drag);
+                }
+
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("Moving").color(TEXT).strong());
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Pattern size").color(DIM).small());
@@ -265,7 +281,8 @@ impl App {
                     | Background::Gradient { .. }
                     | Background::Starburst { .. }
                     | Background::Grid
-                    | Background::Checker => {
+                    | Background::Checker
+                    | Background::Scene(_) => {
                         p.rect_filled(thumb, 3.0, BG2);
                         if let Some(tex) = self.bg.previews.get(&bg.path()) {
                             p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -314,5 +331,19 @@ mod tests {
         assert_eq!(from_kind("colour", Some("#12AB34"), None), Some(Background::Color([0x12, 0xab, 0x34])));
         assert_eq!(from_kind("colour", None, None), None);
         assert_eq!(from_kind("stars", None, None), None);
+    }
+
+    #[test]
+    fn the_abstract_looks_are_reachable_by_name() {
+        for (kind, scene) in [("aurora", Scene::Aurora), ("Glass", Scene::Glass), ("orbs", Scene::Orbs), ("RIBBONS", Scene::Ribbons), ("prism", Scene::Prism), ("dotwave", Scene::Dotwave), ("dot wave", Scene::Dotwave)] {
+            assert_eq!(from_kind(kind, None, None), Some(Background::Scene(scene)), "{kind}");
+        }
+        // Each is a library item like any other background, in any format.
+        for scene in Scene::ALL {
+            let m = media_item(Background::Scene(scene), (1080, 1350), 30.0);
+            assert_eq!(m.name, scene.label());
+            assert_eq!(background::parse(&m.path), Some(Background::Scene(scene)));
+            assert!(Background::Scene(scene).animated());
+        }
     }
 }

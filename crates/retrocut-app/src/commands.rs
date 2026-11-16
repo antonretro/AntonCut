@@ -78,7 +78,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Play / pause", "Space", "playback start stop", Cmd::PlayPause),
     c("Go to start", "Home", "beginning playhead", Cmd::ToStart),
     c("Go to end", "End", "playhead", Cmd::ToEnd),
-    c("Split at the playhead", "B", "cut blade razor", Cmd::Split),
+    c("Split at the playhead", "Ctrl+B", "cut blade razor", Cmd::Split),
     c("Delete the selected clip", "Del", "remove", Cmd::Delete),
     c("Undo", "Ctrl+Z", "back", Cmd::Undo),
     c("Redo", "Ctrl+Y", "again", Cmd::Redo),
@@ -496,13 +496,13 @@ mod tests {
 
     #[test]
     fn hover_texts_are_written_like_the_menus() {
-        assert_eq!(menu_style_tip("Split at the playhead (B)"), "Split at the playhead   B");
+        assert_eq!(menu_style_tip("Split at the playhead (Ctrl+B)"), "Split at the playhead   Ctrl+B");
         assert_eq!(menu_style_tip("Undo (Ctrl+Z)"), "Undo   Ctrl+Z");
         assert_eq!(menu_style_tip("Move the clip earlier (Alt+Left)"), "Move the clip earlier   Alt+Left");
         // Not a shortcut: left as it was.
         assert_eq!(menu_style_tip("Media (the files)"), "Media (the files)");
         assert_eq!(menu_style_tip("Import media"), "Import media");
-        assert_eq!(with_keys("Split", Cmd::Split), "Split   B");
+        assert_eq!(with_keys("Split", Cmd::Split), "Split   Ctrl+B");
         assert_eq!(with_keys("Versions…", Cmd::Versions), "Versions…");
     }
 

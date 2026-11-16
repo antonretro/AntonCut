@@ -47,6 +47,7 @@ mod tabs;
 mod theme;
 mod toasts;
 mod tracks;
+mod windowless;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};
@@ -285,6 +286,9 @@ struct App {
     splash_steps: Vec<String>,
     /// The other open projects, and the clips last copied (see `tabs.rs`).
     tabs: tabs::State,
+    /// Made by `App::new` alone, with no window: no splash, tune or
+    /// autosave. `start_up` turns it off.
+    windowless: bool,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -310,6 +314,10 @@ pub(crate) fn media_item(path: PathBuf) -> Probed {
 
 fn main() -> eframe::Result {
     let started = Instant::now();
+    // `AntonCut --picture out.png ...`: no window, one page saved as a picture.
+    if std::env::args().any(|a| a == "--picture") {
+        std::process::exit(windowless::run_cli(std::env::args().skip(1).collect()));
+    }
     // `retrocut --mcp`: no window, an AI assistant drives the editor instead.
     if std::env::args().any(|a| a == "--mcp") {
         mcp::run();
@@ -351,179 +359,210 @@ fn main() -> eframe::Result {
             theme::apply(&cc.egui_ctx);
             // Ctrl + and Ctrl − zoom the timeline, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
-            let (tx, rx) = channel();
-            let epoch_live = Arc::new(AtomicU64::new(0));
-            let (asset_tx, asset_rx) = asset_worker(cc.egui_ctx.clone(), epoch_live.clone());
-            let mut app = App {
-                project: Project::default(),
-                history: History::default(),
-                path: None,
-                dirty: false,
-                autosave_backed_up: Default::default(),
-                page: Page::Edit,
-                selected: None,
-                lib_selected: None,
-                playhead: Time::ZERO,
-                px_per_sec: 60.0,
-                status: "Drop video, audio or image files anywhere to import them.".into(),
-                pending: 0,
-                tx,
-                rx,
-                started,
-                first_frame_ms: None,
-                frame_dt_ema: 1.0 / 60.0,
-                last_dt: 1.0 / 60.0,
-                player: {
-                    let ctx = cc.egui_ctx.clone();
-                    Player::new(Arc::new(move || ctx.request_repaint()))
-                },
-                texture: None,
-                rev: 0,
-                shown: None,
-                motion_preview: None,
-                viewer_scopes_active: false,
-                auto_timeline: false,
-                auto_play: false,
-                show_pool: true,
-                show_inspector: false,
-                show_timeline: true,
-                lib_filter: String::new(),
-                lib_grid: true,
-                el_browsing: false,
-                strips: HashMap::new(),
-                waves: HashMap::new(),
-                epoch: 0,
-                epoch_live,
-                asset_tx,
-                asset_rx,
-                x: pages::State::new(),
-                download: Default::default(),
-                c: Default::default(),
-                s: Default::default(),
-                t: Default::default(),
-                h: Default::default(),
-                ti: Default::default(),
-                bg: Default::default(),
-            presets: Default::default(),
-            learn: Default::default(),
-            preview_quality: PreviewQuality::Fast,
-            viewer_scale: ViewerScale::Fit,
-            viewer_fullscreen: false,
-            confirm_close: false,
-            confirm_close_project: false,
-            allow_close: false,
-                fx: Default::default(),
-                lk: Default::default(),
-                sd: Default::default(),
-                mo: Default::default(),
-                ri: Default::default(),
-                tool: Default::default(),
-                trim_drag: None,
-                shuttle: 0,
-                mark_in: None,
-                mark_out: None,
-                vo: Default::default(),
-                tracks: Default::default(),
-                cap: Default::default(),
-                cmds: Default::default(),
-                toast: Default::default(),
-                history_open: false,
-                versions_open: false,
-                version_since: None,
-                meter: Default::default(),
-                monitor_vol: 1.0,
-                skim: None,
-                splash: Default::default(),
-                splash_steps: splash_steps(),
-                tabs: Default::default(),
-            };
-            // The drop hint is there from the start; it isn't news.
-            app.toast.seen = app.status.clone();
-            autosave::learn_local_offset();
-            app.apply_default_fps();
-            app.rescan_library(&cc.egui_ctx);
-            // Partial files from an export that never finished (crash or power cut).
-            let leftovers = retrocut_playback::export::clean_leftovers();
-            if !leftovers.is_empty() {
-                app.status = format!("Removed {} unfinished export file(s) from last time.", leftovers.len());
-            }
-            std::thread::spawn(|| {
-                let _ = retrocut_media::cache::compact_cache(retrocut_media::cache::DEFAULT_CACHE_CAP_BYTES);
-            });
-            // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
-            let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-            let mut flag = |name: &str| {
-                let n = args.len();
-                args.retain(|a| a.as_os_str() != name);
-                args.len() != n
-            };
-            app.auto_timeline = flag("--timeline");
-            app.auto_play = flag("--play");
-            // Dev flags: start on another page.
-            app.s.show = flag("--sections");
-            app.t.browsing = flag("--transitions");
-            app.ti.browsing = flag("--titles");
-            let inspect = flag("--inspect");
-            let select_first = flag("--select-first");
-            let colour_tab = flag("--colour-tab");
-            // Dev flags: open the command search, the History or the
-            // Versions window at start, to picture them.
-            if flag("--commands") {
-                // A typo on purpose, to show it still finds Export.
-                app.cmds.show_pinned("exprot");
-            }
-            app.history_open = flag("--history");
-            app.versions_open = flag("--versions");
-            for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion), ("--ideas", Page::Ideas), ("--cutting", Page::Cutting), ("--script", Page::Script), ("--check", Page::Check)] {
-                if flag(name) {
-                    app.page = page;
-                }
-            }
-            let setup = flag("--setup");
-            let tour = flag("--tour");
-            let home = flag("--home");
-            let plain = args.is_empty() && app.page == Page::Edit && !app.s.show && !app.t.browsing && !app.ti.browsing;
-            match args.first() {
-                // Several project files: each opens in its own tab.
-                Some(p) if p.extension().is_some_and(|e| e == "rcproj") => {
-                    for p in args.iter().filter(|p| p.extension().is_some_and(|e| e == "rcproj")) {
-                        app.open(p.clone());
-                    }
-                }
-                _ => app.import(args, &cc.egui_ctx),
-            }
-            // Opened with nothing: start at Home, and on first run ask the setup questions.
-            if plain || home {
-                app.page = Page::Home;
-                if !app.x.settings.onboarded {
-                    app.h.setup = Some(0);
-                }
-            }
-            if setup {
-                app.h.setup = Some(0);
-            }
-            if tour {
-                app.start_tour();
-            }
-            // Dev flag: open with the first title selected, to see the inspector.
-            if inspect {
-                app.ti.selected = app.project.timeline.titles.first().map(|t| t.id);
-            }
-            // Dev flag: open with the first storyline clip selected, to see
-            // the Inspector on a clip.
-            if select_first {
-                app.selected = app.project.timeline.clips.first().map(|c| c.id);
-            }
-            // Dev flag: start the Inspector on a video clip's Colour tab.
-            if colour_tab {
-                inspector_ui::remember_tab(&cc.egui_ctx, inspector_ui::Kind::VideoClip, inspector_ui::Tab::Colour);
-            }
+            let mut app = App::new(&cc.egui_ctx);
+            app.start_up(&cc.egui_ctx, started);
+            app.apply_args(std::env::args_os().skip(1).map(PathBuf::from).collect(), &cc.egui_ctx);
             if let Some(rs) = &cc.wgpu_render_state {
                 app.lk.live.ready = gpu_grade::install(rs);
             }
             Ok(Box::new(app))
         }),
     )
+}
+
+impl App {
+    /// The editor with nothing started: no sound device, no splash or
+    /// start-up tune, settings at their defaults (not read from disk) and
+    /// autosave off. Only the thumbnail worker thread runs. The windowless
+    /// mode (`windowless.rs`) drives this; the real window calls `start_up`
+    /// after it.
+    pub(crate) fn new(ctx: &egui::Context) -> App {
+        let (tx, rx) = channel();
+        let epoch_live = Arc::new(AtomicU64::new(0));
+        let (asset_tx, asset_rx) = asset_worker(ctx.clone(), epoch_live.clone());
+        App {
+            project: Project::default(),
+            history: History::default(),
+            path: None,
+            dirty: false,
+            autosave_backed_up: Default::default(),
+            page: Page::Edit,
+            selected: None,
+            lib_selected: None,
+            playhead: Time::ZERO,
+            px_per_sec: 60.0,
+            status: "Drop video, audio or image files anywhere to import them.".into(),
+            pending: 0,
+            tx,
+            rx,
+            started: Instant::now(),
+            first_frame_ms: None,
+            frame_dt_ema: 1.0 / 60.0,
+            last_dt: 1.0 / 60.0,
+            // Silent until `start_up` opens the sound device.
+            player: {
+                let ctx = ctx.clone();
+                Player::silent(Arc::new(move || ctx.request_repaint()))
+            },
+            texture: None,
+            rev: 0,
+            shown: None,
+            motion_preview: None,
+            viewer_scopes_active: false,
+            auto_timeline: false,
+            auto_play: false,
+            show_pool: true,
+            show_inspector: false,
+            show_timeline: true,
+            lib_filter: String::new(),
+            lib_grid: true,
+            el_browsing: false,
+            strips: HashMap::new(),
+            waves: HashMap::new(),
+            epoch: 0,
+            epoch_live,
+            asset_tx,
+            asset_rx,
+            x: pages::State::with_settings(settings::Settings { no_autosave: true, onboarded: true, ..Default::default() }),
+            download: Default::default(),
+            c: Default::default(),
+            s: Default::default(),
+            t: Default::default(),
+            h: Default::default(),
+            ti: Default::default(),
+            bg: Default::default(),
+        presets: Default::default(),
+        learn: Default::default(),
+        preview_quality: PreviewQuality::Fast,
+        viewer_scale: ViewerScale::Fit,
+        viewer_fullscreen: false,
+        confirm_close: false,
+        confirm_close_project: false,
+        allow_close: false,
+            fx: Default::default(),
+            lk: Default::default(),
+            sd: Default::default(),
+            mo: Default::default(),
+            ri: Default::default(),
+            tool: Default::default(),
+            trim_drag: None,
+            shuttle: 0,
+            mark_in: None,
+            mark_out: None,
+            vo: Default::default(),
+            tracks: Default::default(),
+            cap: Default::default(),
+            cmds: Default::default(),
+            toast: Default::default(),
+            history_open: false,
+            versions_open: false,
+            version_since: None,
+            meter: Default::default(),
+            monitor_vol: 1.0,
+            skim: None,
+            splash: Default::default(),
+            splash_steps: splash_steps(),
+            tabs: Default::default(),
+            windowless: true,
+        }
+    }
+
+    /// What a real start does on top of `new`: the user's settings, the
+    /// sound device, the splash, and tidying up after the last run.
+    fn start_up(&mut self, ctx: &egui::Context, started: Instant) {
+        self.windowless = false;
+        self.started = started;
+        self.x.settings = settings::Settings::load();
+        self.player = Player::new({
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        });
+        // The drop hint is there from the start; it isn't news.
+        self.toast.seen = self.status.clone();
+        autosave::learn_local_offset();
+        self.apply_default_fps();
+        self.rescan_library(ctx);
+        // Partial files from an export that never finished (crash or power cut).
+        let leftovers = retrocut_playback::export::clean_leftovers();
+        if !leftovers.is_empty() {
+            self.status = format!("Removed {} unfinished export file(s) from last time.", leftovers.len());
+        }
+        std::thread::spawn(|| {
+            let _ = retrocut_media::cache::compact_cache(retrocut_media::cache::DEFAULT_CACHE_CAP_BYTES);
+        });
+    }
+
+    /// The command line: project files or footage to open, and the dev
+    /// flags that start on another page or window.
+    fn apply_args(&mut self, mut args: Vec<PathBuf>, ctx: &egui::Context) {
+        // `retrocut file.rcproj` or `retrocut clip.mp4 ...`
+        let mut flag = |name: &str| {
+            let n = args.len();
+            args.retain(|a| a.as_os_str() != name);
+            args.len() != n
+        };
+        self.auto_timeline = flag("--timeline");
+        self.auto_play = flag("--play");
+        // Dev flags: start on another page.
+        self.s.show = flag("--sections");
+        self.t.browsing = flag("--transitions");
+        self.ti.browsing = flag("--titles");
+        let inspect = flag("--inspect");
+        let select_first = flag("--select-first");
+        let colour_tab = flag("--colour-tab");
+        // Dev flags: open the command search, the History or the
+        // Versions window at start, to picture them.
+        if flag("--commands") {
+            // A typo on purpose, to show it still finds Export.
+            self.cmds.show_pinned("exprot");
+        }
+        self.history_open = flag("--history");
+        self.versions_open = flag("--versions");
+        for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion), ("--ideas", Page::Ideas), ("--cutting", Page::Cutting), ("--script", Page::Script), ("--check", Page::Check)] {
+            if flag(name) {
+                self.page = page;
+            }
+        }
+        let setup = flag("--setup");
+        let tour = flag("--tour");
+        let home = flag("--home");
+        let plain = args.is_empty() && self.page == Page::Edit && !self.s.show && !self.t.browsing && !self.ti.browsing;
+        match args.first() {
+            // Several project files: each opens in its own tab.
+            Some(p) if p.extension().is_some_and(|e| e == "rcproj") => {
+                for p in args.iter().filter(|p| p.extension().is_some_and(|e| e == "rcproj")) {
+                    self.open(p.clone());
+                }
+            }
+            _ => self.import(args, &ctx),
+        }
+        // Opened with nothing: start at Home, and on first run ask the setup questions.
+        if plain || home {
+            self.page = Page::Home;
+            if !self.x.settings.onboarded {
+                self.h.setup = Some(0);
+            }
+        }
+        if setup {
+            self.h.setup = Some(0);
+        }
+        if tour {
+            self.start_tour();
+        }
+        // Dev flag: open with the first title selected, to see the inspector.
+        if inspect {
+            self.ti.selected = self.project.timeline.titles.first().map(|t| t.id);
+        }
+        // Dev flag: open with the first storyline clip selected, to see
+        // the Inspector on a clip.
+        if select_first {
+            self.selected = self.project.timeline.clips.first().map(|c| c.id);
+        }
+        // Dev flag: start the Inspector on a video clip's Colour tab.
+        if colour_tab {
+            inspector_ui::remember_tab(&ctx, inspector_ui::Kind::VideoClip, inspector_ui::Tab::Colour);
+        }
+    }
 }
 
 impl App {
@@ -1717,7 +1756,7 @@ impl App {
             let cmd = i.modifiers.command;
             (
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
-                i.key_pressed(Key::B),
+                cmd && i.key_pressed(Key::B),
                 cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
                 cmd && (i.key_pressed(Key::Y) || (i.modifiers.shift && i.key_pressed(Key::Z))),
                 cmd && !i.modifiers.shift && i.key_pressed(Key::S),
@@ -1830,6 +1869,15 @@ impl App {
         }
         if split {
             self.split();
+        }
+        // B alone picks the Blade tool; B again (or Esc) puts it away.
+        let (b, esc) = ctx.input(|i| (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(Key::B), i.key_pressed(Key::Escape)));
+        if b && self.tool != edit_tools::EditTool::Blade {
+            self.tool = edit_tools::EditTool::Blade;
+            self.status = "Blade (B) — click a clip to cut it there. B again or Esc to finish; Ctrl+B cuts at the playhead".into();
+        } else if (b || esc) && self.tool == edit_tools::EditTool::Blade {
+            self.tool = edit_tools::EditTool::Select;
+            self.status = "Selection mode (A)".into();
         }
         if undo {
             self.undo();
@@ -2188,7 +2236,7 @@ impl App {
             ui.horizontal(|ui| {
                 self.file_menu(ui, ctx);
                 self.help_menu(ui);
-                if ui.button("📘 Learn").on_hover_text("Open Interactive Documentation & Guided Tours (F1)").clicked() {
+                if ui.button("📘 Documentation").on_hover_text("How to use AntonCut: guides for every part of the editor (F1)").clicked() {
                     self.learn.open = true;
                 }
                 let (search, _) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::hover());
@@ -2804,6 +2852,8 @@ impl App {
                                 p.text(Pos2::new(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, m.duration.timecode(), FontId::monospace(10.0), DIM);
                                 resp
                             };
+                            // Where the tile is, for the windowless tests that replay drags.
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("media-tile", m.id)), resp.rect));
                             if resp.drag_started() {
                                 resp.dnd_set_drag_payload(tracks::MediaDrag(m.id));
                             }
@@ -3230,6 +3280,33 @@ impl App {
 
 }
 
+/// Where the mouse is in the window while files are dragged in from outside.
+/// Windows sends the window no mouse moves during such a drag, so egui's own
+/// pointer is stale (wherever the mouse last was); ask Windows instead.
+fn file_drag_pos(ctx: &egui::Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(p: *mut Point) -> i32;
+        }
+        let mut p = Point { x: 0, y: 0 };
+        // SAFETY: GetCursorPos only writes the two integers of the struct it is given.
+        let ok = unsafe { GetCursorPos(&mut p) } != 0;
+        let inner = ctx.input(|i| i.viewport().inner_rect);
+        if let (true, Some(inner)) = (ok, inner) {
+            let ppp = ctx.pixels_per_point();
+            return Some(Pos2::new(p.x as f32 / ppp - inner.min.x, p.y as f32 / ppp - inner.min.y));
+        }
+    }
+    ctx.input(|i| i.pointer.latest_pos())
+}
+
 /// What the splash's loading line flicks through, in start-up order. Every
 /// name is something this build really has, so the line is never made up.
 fn splash_steps() -> Vec<String> {
@@ -3244,6 +3321,10 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // Never leave ffmpeg writing a half file after the window closes.
         self.x.stop_export();
+        // "Don't save" was chosen in the closing question: leave the files as they are.
+        if autosave::exit_discards() {
+            return;
+        }
         // Nothing is lost on closing: the last changes are written now.
         self.save_now();
         // The projects in the other tabs too, each to its own file.
@@ -3256,9 +3337,19 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ui(ctx);
+    }
+}
+
+impl App {
+    /// One frame of the whole editor. Needs no window, so the windowless
+    /// mode can run it to take pictures and replay drags in tests.
+    pub(crate) fn ui(&mut self, ctx: &egui::Context) {
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_millis());
-            self.replay_startup_splash();
+            if !self.windowless {
+                self.replay_startup_splash();
+            }
         }
         let dt = ctx.input(|i| i.unstable_dt);
         if !self.player.is_playing() {
@@ -3288,10 +3379,7 @@ impl eframe::App for App {
                 }
                 self.page = Page::Edit;
                 self.auto_timeline = true;
-            } else if ctx
-                .input(|i| i.pointer.latest_pos())
-                .is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0))
-            {
+            } else if file_drag_pos(ctx).is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0)) {
                 self.auto_timeline = true;
             }
             self.import(dropped.into_iter().filter(|p| !p.extension().is_some_and(|e| e == "rcproj")).collect(), ctx);
@@ -3559,6 +3647,7 @@ impl eframe::App for App {
         self.versions_window(ctx);
         self.footage_download_window(ctx);
         self.autosave(ctx);
+        self.exit_confirm(ctx);
         self.setup_window(ctx);
         self.tour_overlay(ctx);
         self.splash_overlay(ctx);
@@ -3567,8 +3656,7 @@ impl eframe::App for App {
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let screen = ctx.screen_rect();
             let over_tl = self.page == Page::Edit
-                && ctx.input(|i| i.pointer.latest_pos())
-                    .is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0));
+                && file_drag_pos(ctx).is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0));
             let msg = if self.page == Page::Home || over_tl {
                 "Drop onto Timeline to import & add"
             } else {
@@ -3817,7 +3905,7 @@ fn icon_at(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: Icon, tip:
     let side = (rect.width().min(rect.height()) - 8.0).max(8.0);
     paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(side)), colour);
     let clicked = resp.clicked();
-    // "Split at the playhead (B)" reads "Split at the playhead   B", like the menus.
+    // "Split at the playhead (Ctrl+B)" reads "Split at the playhead   Ctrl+B", like the menus.
     resp.on_hover_text(commands::menu_style_tip(tip));
     enabled && clicked
 }

@@ -21,6 +21,10 @@ pub fn thumb_size(w: u32, h: u32, height: u32) -> (u32, u32) {
 
 /// One RGBA frame from `at_secs` into the file, scaled to `size`.
 pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Option<Vec<u8>> {
+    if let Some(crate::background::Background::Scene(scene)) = crate::background::parse(path) {
+        // The app draws these itself, so there is no need to run ffmpeg.
+        return Some(crate::scenes::render_rgba(scene, size, at_secs.max(0.0)));
+    }
     let mut cmd = command("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]);
     if let Some(bg) = crate::background::parse(path) {

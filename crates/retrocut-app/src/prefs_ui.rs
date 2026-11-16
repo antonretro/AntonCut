@@ -167,7 +167,7 @@ impl App {
             ("Ctrl+Alt+L", "Link / Glue Selected Clips"),
             ("F", "Freeze Frame (2s) at Playhead"),
             ("F11 / Esc", "Toggle / Exit Fullscreen Viewer"),
-            ("F1", "Open Learn & Interactive Docs"),
+            ("F1", "Open Documentation"),
         ] {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(key).monospace().strong().color(accent()));

@@ -26,6 +26,10 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Draws the abstract backgrounds frame by frame, so it needs full speed.
+[profile.dev.package.retrocut-media]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -20,6 +20,8 @@ anton-ui = { path = "../../../anton-ui/crates/anton-ui" }
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
+# Pictures from the windowless mode (windowless.rs).
+png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
 

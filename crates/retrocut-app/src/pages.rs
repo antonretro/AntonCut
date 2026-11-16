@@ -108,10 +108,15 @@ fn file_name(path: &Path) -> String {
 
 impl State {
     pub fn new() -> State {
+        State::with_settings(Settings::load())
+    }
+
+    /// The same with these settings instead of the user's file.
+    pub fn with_settings(settings: Settings) -> State {
         let (scan_tx, scan_rx) = channel();
         let (picture_tx, picture_rx) = channel();
         State {
-            settings: Settings::load(),
+            settings,
             files: Vec::new(),
             scan_tx,
             scan_rx,

@@ -23,6 +23,14 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.3.0",
         &[
+            "Blade: press B and the mouse becomes the blade, with a red line where the cut will land. Click a clip to cut it; B again or Esc puts it away. Ctrl+B cuts at the playhead.",
+            "Bake to one row: select stacked clips, right-click, and the hidden parts are cut away so what is left sits on one row.",
+            "Auto crop has two choices: which sides to cut (all, top and bottom, or left and right) and whether the picture then fills the frame or fits inside it.",
+            "Captions: 20 styles to pick from, up from 10.",
+            "A video dragged in from a folder and dropped on the timeline now goes on the timeline, not only into the media pool.",
+            "Several selected clips dragged to another row now all move there together.",
+            "Record and F9 open AntonRecord when it is installed.",
+            "A new start-up tune.",
             "Background tracks: BG1 and BG2 sit under the main track and take backgrounds or any clip. Add more from the track menus. Nothing on them can erase or push the clips above.",
             "Stacking: a clip dropped on the middle of a main-track clip now lays on top and leaves what is underneath alone. It only goes into the main track where the + INSERT marker shows, beside a cut or in a gap.",
             "Backgrounds dropped at an insert spot go into the main track like any other clip; anywhere else they land on a background track.",

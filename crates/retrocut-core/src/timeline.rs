@@ -671,6 +671,62 @@ impl Timeline {
         Ok((id, right_id))
     }
 
+    /// Bake stacked picture clips down to one row. Wherever one of `ids`
+    /// covers another on a lower row, the covered part is cut away; what is
+    /// left of every clip then sits on the lowest of their rows, end to end.
+    /// Only connected picture clips take part (V2+ and background rows); the
+    /// rest of `ids` is ignored. Returns how many pieces there are and the
+    /// row they are on. Clips that let the one below show through (keyed,
+    /// faded or shrunk) will look different afterwards: this goes by time only.
+    pub fn bake_to_one_row(&mut self, ids: &[ClipId]) -> Result<(usize, i32), EditError> {
+        // (id, lane, start, end), top row first.
+        let mut stack: Vec<(ClipId, i32, Time, Time)> = self
+            .connected
+            .iter()
+            .filter(|c| ids.contains(&c.id) && is_picture_lane(c.lane))
+            .filter_map(|c| self.connected_start(c).map(|s| (c.id, c.lane, s, s + c.duration)))
+            .collect();
+        if stack.len() < 2 {
+            return Err(EditError::NothingThere);
+        }
+        stack.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+        let row = stack.iter().map(|c| c.1).min().unwrap_or(0);
+        let mut covered: Vec<(i32, Time, Time)> = Vec::new();
+        let mut kept: Vec<ClipId> = Vec::new();
+        for &(id, lane, start, end) in &stack {
+            // What is left of this clip: (id, start, end) pieces.
+            let mut pieces = vec![(id, start, end)];
+            for &(_, a, b) in covered.iter().filter(|c| c.0 > lane) {
+                let mut next = Vec::new();
+                for (mut pid, ps, pe) in pieces {
+                    if b <= ps || a >= pe {
+                        next.push((pid, ps, pe));
+                        continue;
+                    }
+                    if a > ps {
+                        let (left, right) = self.split_connected_at(pid, a)?;
+                        next.push((left, ps, a));
+                        pid = right;
+                    }
+                    if b < pe {
+                        let (hidden, right) = self.split_connected_at(pid, b)?;
+                        self.remove_connected(hidden)?;
+                        next.push((right, b, pe));
+                    } else {
+                        self.remove_connected(pid)?;
+                    }
+                }
+                pieces = next;
+            }
+            covered.push((lane, start, end));
+            kept.extend(pieces.iter().map(|p| p.0));
+        }
+        for &id in &kept {
+            self.set_lane(id, row)?;
+        }
+        Ok((kept.len(), row))
+    }
+
     /// Move the start of a clip by `delta` (positive = cut more off the
     /// front). Later clips ripple. Connected clips stay on the same picture.
     pub fn trim_start(&mut self, id: ClipId, delta: Time) -> Result<(), EditError> {
@@ -1564,6 +1620,32 @@ mod tests {
         let b = t.append(2, "b", s(1.0), s(2.0), s(10.0)).unwrap();
         let c = t.append(3, "c", s(0.0), s(6.0), s(10.0)).unwrap();
         (t, a, b, c)
+    }
+
+    #[test]
+    fn baking_cuts_the_covered_part_away_and_puts_the_pieces_on_one_row() {
+        let (mut t, a, _b, _c) = three();
+        let first = Time::ZERO; // `a` is the first clip on the main track
+        // A 10 s background on BG1 and a 3 s clip over it on V2, 2 s in.
+        let bg = t.connect(a, s(0.0), 8, "bg", s(0.0), s(10.0), bg_lane(1)).unwrap();
+        let top = t.connect(a, s(2.0), 9, "top", s(0.0), s(3.0), 1).unwrap();
+        let (count, row) = t.bake_to_one_row(&[bg, top]).unwrap();
+        assert_eq!((count, row), (3, bg_lane(1)));
+        let mut spans: Vec<(f64, f64, MediaId)> = t
+            .connected
+            .iter()
+            .map(|c| {
+                let st = t.connected_start(c).unwrap() - first;
+                assert_eq!(c.lane, bg_lane(1));
+                (st.secs(), (st + c.duration).secs(), c.media)
+            })
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        assert_eq!(spans, vec![(0.0, 2.0, 8), (2.0, 5.0, 9), (5.0, 10.0, 8)]);
+        // The background's last piece carries on from where it was cut.
+        assert_eq!(t.connected.iter().find(|c| c.media == 8 && c.source_in > Time::ZERO).unwrap().source_in, s(5.0));
+        // One clip alone is nothing to bake.
+        assert_eq!(t.bake_to_one_row(&[top]), Err(EditError::NothingThere));
     }
 
     #[test]

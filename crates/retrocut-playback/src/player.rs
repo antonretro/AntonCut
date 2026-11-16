@@ -283,6 +283,12 @@ impl Player {
         Player { audio: AudioOut::open(), session: None, scrubber: Scrubber::new(wake.clone()), wake }
     }
 
+    /// A player that never opens the sound device (for windowless runs and
+    /// tests). Playing still moves the picture.
+    pub fn silent(wake: Wake) -> Player {
+        Player { audio: None, session: None, scrubber: Scrubber::new(wake.clone()), wake }
+    }
+
     pub fn has_audio(&self) -> bool {
         self.audio.is_some()
     }

@@ -61,7 +61,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("move_clip", "Move a storyline clip to a new position (0 = first).", &["clip_id:number", "index:number"]),
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
     ("set_backdrop", "What shows behind footage that doesn't fill the frame: a picture (path), or kind \"anton-retro\" (the moving pattern) or \"blurred-clip\" (the clip itself, blurred). Leave both out to clear it.", &["path?:string", "kind?:string"]),
-    ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
+    ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), one of the abstract moving looks aurora (warm flowing gradient), glass (teal and blue flowing gradient), orbs (glowing balls on dark), ribbons (neon wave bands), prism (turning wireframe shape) or dotwave (rolling field of dots), which fit any format and repeat seamlessly every 24 s, or black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
@@ -516,7 +516,7 @@ impl Server {
             "add_background" => {
                 let size = a["size"].as_u64().map(|s| s as u32);
                 let bg = crate::backgrounds_ui::from_kind(&string(a, "kind")?, a["colour"].as_str(), size)
-                    .ok_or("unknown kind: use anton-retro, black, white, red, or colour with colour=#RRGGBB")?;
+                    .ok_or("unknown kind: use anton-retro, aurora, glass, orbs, ribbons, prism, dotwave, black, white, red, or colour with colour=#RRGGBB")?;
                 let f = self.project.format();
                 let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
                 let media_id = self.project.add_media(crate::backgrounds_ui::media_item(bg, (f.width, f.height), fps));
