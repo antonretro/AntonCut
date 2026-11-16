@@ -493,7 +493,7 @@ impl Server {
                 let length = if m.still || retrocut_media::background::is_generated(&m.path) || retrocut_core::effects::is_layer(&m.path) { Time::from_secs(24.0 * 3600.0) } else { m.duration };
                 let duration = match a["duration"].as_f64() {
                     Some(d) => Time::from_secs(d),
-                    None => m.duration - source_in,
+                    None => (m.duration - source_in).min(crate::App::placement_duration(&m)),
                 };
                 if source_in < Time::ZERO || source_in + duration > length {
                     return Err(format!("that range runs past the end of the file ({} s long)", secs(m.duration)));

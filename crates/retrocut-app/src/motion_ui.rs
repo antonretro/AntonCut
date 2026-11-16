@@ -119,6 +119,10 @@ impl App {
         }
     }
 
+    pub(crate) fn motion_edit_pending(&self) -> bool {
+        self.mo.before.is_some()
+    }
+
     pub(crate) fn settle_motion_edits(&mut self, ctx: &egui::Context) {
         if self.mo.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             let before = self.mo.before.take().unwrap();
@@ -274,16 +278,17 @@ impl App {
         }
         turn.on_hover_cursor(egui::CursorIcon::Grab);
         if v != t {
-            self.set_transform(id, v);
+            self.set_transform(id, v, ui.ctx());
         }
     }
 
     /// Change the clip's picture at the playhead (a keyframe when animated).
-    fn set_transform(&mut self, id: ClipId, v: Transform) {
+    fn set_transform(&mut self, id: ClipId, v: Transform, ctx: &egui::Context) {
         let Some((start, len)) = self.clip_span(id) else { return };
         let Some(mut m) = self.project.timeline.motion(id).cloned() else { return };
         let local = (self.playhead - start).max(Time::ZERO).min(len);
         m.set_at(local, v);
+        self.preview_motion_drag(ctx, id, v);
         self.tweak_motion(id, m);
     }
 
@@ -591,6 +596,7 @@ impl App {
             m = Motion::default();
         }
         if m != old {
+            self.preview_motion_drag(ui.ctx(), id, m.at(local.secs()));
             self.tweak_motion(id, m);
         }
         if let Some(at) = seek {

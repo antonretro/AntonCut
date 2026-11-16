@@ -484,6 +484,10 @@ impl App {
         Some(crate::gpu_grade::Callback { frame, params })
     }
 
+    pub(crate) fn look_edit_pending(&self) -> bool {
+        self.lk.before.is_some()
+    }
+
     pub(crate) fn settle_look_edits(&mut self, ctx: &egui::Context) {
         if self.lk.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             let before = self.lk.before.take().unwrap();

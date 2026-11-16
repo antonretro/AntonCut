@@ -27,7 +27,9 @@ mod look_ui;
 mod mcp;
 mod meters;
 mod motion_ui;
+mod live_motion_preview;
 mod pages;
+mod footage_download;
 mod prefs_ui;
 mod relink;
 mod resolve_ui;
@@ -41,6 +43,7 @@ mod settings;
 mod sound_ui;
 mod takes_ui;
 mod sublayers;
+mod tabs;
 mod theme;
 mod toasts;
 mod tracks;
@@ -182,6 +185,8 @@ struct App {
     rev: u64,
     /// The (playhead, rev) the viewer last asked a frame for.
     shown: Option<(Time, u64)>,
+    motion_preview: Option<live_motion_preview::Preview>,
+    viewer_scopes_active: bool,
     /// Dev flags: `--timeline` puts imported files on the timeline,
     /// `--play` starts playback once they are in.
     auto_timeline: bool,
@@ -212,6 +217,7 @@ struct App {
     asset_rx: Receiver<Asset>,
     /// Library, backdrop, export and settings state (see `pages.rs`).
     x: pages::State,
+    download: footage_download::State,
     /// Captions state (see `captions_ui.rs`).
     c: captions_ui::State,
     /// Sections and selection ranges (see `sections.rs`).
@@ -275,9 +281,10 @@ struct App {
     monitor_vol: f32,
     /// Timeline skimming time when hovering over clips (like DaVinci Resolve).
     skim: Option<Time>,
-    /// Windows XP / Y2K splash screen shown at launch (until this Instant).
-    splash_until: Option<Instant>,
-    splash_tex: Option<egui::TextureHandle>,
+    splash: anton_ui::splash::SplashState,
+    splash_steps: Vec<String>,
+    /// The other open projects, and the clips last copied (see `tabs.rs`).
+    tabs: tabs::State,
 }
 
 /// Reads a file's details and makes the library entry for it.
@@ -373,6 +380,8 @@ fn main() -> eframe::Result {
                 texture: None,
                 rev: 0,
                 shown: None,
+                motion_preview: None,
+                viewer_scopes_active: false,
                 auto_timeline: false,
                 auto_play: false,
                 show_pool: true,
@@ -388,6 +397,7 @@ fn main() -> eframe::Result {
                 asset_tx,
                 asset_rx,
                 x: pages::State::new(),
+                download: Default::default(),
                 c: Default::default(),
                 s: Default::default(),
                 t: Default::default(),
@@ -423,10 +433,10 @@ fn main() -> eframe::Result {
                 meter: Default::default(),
                 monitor_vol: 1.0,
                 skim: None,
-                splash_until: Some(Instant::now() + Duration::from_millis(3500)),
-                splash_tex: None,
+                splash: Default::default(),
+                splash_steps: splash_steps(),
+                tabs: Default::default(),
             };
-            retrocut_playback::audio::play_startup_jingle();
             // The drop hint is there from the start; it isn't news.
             app.toast.seen = app.status.clone();
             autosave::learn_local_offset();
@@ -474,7 +484,12 @@ fn main() -> eframe::Result {
             let home = flag("--home");
             let plain = args.is_empty() && app.page == Page::Edit && !app.s.show && !app.t.browsing && !app.ti.browsing;
             match args.first() {
-                Some(p) if p.extension().is_some_and(|e| e == "rcproj") => app.open(p.clone()),
+                // Several project files: each opens in its own tab.
+                Some(p) if p.extension().is_some_and(|e| e == "rcproj") => {
+                    for p in args.iter().filter(|p| p.extension().is_some_and(|e| e == "rcproj")) {
+                        app.open(p.clone());
+                    }
+                }
                 _ => app.import(args, &cc.egui_ctx),
             }
             // Opened with nothing: start at Home, and on first run ask the setup questions.
@@ -590,19 +605,31 @@ impl App {
         }
     }
 
+    /// Open a project file. The project on screen stays open in a tab of
+    /// its own; one that is already open is shown, not opened twice.
     fn open(&mut self, path: PathBuf) {
+        if let Some(tab) = self.tabs.find(&path) {
+            self.switch_tab(tab);
+            return;
+        }
         match Project::load(&path) {
             Ok(p) => {
                 self.player.pause();
+                // Opening the file that is on screen reads it again in place.
+                if self.path.as_ref() != Some(&path) {
+                    self.make_room();
+                }
                 self.project = p;
                 self.reset_assets();
                 self.rev += 1;
                 self.history.clear();
                 self.selected = None;
                 self.lib_selected = None;
+                self.tracks.multi.clear();
+                self.version_since = None;
                 self.playhead = Time::ZERO;
                 self.dirty = false;
-                self.status = format!("Opened {}", path.display());
+                self.status = if self.tabs.count() > 1 { format!("Opened {} in a new tab", path.display()) } else { format!("Opened {}", path.display()) };
                 self.remember(&path);
                 self.path = Some(path);
             }
@@ -656,6 +683,16 @@ impl App {
         }
     }
 
+    /// Older imports stored the still's trim limit as its source duration.
+    /// Use the normal still length when placing a new copy of that media.
+    fn placement_duration(m: &MediaItem) -> Time {
+        if m.still && m.duration >= Time::from_secs(24.0 * 3600.0) {
+            Time::from_secs(STILL_SECS)
+        } else {
+            m.duration
+        }
+    }
+
     fn media_len(m: &MediaItem) -> Time {
         // A still or a built-in background can be stretched as long as you like.
         if m.still || retrocut_media::background::is_generated(&m.path) || retrocut_core::effects::is_layer(&m.path) { Time::from_secs(24.0 * 3600.0) } else { m.duration }
@@ -678,7 +715,7 @@ impl App {
             }
         }
         let new = self.edit("Added to timeline", |t| {
-            t.insert(index, m.id, &m.name, Time::ZERO, m.duration, Self::media_len(&m))
+            t.insert(index, m.id, &m.name, Time::ZERO, Self::placement_duration(&m), Self::media_len(&m))
         });
         if new.is_some() {
             self.selected = new;
@@ -708,7 +745,7 @@ impl App {
         let offset = if clamped >= span.start { clamped - span.start } else { Time::ZERO };
         let safe_lane = if m.has_video { if retrocut_core::timeline::bg_row(lane).is_some() { lane } else { lane.max(1) } } else { lane.min(-1) };
         let new = self.edit("Connected clip on timeline", |t| {
-            t.connect(span.id, offset, m.id, &m.name, Time::ZERO, m.duration, safe_lane)
+            t.connect(span.id, offset, m.id, &m.name, Time::ZERO, Self::placement_duration(&m), safe_lane)
         });
         if new.is_some() {
             self.selected = new;
@@ -731,7 +768,7 @@ impl App {
             .filter(|c| c.lane > 0)
             .filter_map(|c| tl.connected_start(c).map(|s| (c.lane, s.secs(), (s + c.duration).secs())))
             .collect();
-        let lane = tracks::free_lane(&taken, at.secs(), (at + m.duration).secs());
+        let lane = tracks::free_lane(&taken, at.secs(), (at + Self::placement_duration(m)).secs());
         tracks::MainDrop::Cover(lane)
     }
 
@@ -1428,7 +1465,7 @@ impl App {
                 if self.dirty {
                     ui.label("You have unsaved changes. Would you like to save before closing this project?");
                 } else {
-                    ui.label("Everything is saved. Close this project and go back to Home?");
+                    ui.label(if self.tabs.count() > 1 { "Everything is saved. Close this project? The other open projects stay open." } else { "Everything is saved. Close this project and go back to Home?" });
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -1463,8 +1500,7 @@ impl App {
         } else if go {
             ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
             self.confirm_close_project = false;
-            self.new_project();
-            self.page = Page::Home;
+            self.close_tab();
         } else if stay {
             ctx.data_mut(|d| d.remove::<std::time::Instant>(saving_id));
             self.confirm_close_project = false;
@@ -1492,7 +1528,14 @@ impl App {
 
     // ---- playback --------------------------------------------------------
 
+    /// Start a new project. The one on screen stays open in its own tab.
     fn new_project(&mut self) {
+        self.make_room();
+        self.reset_project();
+    }
+
+    /// Put an empty project on screen in place of the one there.
+    fn reset_project(&mut self) {
         self.player.pause();
         self.project = Project::default();
         self.apply_default_fps();
@@ -1503,6 +1546,8 @@ impl App {
         self.dirty = false;
         self.selected = None;
         self.lib_selected = None;
+        self.tracks.multi.clear();
+        self.version_since = None;
         self.playhead = Time::ZERO;
         self.rev += 1;
         self.status = "New project".into();
@@ -1518,8 +1563,12 @@ impl App {
     /// The plan for the viewer: with the grades, unless the Look page's
     /// before / after is showing the original.
     fn view_plan(&self) -> retrocut_playback::Plan {
-        let mut plan = retrocut_playback::plan(&self.project);
-        let fmt = self.project.format();
+        self.view_plan_for(&self.project)
+    }
+
+    fn view_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
+        let mut plan = retrocut_playback::plan(project);
+        let fmt = project.format();
         plan.size = match self.preview_quality {
             PreviewQuality::Fast => plan.size,
             PreviewQuality::High => retrocut_playback::decode::fit_inside(fmt.width, fmt.height, (1280, 720)),
@@ -1560,7 +1609,12 @@ impl App {
             self.stop_playback();
             return;
         }
-        let plan = self.view_plan();
+        let mut plan = self.view_plan();
+        if self.preview_quality == PreviewQuality::Fast
+            && plan.video.iter().any(|segment| segment.layered() || segment.blend.is_some())
+        {
+            plan.size = retrocut_playback::decode::fit(plan.size.0, plan.size.1, (768, 432));
+        }
         if plan.duration <= Time::ZERO {
             self.status = "Nothing to play yet.".into();
             return;
@@ -1580,11 +1634,19 @@ impl App {
     /// Once per UI frame: follow playback, or refresh the paused frame, and
     /// put any new frame on screen.
     fn tick(&mut self, ctx: &egui::Context) {
+        let scopes_active = self.page == Page::Look;
+        if scopes_active != self.viewer_scopes_active {
+            self.viewer_scopes_active = scopes_active;
+            self.shown = None;
+            self.lk.scope = None;
+            self.lk.live.frame = None;
+        }
         let prev_live = self.lk.live_target;
         self.update_live_target();
         if self.lk.live_target != prev_live {
             self.shown = None;
         }
+        self.collect_motion_preview(ctx);
         if self.auto_play && self.pending == 0 && !self.project.timeline.clips.is_empty() {
             self.auto_play = false;
             self.toggle_play();
@@ -1598,7 +1660,9 @@ impl App {
             ctx.request_repaint();
         } else {
             let display_time = self.skim.unwrap_or(self.playhead);
-            if self.shown != Some((display_time, self.rev)) {
+            let dragging = ctx.input(|i| i.pointer.primary_down())
+                && (self.motion_edit_pending() || self.fx_edit_pending() || self.look_edit_pending());
+            if !dragging && self.shown != Some((display_time, self.rev)) {
                 self.shown = Some((display_time, self.rev));
                 let plan = self.view_plan();
                 self.player.show(&plan, display_time);
@@ -1619,15 +1683,17 @@ impl App {
                 self.lk.scope = None;
                 self.lk.live.frame = None;
             } else {
-                self.lk.live.set_frame(frame.time, frame.width, frame.height, &frame.rgba);
-                let cb = self.live_callback();
-                self.lk.scope = look_ui::ScopeData::from_rgba_params(
-                    frame.width,
-                    frame.height,
-                    &frame.rgba,
-                    cb.as_ref().map(|c| &c.params),
-                );
-                let image = egui::ColorImage::from_rgba_premultiplied(
+                if scopes_active {
+                    self.lk.live.set_frame(frame.time, frame.width, frame.height, &frame.rgba);
+                    let cb = self.live_callback();
+                    self.lk.scope = look_ui::ScopeData::from_rgba_params(
+                        frame.width,
+                        frame.height,
+                        &frame.rgba,
+                        cb.as_ref().map(|c| &c.params),
+                    );
+                }
+                let image = egui::ColorImage::from_rgba_unmultiplied(
                     [frame.width as usize, frame.height as usize],
                     &frame.rgba,
                 );
@@ -1695,6 +1761,26 @@ impl App {
                 m.command && m.alt && i.key_pressed(Key::V),
             )
         });
+        // Ctrl+C / Ctrl+V reach the app as Copy and Paste events, not keys.
+        // With Alt held they are Copy / Paste Attributes, handled below.
+        let (copy_clips, paste_text) = ctx.input(|i| {
+            let plain = !i.modifiers.alt;
+            let copy = plain && i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let paste = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) if plain => Some(text.clone()),
+                _ => None,
+            });
+            (copy, paste)
+        });
+        if copy_clips {
+            self.copy_clips(ctx);
+        }
+        if let Some(text) = paste_text {
+            // Text from somewhere else is not clips: nothing to do with it.
+            if let Some(board) = retrocut_core::Clipboard::from_text(&text) {
+                self.paste_clips(&board);
+            }
+        }
         if copy_attrs {
             if let Some(id) = self.selected.or_else(|| self.look_target()) {
                 self.copy_attributes(id);
@@ -1983,6 +2069,14 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy clip   Ctrl+C")).on_hover_text("Copy the selected clips, to paste here or in another open project").clicked() {
+                self.copy_clips(ui.ctx());
+                ui.close_menu();
+            }
+            if ui.add_enabled(self.tabs.board.is_some(), egui::Button::new("Paste clip   Ctrl+V")).on_hover_text("Paste at the playhead on a free row. Nothing under it is changed").clicked() {
+                self.paste_last_copy();
+                ui.close_menu();
+            }
             if ui.add_enabled(self.selected.is_some(), egui::Button::new(commands::with_keys("Delete the selected clip", commands::Cmd::Delete))).clicked() {
                 self.delete_selected();
                 ui.close_menu();
@@ -2138,20 +2232,15 @@ impl App {
                     ui.label(egui::RichText::new("Format").color(DIM));
                     ui.separator();
                     self.fps_menu(ui);
-                    let live_fps = (1.0 / self.frame_dt_ema.max(0.004)).round() as u32;
-                    let lagging = self.last_dt > 0.085 || live_fps < 20;
-                    let (perf_text, perf_col) = if lagging {
-                        (format!("⚠ Lag ({live_fps} fps)"), Color32::from_rgb(245, 165, 65))
+                    if self.player.is_playing() {
+                        let live_fps = (1.0 / self.frame_dt_ema.max(0.004)).round() as u32;
+                        let lagging = self.last_dt > 0.085 || live_fps < 20;
+                        let colour = if lagging { Color32::from_rgb(245, 165, 65) } else { Color32::from_rgb(120, 210, 140) };
+                        ui.label(egui::RichText::new(format!("{live_fps} UI fps")).size(11.0).color(colour))
+                            .on_hover_text("Interface redraw rate during playback. The project frame rate is shown next to it.");
                     } else {
-                        (format!("● {live_fps} fps"), Color32::from_rgb(120, 210, 140))
-                    };
-                    ui.label(egui::RichText::new(perf_text).size(11.0).color(perf_col)).on_hover_text(format!(
-                        "Live UI & preview responsiveness (~{:.1} ms/frame).\nProject rate: {} fps · {}×{}.\nAmber indicates lag or heavy CPU/GPU load.",
-                        self.frame_dt_ema * 1000.0,
-                        fmt.rate_label(),
-                        fmt.width,
-                        fmt.height
-                    ));
+                        ui.label(egui::RichText::new("Paused").size(11.0).color(DIM));
+                    }
                     ui.separator();
                     self.backdrop_menu(ui);
                 });
@@ -2492,8 +2581,7 @@ impl App {
                         }
                     }
                     if ui.button("▶ Replay Splash").clicked() {
-                        self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
-                        retrocut_playback::audio::play_startup_jingle();
+                        self.replay_startup_splash();
                     }
                 });
             });
@@ -2527,8 +2615,7 @@ impl App {
                     ui.close_menu();
                 }
                 if ui.button("Replay Startup Splash Screen").clicked() {
-                    self.splash_until = Some(Instant::now() + Duration::from_millis(3800));
-                    retrocut_playback::audio::play_startup_jingle();
+                    self.replay_startup_splash();
                     ui.close_menu();
                 }
             });
@@ -2883,26 +2970,30 @@ impl App {
         };
         self.lk.picture = None;
         let live_cb = self.live_callback();
-        match (&self.texture, live_cb) {
-            (Some(tex), Some(cb)) => {
-                let size = tex.size_vec2();
-                let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
-                let rect = Rect::from_center_size(canvas.center(), size * scale);
-                self.lk.picture = Some(rect);
-                p.add(eframe::egui_wgpu::Callback::new_paint_callback(rect, cb));
-            }
-            (Some(tex), None) => {
-                // Fit the frame inside the canvas, keeping its shape.
-                let size = tex.size_vec2();
-                let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
-                let rect = Rect::from_center_size(canvas.center(), size * scale);
-                self.lk.picture = Some(rect);
-                p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
-            (None, _) if has_backdrop && !self.project.timeline.clips.is_empty() => {}
-            (None, _) => {
-                let text = if self.project.timeline.clips.is_empty() { "Add a clip to the timeline" } else { "No picture here" };
-                p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
+        if self.paint_motion_preview(&p, canvas) {
+            self.lk.picture = Some(canvas);
+        } else {
+            match (&self.texture, live_cb) {
+                (Some(tex), Some(cb)) => {
+                    let size = tex.size_vec2();
+                    let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
+                    let rect = Rect::from_center_size(canvas.center(), size * scale);
+                    self.lk.picture = Some(rect);
+                    p.add(eframe::egui_wgpu::Callback::new_paint_callback(rect, cb));
+                }
+                (Some(tex), None) => {
+                    // Fit the frame inside the canvas, keeping its shape.
+                    let size = tex.size_vec2();
+                    let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
+                    let rect = Rect::from_center_size(canvas.center(), size * scale);
+                    self.lk.picture = Some(rect);
+                    p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                (None, _) if has_backdrop && !self.project.timeline.clips.is_empty() => {}
+                (None, _) => {
+                    let text = if self.project.timeline.clips.is_empty() { "Add a clip to the timeline" } else { "No picture here" };
+                    p.text(canvas.center(), Align2::CENTER_CENTER, text, FontId::proportional(16.0), Color32::from_gray(110));
+                }
             }
         }
         self.mo.canvas = Some(canvas);
@@ -3120,107 +3211,33 @@ impl App {
         }
     }
 
-    /// Classy Adobe CC / Illustrator style startup splash screen featuring the
-    /// modern abstract "Weird Fishes" artwork by Adam G., rich typography, real-time dynamic
-    /// status pipeline, and a glowing progress indicator. Click anywhere or press Space/Esc to dismiss early.
-    fn splash_overlay(&mut self, ctx: &egui::Context) {
-        let Some(until) = self.splash_until else { return };
-        let now = Instant::now();
-        if now >= until {
-            self.splash_until = None;
-            return;
-        }
-        ctx.request_repaint();
-        let rem = (until - now).as_secs_f32();
-        let elapsed = (3.5 - rem).clamp(0.0, 3.5);
-        let fade = if rem < 0.35 { (rem / 0.35).clamp(0.0, 1.0) } else { 1.0 };
-        let alpha_u8 = |a: f32| ((a * fade).clamp(0.0, 1.0) * 255.0).round() as u8;
-
-        let tex = self.splash_tex.get_or_insert_with(|| {
-            let raw = include_bytes!("../assets/splash-classy.rgba");
-            let img = egui::ColorImage::from_rgba_unmultiplied([960, 640], raw);
-            ctx.load_texture("splash-classy", img, egui::TextureOptions::LINEAR)
-        });
-        let tex_id = tex.id();
-
-        let screen = ctx.screen_rect();
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("classy-splash")));
-        p.rect_filled(screen, 0.0, Color32::from_black_alpha(alpha_u8(0.64)));
-
-        let card_size = Vec2::new(750.0, 500.0);
-        let card = Rect::from_center_size(screen.center(), card_size);
-
-        // Deep soft ambient drop shadows for floating card depth
-        p.rect_filled(card.translate(Vec2::new(0.0, 18.0)).expand(12.0), 28.0, Color32::from_black_alpha(alpha_u8(0.28)));
-        p.rect_filled(card.translate(Vec2::new(0.0, 8.0)).expand(4.0), 22.0, Color32::from_black_alpha(alpha_u8(0.38)));
-
-        // Base card texture (960x640 with antialiased rounded corners)
-        p.image(
-            tex_id,
-            card,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(1.0)),
-        );
-
-        // Subtle luxury hairline border highlight
-        p.rect_stroke(
-            card,
-            20.0,
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8(0.10))),
-            StrokeKind::Inside,
-        );
-
-        // Real-time dynamic status message on left dark panel
-        let step_msg = if elapsed < 0.9 {
-            "Initializing audio & wgpu DirectX 12 engine…"
-        } else if elapsed < 1.8 {
-            "Loading 44 Retro Shaders & LEMON MILK titles…"
-        } else if elapsed < 2.7 {
-            "Starting persistent NVDEC video stream & timeline…"
-        } else {
-            "Ready"
-        };
-        p.text(
-            card.min + Vec2::new(40.0, 412.0),
-            Align2::LEFT_TOP,
-            step_msg,
-            FontId::proportional(12.5),
-            Color32::from_rgba_unmultiplied(175, 175, 184, alpha_u8(0.95)),
-        );
-
-        // Modern minimalist progress line
-        let bar_origin = card.min + Vec2::new(40.0, 438.0);
-        let track_w = 235.0_f32;
-        p.rect_filled(
-            Rect::from_min_size(bar_origin, Vec2::new(track_w, 2.0)),
-            1.0,
-            Color32::from_rgba_unmultiplied(42, 42, 50, alpha_u8(0.9)),
-        );
-
-        let prog = (elapsed / 3.0).clamp(0.0, 1.0);
-        let prog_w = track_w * prog;
-        if prog_w > 0.0 {
-            let active_bar = Rect::from_min_size(bar_origin, Vec2::new(prog_w, 2.0));
-            p.rect_filled(
-                active_bar,
-                1.0,
-                Color32::from_rgba_unmultiplied(250, 56, 36, alpha_u8(1.0)),
-            );
-            // Glowing leading tip
-            if prog < 1.0 {
-                p.circle_filled(
-                    active_bar.right_center(),
-                    2.5,
-                    Color32::from_rgba_unmultiplied(255, 120, 100, alpha_u8(0.95)),
-                );
-            }
-        }
-
-        if ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(Key::Escape) || i.key_pressed(Key::Space)) {
-            self.splash_until = None;
-        }
+    fn replay_startup_splash(&mut self) {
+        self.splash.replay();
+        retrocut_playback::audio::play_startup_jingle();
     }
 
+    fn splash_overlay(&mut self, ctx: &egui::Context) {
+        self.splash.show(ctx, &anton_ui::splash::Splash {
+            app: "Cut",
+            tagline: "Video editor",
+            version: env!("CARGO_PKG_VERSION"),
+            accent: Color32::from_rgb(230, 0, 18),
+            card_rgba: include_bytes!("../assets/antonsuite-splash.rgba"),
+            symbol_rgba: include_bytes!("../assets/antonsuite-splash-symbol.rgba"),
+            steps: &self.splash_steps,
+        });
+    }
+
+}
+
+/// What the splash's loading line flicks through, in start-up order. Every
+/// name is something this build really has, so the line is never made up.
+fn splash_steps() -> Vec<String> {
+    let mut steps = vec!["Reading preferences".to_string(), "Loading interface fonts".to_string(), "Loading caption fonts".to_string()];
+    steps.extend(retrocut_core::effects::EFFECTS.iter().map(|(_, name, _, _)| format!("Loading effect: {name}")));
+    steps.extend(retrocut_core::titles::presets().iter().map(|(_, name, _, _)| format!("Loading title: {name}")));
+    steps.extend(["Preparing the preview player", "Scanning the media library", "Restoring the editor workspace"].map(String::from));
+    steps
 }
 
 impl eframe::App for App {
@@ -3229,22 +3246,30 @@ impl eframe::App for App {
         self.x.stop_export();
         // Nothing is lost on closing: the last changes are written now.
         self.save_now();
+        // The projects in the other tabs too, each to its own file.
+        self.tabs.save_parked(&mut self.autosave_backed_up);
         // And a version is kept if anything was saved since the last one.
         if self.version_since.is_some() {
             self.keep_version();
         }
+        self.tabs.keep_versions();
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_millis());
+            self.replay_startup_splash();
         }
         let dt = ctx.input(|i| i.unstable_dt);
-        if dt > 0.001 && dt < 0.35 {
+        if !self.player.is_playing() {
+            self.frame_dt_ema = 1.0 / 60.0;
+            self.last_dt = 1.0 / 60.0;
+        } else if dt > 0.001 && dt < 0.35 {
             self.last_dt = dt;
             self.frame_dt_ema = self.frame_dt_ema * 0.85 + dt * 0.15;
         }
         self.collect_imports();
+        self.collect_footage_download(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             if self.page == Page::Home {
@@ -3285,6 +3310,7 @@ impl eframe::App for App {
 
         if !self.viewer_fullscreen {
             self.top_bar(ctx);
+            self.tab_bar(ctx);
             if self.presets.editor.is_some() {
                 egui::TopBottomPanel::top("preset_editor_banner")
                     .frame(egui::Frame::new().fill(BG1))
@@ -3341,7 +3367,12 @@ impl eframe::App for App {
                         .frame(flat(BG1))
                         .default_width(340.0)
                         .width_range(160.0..=560.0)
-                        .show(ctx, |ui| self.inspector(ui));
+                        .show(ctx, |ui| {
+                        if self.player.is_playing() {
+                            ui.disable();
+                        }
+                        self.inspector(ui);
+                    });
                 }
                 if !self.viewer_fullscreen && self.s.show {
                     egui::SidePanel::right("sections")
@@ -3367,7 +3398,12 @@ impl eframe::App for App {
                     .frame(flat(BG1))
                     .default_width(360.0)
                     .width_range(330.0..=520.0)
-                    .show(ctx, |ui| self.look_inspector(ui));
+                    .show(ctx, |ui| {
+                        if self.player.is_playing() {
+                            ui.disable();
+                        }
+                        self.look_inspector(ui);
+                    });
                 egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
                     .resizable(true)
@@ -3381,7 +3417,12 @@ impl eframe::App for App {
                     .frame(flat(BG1))
                     .default_width(340.0)
                     .width_range(300.0..=500.0)
-                    .show(ctx, |ui| self.motion_inspector(ui));
+                    .show(ctx, |ui| {
+                        if self.player.is_playing() {
+                            ui.disable();
+                        }
+                        self.motion_inspector(ui);
+                    });
                 egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
                     .resizable(true)
@@ -3400,7 +3441,12 @@ impl eframe::App for App {
                     .frame(flat(BG1))
                     .default_width(330.0)
                     .width_range(280.0..=480.0)
-                    .show(ctx, |ui| self.sound_inspector(ui));
+                    .show(ctx, |ui| {
+                        if self.player.is_playing() {
+                            ui.disable();
+                        }
+                        self.sound_inspector(ui);
+                    });
                 egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
                     .resizable(true)
@@ -3434,6 +3480,8 @@ impl eframe::App for App {
             let mut close_now = false;
             let mut save_and_close = false;
             let mut stay = false;
+            // In any open project, not only the one on screen.
+            let unsaved = self.dirty || self.tabs.any_dirty();
             let saving_id = egui::Id::new("saving_exit_at");
             let saving_at: Option<std::time::Instant> = ctx.data_mut(|d| d.get_temp(saving_id));
             egui::Window::new("Exit AntonCut?")
@@ -3460,14 +3508,14 @@ impl eframe::App for App {
                     }
                     if self.presets.editor.is_some() {
                         ui.label("You are currently in the Preset Editor. Closing now will discard unapplied preset edits.");
-                    } else if self.dirty {
+                    } else if unsaved {
                         ui.label("You have unsaved changes. Would you like to save before exiting?");
                     } else {
                         ui.label("Okay, everything has been saved. Would you like to exit AntonCut?");
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if self.dirty {
+                        if unsaved {
                             let save_btn = egui::Button::new(egui::RichText::new("Save & Exit").strong().color(Color32::WHITE))
                                 .fill(Color32::from_rgb(37, 99, 235));
                             if ui.add(save_btn).clicked() {
@@ -3489,7 +3537,12 @@ impl eframe::App for App {
                     });
                 });
             if save_and_close {
-                self.save(false);
+                if self.dirty {
+                    self.save(false);
+                }
+                for problem in self.tabs.save_parked(&mut self.autosave_backed_up) {
+                    self.status = problem;
+                }
                 ctx.data_mut(|d| d.insert_temp(saving_id, std::time::Instant::now()));
                 ctx.request_repaint();
             } else if close_now {
@@ -3504,6 +3557,7 @@ impl eframe::App for App {
         }
         self.history_window(ctx);
         self.versions_window(ctx);
+        self.footage_download_window(ctx);
         self.autosave(ctx);
         self.setup_window(ctx);
         self.tour_overlay(ctx);

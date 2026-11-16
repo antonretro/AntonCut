@@ -98,6 +98,9 @@ pub struct Connected {
     /// trimming or splitting the clip trims or splits this too.
     #[serde(default)]
     pub linked: bool,
+    /// A background copy that leaves the storyline's unused frame area visible.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blurred_background: bool,
     #[serde(default, skip_serializing_if = "Grade::is_neutral")]
     pub grade: Grade,
     #[serde(default, skip_serializing_if = "Sound::is_neutral")]
@@ -836,12 +839,34 @@ impl Timeline {
             duration,
             lane,
             linked: false,
+            blurred_background: false,
             grade: Grade::default(),
             sound: Sound::default(),
             motion: Motion::default(),
             effects: Vec::new(),
         });
         Ok(id)
+    }
+
+    /// Add a muted, editable background copy that follows its storyline clip.
+    pub fn connect_blurred_background(&mut self, id: ClipId, lane: i32, scale: f32) -> Result<ClipId, EditError> {
+        if let Some(existing) = self.connected.iter().find(|c| {
+            c.anchor == id && c.linked && c.blurred_background && bg_row(c.lane).is_some()
+        }) {
+            return Ok(existing.id);
+        }
+        let clip = self.clip(id).ok_or(EditError::NoSuchClip(id))?;
+        let name = format!("Blurred background · {}", clip.name);
+        let bg = self.connect(id, Time::ZERO, clip.media, &name, clip.source_in, clip.duration, lane)?;
+        let copy = self.connected.last_mut().expect("connect just appended the background");
+        copy.linked = true;
+        copy.blurred_background = true;
+        copy.sound.mute = true;
+        copy.motion.base.scale = scale;
+        let mut blur = Effect::new("blur");
+        blur.amount = 0.8;
+        copy.effects.push(blur);
+        Ok(bg)
     }
 
     /// Link or unlink a connected clip to its clip's picture.
@@ -1300,6 +1325,7 @@ impl Timeline {
                 duration: clip.duration,
                 lane: 1,
                 linked: false,
+                blurred_background: false,
                 grade: clip.grade,
                 sound: clip.sound,
                 motion: clip.motion,

@@ -368,6 +368,10 @@ impl App {
     }
 
     /// Once per UI frame: turn a finished run of slider changes into one undo step.
+    pub(crate) fn fx_edit_pending(&self) -> bool {
+        self.fx.before.is_some()
+    }
+
     pub(crate) fn settle_fx_edits(&mut self, ctx: &egui::Context) {
         if self.fx.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             if let Some(before) = self.fx.before.take() {

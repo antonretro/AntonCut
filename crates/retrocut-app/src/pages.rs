@@ -405,6 +405,7 @@ impl App {
             None => "Backdrop".to_string(),
         };
         let mut choice: Option<Option<PathBuf>> = None;
+        let mut add_blurred_bg: Option<bool> = None;
         ui.menu_button(label, |ui| {
             ui.set_max_width(320.0);
             ui.weak("Shown behind footage that doesn't fill the frame");
@@ -417,9 +418,14 @@ impl App {
             if ui.selectable_label(on, "Anton Retro (moving)").on_hover_text("The moving Anton Retro pattern from the website").clicked() {
                 choice = Some(Some(retro));
             }
-            let blur = PathBuf::from(background::BLURRED_CLIP);
-            if ui.selectable_label(self.project.backdrop.as_ref() == Some(&blur), "Blurred clip").on_hover_text("The clip itself, filling the frame, blurred and darker").clicked() {
-                choice = Some(Some(blur));
+            let has_blurred_bg = self.project.timeline.connected.iter().any(|c| c.blurred_background);
+            if ui.selectable_label(has_blurred_bg, "Blurred clip (on BG track)").on_hover_text("Adds a linked blurred background clip on BG1 for each video clip").clicked() {
+                add_blurred_bg = Some(false);
+                ui.close_menu();
+            }
+            if ui.button("Blurred clip + drop shadow (on BG track)").on_hover_text("Adds a linked blurred background on BG1 and a Drop shadow to each video clip").clicked() {
+                add_blurred_bg = Some(true);
+                ui.close_menu();
             }
             ui.separator();
             for picture in &self.x.settings.backdrops {
@@ -440,6 +446,21 @@ impl App {
                 ui.close_menu();
             }
         });
+        if let Some(with_shadow) = add_blurred_bg {
+            if self.project.backdrop.as_deref().is_some_and(background::is_blurred_clip) {
+                self.project.backdrop = None;
+                self.dirty = true;
+            }
+            let added = self.add_all_linked_blurred_backgrounds(with_shadow);
+            let suffix = if with_shadow { " + drop shadow" } else { "" };
+            self.status = if added > 0 {
+                format!("Added {added} linked blurred background(s){suffix} on BG1")
+            } else if with_shadow {
+                "Applied Drop shadow (linked blurred backgrounds already on BG1)".into()
+            } else {
+                "Linked blurred backgrounds already on BG1 (or no video clips on V1)".into()
+            };
+        }
         if let Some(backdrop) = choice {
             if self.project.backdrop != backdrop {
                 self.project.backdrop = backdrop;
@@ -500,6 +521,8 @@ impl App {
                 if self.x.scanning {
                     ui.weak("Looking for footage…");
                 }
+                ui.add_space(6.0);
+                self.download_button(ui);
 
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Recent projects").color(DIM));

@@ -37,6 +37,8 @@ pub enum Track {
     Connected(i32),
     /// A background row under V1: 1 = BG1 (right under V1), 2 = BG2, ...
     Bg(i32),
+    /// A title lane above the tracks: 1 = T1, 2 = T2, ...
+    Title(i32),
 }
 
 impl Track {
@@ -44,24 +46,25 @@ impl Track {
         match self {
             Track::V1 => V1_HEIGHT,
             Track::A1 => A1_HEIGHT,
+            Track::Title(_) => 24.0,
             Track::Connected(_) | Track::Bg(_) => CONNECTED_HEIGHT,
         }
     }
 
     pub fn is_video(self) -> bool {
         match self {
-            Track::V1 | Track::Bg(_) => true,
+            Track::V1 | Track::Bg(_) | Track::Title(_) => true,
             Track::A1 => false,
             Track::Connected(l) => l > 0,
         }
     }
 
-    /// The clip lane this row holds clips on (`None` for V1 and A1).
+    /// The clip lane this row holds clips on (`None` for V1, A1, and Title).
     pub fn lane(self) -> Option<i32> {
         match self {
             Track::Connected(l) => Some(l),
             Track::Bg(n) => Some(retrocut_core::timeline::bg_lane(n)),
-            Track::V1 | Track::A1 => None,
+            Track::V1 | Track::A1 | Track::Title(_) => None,
         }
     }
 
@@ -81,6 +84,7 @@ impl Track {
             Track::Connected(l) if l > 0 => format!("V{}", l + 1),
             Track::Connected(l) => format!("A{}", 1 - l),
             Track::Bg(n) => format!("BG{n}"),
+            Track::Title(n) => format!("T{n}"),
         }
     }
 
@@ -93,6 +97,7 @@ impl Track {
             Track::Connected(l) if l > 0 => format!("Overlay {l}"),
             Track::Connected(l) => crate::sound_ui::lane_name(l),
             Track::Bg(n) => format!("Background {n}"),
+            Track::Title(n) => format!("Title {n}"),
         }
     }
 }
@@ -219,7 +224,7 @@ impl Layout {
             Track::A1 => self.above + self.bg + 1,
             Track::Connected(l) if l > 0 && l <= self.above => self.above - l,
             Track::Connected(l) if l < 0 && -l <= self.below => self.above + self.bg + 1 - l,
-            Track::Connected(_) => return None,
+            Track::Connected(_) | Track::Title(_) => return None,
         };
         Some(row as usize)
     }
@@ -413,6 +418,60 @@ pub fn main_drop(dropped_has_video: bool, dropped_has_audio: bool, under: Option
         Some(false) if dropped_has_video => MainDrop::Cover(lane),
         Some(true) if dropped_has_video && !dropped_has_audio => MainDrop::Cover(lane),
         _ => MainDrop::Insert,
+    }
+}
+
+/// What letting go of a dragged file over the timeline does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MediaDrop {
+    /// Into the Gap clip under the pointer; nothing else moves.
+    FillGap,
+    /// A background, onto a free BG row under the main track.
+    Background,
+    /// Over the main-track clip there, on this lane above it.
+    Cover(i32),
+    /// Attached at the drop time on this lane (above for a picture, below for
+    /// sound). `snap` is whether it lines up with nearby cuts and the playhead.
+    Connect { lane: i32, snap: bool },
+    /// Slid in between main-track clips at the nearest cut.
+    Insert,
+}
+
+/// What matters about the dragged file.
+#[derive(Clone, Copy, Debug)]
+pub struct Dropped {
+    pub has_video: bool,
+    /// One of the built-in backgrounds.
+    pub is_background: bool,
+}
+
+/// Decides what a file dropped on the timeline does. The outline shown while
+/// dragging and the drop itself both ask this, so they can never disagree.
+///
+/// `track` is the row under the pointer (`None` off the rows), `on_title_row`
+/// whether the pointer is on the title strip, `over_gap` whether the
+/// main-track clip at the drop time is a Gap, and `main` what `main_drop`
+/// said for the main track there.
+///
+/// In order: a picture on a Gap fills it. On the main track or the title
+/// strip, away from a cut, a background goes to a BG row and anything else
+/// covers the clip there, so nothing behind is ever cut or pushed. On another
+/// row it is attached to that row, moved to the picture or sound side it
+/// belongs on. Sound dropped on the main track's sound row goes underneath as
+/// music or voiceover. Everything else slides in at the nearest cut.
+pub fn media_drop(track: Option<Track>, on_title_row: bool, over_gap: bool, main: MainDrop, dropped: Dropped) -> MediaDrop {
+    let on_main = track == Some(Track::V1);
+    if on_main && over_gap && dropped.has_video {
+        return MediaDrop::FillGap;
+    }
+    if let (MainDrop::Cover(lane), true) = (main, on_main || on_title_row) {
+        return if dropped.is_background { MediaDrop::Background } else { MediaDrop::Cover(lane) };
+    }
+    match track {
+        Some(Track::Connected(lane)) => MediaDrop::Connect { lane: if dropped.has_video { lane.max(1) } else { lane.min(-1) }, snap: true },
+        Some(Track::Bg(row)) => MediaDrop::Connect { lane: if dropped.has_video { retrocut_core::timeline::bg_lane(row) } else { -1 }, snap: true },
+        Some(Track::A1) if !dropped.has_video => MediaDrop::Connect { lane: -1, snap: false },
+        _ => MediaDrop::Insert,
     }
 }
 
@@ -620,6 +679,64 @@ impl App {
         retrocut_core::timeline::bg_lane(n)
     }
 
+    /// Compute the cover scale for a clip's blurred background on `BG`.
+    pub(crate) fn blurred_bg_scale(&self, id: ClipId) -> Option<f32> {
+        let clip = self.project.timeline.clip(id).filter(|c| c.name != "Gap")?;
+        let media = self.project.media(clip.media).filter(|m| m.has_video)?;
+        let format = self.project.format();
+        let frame = (format.width, format.height);
+        let (w, h) = retrocut_playback::decode::fit_inside(media.width, media.height, frame);
+        Some((frame.0 as f32 / w.max(1) as f32).max(frame.1 as f32 / h.max(1) as f32))
+    }
+
+    /// Add a linked blurred background clip on `BG` for one storyline clip, optionally adding a Drop shadow.
+    pub(crate) fn add_linked_blurred_background(&mut self, id: ClipId, with_shadow: bool) -> Option<ClipId> {
+        let scale = self.blurred_bg_scale(id)?;
+        let span = self.project.timeline.span_of(id).ok()?;
+        let lane = self.free_bg_lane(span.start, span.end - span.start);
+        let label = if with_shadow { "Added linked blurred background + drop shadow" } else { "Added linked blurred background" };
+        self.edit(label, |t| {
+            let bg = t.connect_blurred_background(id, lane, scale)?;
+            if with_shadow {
+                ensure_drop_shadow(t, id);
+            }
+            Ok(bg)
+        })
+    }
+
+    /// Add linked blurred background clips on `BG` for all storyline video clips, optionally adding a Drop shadow.
+    pub(crate) fn add_all_linked_blurred_backgrounds(&mut self, with_shadow: bool) -> usize {
+        let targets: Vec<(ClipId, f32)> = self.project.timeline.clips
+            .iter()
+            .filter_map(|c| self.blurred_bg_scale(c.id).map(|s| (c.id, s)))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let before = self.project.timeline.connected.len();
+        let label = if with_shadow { "Added linked blurred backgrounds + drop shadow" } else { "Added linked blurred backgrounds" };
+        self.edit(label, |t| {
+            for (id, scale) in targets {
+                let Ok(span) = t.span_of(id) else { continue };
+                let lane = (1..CAP + 1)
+                    .map(retrocut_core::timeline::bg_lane)
+                    .find(|&lane| {
+                        !t.connected
+                            .iter()
+                            .filter(|c| c.lane == lane)
+                            .any(|c| t.connected_start(c).is_some_and(|s| s < span.end && span.start < s + c.duration))
+                    })
+                    .unwrap_or_else(|| retrocut_core::timeline::bg_lane(1));
+                let _ = t.connect_blurred_background(id, lane, scale)?;
+                if with_shadow {
+                    ensure_drop_shadow(t, id);
+                }
+            }
+            Ok(())
+        });
+        self.project.timeline.connected.len().saturating_sub(before)
+    }
+
     /// Ctrl+A: select every clip and title that isn't on a locked track.
     pub(crate) fn select_all_clips(&mut self) {
         let tl = &self.project.timeline;
@@ -757,6 +874,28 @@ impl App {
         match target {
             MenuTarget::Storyline(id, at) => {
                 done |= self.caption_clip_menu(ui, id);
+                let has_video = self.project.timeline.clip(id)
+                    .filter(|clip| clip.name != "Gap")
+                    .and_then(|clip| self.project.media(clip.media))
+                    .is_some_and(|media| media.has_video);
+                if has_video {
+                    if ui.button("Add linked blurred background").clicked() {
+                        if let Some(background) = self.add_linked_blurred_background(id, false) {
+                            self.click_clip(Some(background), false);
+                        }
+                        done = true;
+                    }
+                    if ui
+                        .button("Add linked blurred background + drop shadow")
+                        .on_hover_text("Adds a blurred background on BG1 and a Drop shadow on this clip")
+                        .clicked()
+                    {
+                        if let Some(background) = self.add_linked_blurred_background(id, true) {
+                            self.click_clip(Some(background), false);
+                        }
+                        done = true;
+                    }
+                }
                 let over = self.project.timeline.span_of(id).is_ok_and(|s| s.start < self.playhead && self.playhead < s.end);
                 let split = ui.add_enabled(over, egui::Button::new("Split at the playhead   B")).on_disabled_hover_text("Put the playhead over this clip first");
                 if split.clicked() {
@@ -1380,6 +1519,15 @@ pub fn pool_group(still: bool, has_video: bool, path: &Path) -> PoolGroup {
     }
 }
 
+/// Add a default Drop shadow to a storyline clip if it doesn't already have one.
+fn ensure_drop_shadow(t: &mut retrocut_core::Timeline, id: ClipId) {
+    if let Some(clip) = t.clips.iter_mut().find(|c| c.id == id) {
+        if !clip.effects.iter().any(|e| e.kind == "shadow") {
+            clip.effects.push(retrocut_core::effects::Effect::new("shadow"));
+        }
+    }
+}
+
 #[cfg(test)]
 mod snap_tests {
     use super::*;
@@ -1466,6 +1614,67 @@ mod snap_tests {
 #[cfg(test)]
 mod drop_tests {
     use super::*;
+
+    const PICTURE: Dropped = Dropped { has_video: true, is_background: false };
+    const SOUND: Dropped = Dropped { has_video: false, is_background: false };
+    const BACKGROUND: Dropped = Dropped { has_video: true, is_background: true };
+
+    #[test]
+    fn a_picture_on_a_gap_fills_it_and_nothing_else_does() {
+        assert_eq!(media_drop(Some(Track::V1), false, true, MainDrop::Cover(1), PICTURE), MediaDrop::FillGap);
+        assert_eq!(media_drop(Some(Track::V1), false, true, MainDrop::Insert, PICTURE), MediaDrop::FillGap);
+        // Sound has no picture to put in the gap.
+        assert_eq!(media_drop(Some(Track::V1), false, true, MainDrop::Insert, SOUND), MediaDrop::Insert);
+        // The gap only counts when the pointer is on the main track itself.
+        assert_eq!(media_drop(Some(Track::Connected(2)), false, true, MainDrop::Insert, PICTURE), MediaDrop::Connect { lane: 2, snap: true });
+    }
+
+    #[test]
+    fn away_from_a_cut_a_drop_on_the_main_track_never_cuts_what_is_there() {
+        // Over the middle of a clip: lay it on top, on the free lane.
+        assert_eq!(media_drop(Some(Track::V1), false, false, MainDrop::Cover(3), PICTURE), MediaDrop::Cover(3));
+        // The title strip above the main track behaves like the main track.
+        assert_eq!(media_drop(None, true, false, MainDrop::Cover(1), PICTURE), MediaDrop::Cover(1));
+        // A background goes underneath instead, from either place.
+        assert_eq!(media_drop(Some(Track::V1), false, false, MainDrop::Cover(1), BACKGROUND), MediaDrop::Background);
+        assert_eq!(media_drop(None, true, false, MainDrop::Cover(1), BACKGROUND), MediaDrop::Background);
+        // Near a cut the main track takes it in between clips.
+        assert_eq!(media_drop(Some(Track::V1), false, false, MainDrop::Insert, PICTURE), MediaDrop::Insert);
+    }
+
+    #[test]
+    fn a_drop_on_another_row_lands_on_the_side_it_belongs() {
+        // A picture stays above the main track, sound below, whatever row was hit.
+        assert_eq!(media_drop(Some(Track::Connected(2)), false, false, MainDrop::Insert, PICTURE), MediaDrop::Connect { lane: 2, snap: true });
+        assert_eq!(media_drop(Some(Track::Connected(-2)), false, false, MainDrop::Insert, PICTURE), MediaDrop::Connect { lane: 1, snap: true });
+        assert_eq!(media_drop(Some(Track::Connected(2)), false, false, MainDrop::Insert, SOUND), MediaDrop::Connect { lane: -1, snap: true });
+        assert_eq!(media_drop(Some(Track::Connected(-3)), false, false, MainDrop::Insert, SOUND), MediaDrop::Connect { lane: -3, snap: true });
+        // A BG row takes a picture; sound dropped there goes under as sound.
+        assert_eq!(media_drop(Some(Track::Bg(2)), false, false, MainDrop::Insert, BACKGROUND), MediaDrop::Connect { lane: retrocut_core::timeline::bg_lane(2), snap: true });
+        assert_eq!(media_drop(Some(Track::Bg(1)), false, false, MainDrop::Insert, SOUND), MediaDrop::Connect { lane: -1, snap: true });
+        // Being over a clip on the main track does not turn a drop on another row into a cover.
+        assert_eq!(media_drop(Some(Track::Connected(1)), false, false, MainDrop::Cover(2), PICTURE), MediaDrop::Connect { lane: 1, snap: true });
+    }
+
+    #[test]
+    fn sound_on_the_main_sound_row_goes_underneath() {
+        assert_eq!(media_drop(Some(Track::A1), false, false, MainDrop::Insert, SOUND), MediaDrop::Connect { lane: -1, snap: false });
+        // Footage dropped there still joins the main track.
+        assert_eq!(media_drop(Some(Track::A1), false, false, MainDrop::Insert, PICTURE), MediaDrop::Insert);
+        // Off the rows altogether, and on a title lane: the main track.
+        assert_eq!(media_drop(None, false, false, MainDrop::Insert, PICTURE), MediaDrop::Insert);
+        assert_eq!(media_drop(Some(Track::Title(1)), false, false, MainDrop::Insert, SOUND), MediaDrop::Insert);
+    }
+
+    #[test]
+    fn the_insert_margin_makes_cuts_easy_to_hit_and_leaves_the_middle_for_stacking() {
+        // A quarter of the clip, measured in seconds at this zoom...
+        assert!((insert_margin(8.0, 20.0) - 2.0).abs() < 1e-9);
+        // ...but never under 24 pixels (a short clip still has insert spots)...
+        assert!((insert_margin(1.0, 20.0) - 24.0 / 20.0).abs() < 1e-9);
+        // ...and never over 90 pixels (a long clip is mostly for stacking).
+        assert!((insert_margin(600.0, 20.0) - 90.0 / 20.0).abs() < 1e-9);
+    }
 
     #[test]
     fn a_picture_dropped_on_a_clip_covers_it_and_keeps_its_sound() {

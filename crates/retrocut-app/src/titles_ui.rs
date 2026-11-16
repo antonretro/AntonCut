@@ -232,6 +232,33 @@ impl App {
         (ends.len().max(1 + self.tracks.extra_title as usize), placed)
     }
 
+    fn title_lane_colour(&self, key: &str) -> Color32 {
+        self.project.track_style(key).colour
+            .map(|[r, g, b]| Color32::from_rgb(r, g, b))
+            .unwrap_or(CLIP_TITLE)
+    }
+
+    pub(crate) fn title_lane_badge(&mut self, ui: &mut egui::Ui, painter: &egui::Painter, badge: Rect, lane: usize) {
+        let key = format!("T{}", lane + 1);
+        let response = ui.interact(badge, ui.id().with(("title-lane-colour", lane)), Sense::click())
+            .on_hover_text("Change title lane colour");
+        let opacity = if response.hovered() { 0.85 } else { 0.6 };
+        painter.rect_filled(badge, 3.0, self.title_lane_colour(&key).linear_multiply(opacity));
+        painter.text(badge.center(), Align2::CENTER_CENTER, &key, FontId::proportional(9.5), Color32::WHITE);
+
+        let popup = response.id.with("palette");
+        if response.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(popup));
+        }
+        let current = self.project.track_style(&key).colour;
+        egui::popup::popup_below_widget(ui, popup, &response, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            if let Some(colour) = crate::sublayers::track_colour_picker(ui, current) {
+                self.project.set_track_style(&key, |style| style.colour = colour);
+                self.dirty = true;
+            }
+        });
+    }
+
     /// Titles in their row(s) above the tracks. Overlapping titles stack onto
     /// extra rows automatically so multiple title layers stay visible.
     pub(crate) fn paint_title_row(&self, p: &egui::Painter, row: Rect, x_of: impl Fn(Time) -> f32, click: Option<Pos2>, rects: &mut Vec<(TitleId, Rect)>) -> Option<TitleId> {
@@ -262,12 +289,20 @@ impl App {
             rects.push((t.id, r));
             let on = self.ti.selected == Some(t.id) || self.tracks.multi.contains(&t.id);
             let linked = !tl.link_peers(t.id).is_empty();
-            p.rect_filled(r, 4.0, CLIP_TITLE.linear_multiply(if on { 1.0 } else { 0.8 }));
+            let track = crate::tracks::Track::Title(lane as i32 + 1);
+            let hidden = self.track_hidden(track);
+            let locked = self.track_locked(track);
+            let colour = self.title_lane_colour(&format!("T{}", lane + 1));
+            let alpha = if hidden { 0.35 } else if on { 1.0 } else { 0.8 };
+            p.rect_filled(r, 4.0, colour.linear_multiply(alpha));
             p.rect_stroke(r, 4.0, if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(180)) }, StrokeKind::Inside);
+            if locked {
+                crate::sublayers::paint_locked(&p, r.shrink2(Vec2::new(0.5, 2.0)));
+            }
             let prefix = if t.is_caption { "CC  " } else if linked { "🔗 T  " } else { "T  " };
             let label = format!("{prefix}{}", t.text.replace('\n', " / "));
             p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(r.left_center() + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, label, FontId::proportional(10.5), Color32::WHITE);
-            if click.is_some_and(|pos| r.contains(pos)) {
+            if !locked && click.is_some_and(|pos| r.contains(pos)) {
                 hit = Some(t.id);
             }
         }
@@ -295,6 +330,7 @@ impl App {
             .iter()
             .filter_map(|x| {
                 if x.is_caption && !self.project.captions.show { return None; }
+                if self.title_hidden(x.id) { return None; }
                 let start = tl.title_start(x)?;
                 (t >= start && t < start + x.duration).then(|| (x.id, (t - start).secs(), x.duration.secs()))
             })

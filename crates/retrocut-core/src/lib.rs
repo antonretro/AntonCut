@@ -4,6 +4,7 @@
 //! and reused by the app, the exporter and the MCP server.
 
 pub mod captions;
+pub mod clipboard;
 pub mod effects;
 pub mod format;
 pub mod fusion_fx;
@@ -20,6 +21,7 @@ pub mod titles;
 pub mod transitions;
 
 pub use captions::{CaptionOptions, CaptionRules, CaptionStyle, Word};
+pub use clipboard::{Clipboard, CopiedClip};
 pub use effects::Effect;
 pub use format::Format;
 pub use grade::{Grade, Palette};

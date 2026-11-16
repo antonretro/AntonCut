@@ -82,16 +82,25 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-        let grade = src.grade_filter((w, h), fps, &format!("x{}", first + k));
+        let i = first + k;
+        let grade = src.grade_filter(size, fps, &format!("x{i}"));
+        let input = format!("[{i}:v]fps={}/{}", fps.0, fps.1);
+        let foreground = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}");
+        if let Some(amount) = retrocut_core::effects::backdrop_blur(&src.effects) {
+            let shadow = retrocut_core::effects::shadow_filter(&src.effects, size, &format!("x{i}bg"))
+                .map(|s| format!(",{s}")).unwrap_or_default();
+            let foreground = format!("{foreground}format=rgba{shadow}");
+            graph += &fitted_backdrop(&input, &format!("x{i}bg"), &foreground, size, amount);
+            graph += ",format=gbrap,";
+        } else {
+            graph += &format!(
+                "{input},{foreground}format=gbrap,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,"
+            );
+        }
         graph += &format!(
-            "[{i}:v]fps={}/{},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=gbrap,\
-             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,\
-             tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={win},\
+            "tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={win},\
              trim=duration={win},setpts=PTS-STARTPTS[x{i}];",
-            fps.0,
-            fps.1,
-            s(lead),
-            i = first + k,
+            s(lead)
         );
     }
     // A look rebuilt from a Resolve Fusion template is its own small graph;
@@ -181,6 +190,28 @@ fn even(v: f32) -> u32 {
     ((v.round() as u32).max(2)) & !1
 }
 
+/// Fill the frame with a darker, blurred copy at quarter resolution.
+fn backdrop_chain(size: (u32, u32), amount: f32) -> String {
+    let (w, h) = size;
+    let (qw, qh) = (even(w as f32 / 4.0).max(8), even(h as f32 / 4.0).max(8));
+    let usual = (qw.min(qh) / 36).max(1) as f32;
+    let radius = (usual * amount * 2.0).round() as u32;
+    format!(
+        "scale={qw}:{qh}:force_original_aspect_ratio=increase:flags=bilinear,crop={qw}:{qh},boxblur={radius}:2,\
+         colorchannelmixer=rr=0.7:gg=0.7:bb=0.7,scale={w}:{h}:flags=bilinear,setsar=1,format=rgba"
+    )
+}
+
+fn fitted_backdrop(input: &str, tag: &str, foreground: &str, size: (u32, u32), amount: f32) -> String {
+    let background = backdrop_chain(size, amount);
+    format!(
+        "{input},split[{tag}back][{tag}front];\
+         [{tag}back]{background}[{tag}blur];\
+         [{tag}front]{foreground}[{tag}sharp];\
+         [{tag}blur][{tag}sharp]overlay=(W-w)/2:(H-h)/2:format=rgb,format=rgba"
+    )
+}
+
 /// The filters for one moved clip, ending in `[{label}]`, and the overlay
 /// that puts it on `[{under}]` as `[{out}]`.
 fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, input: usize, under: &str, out: &str) -> String {
@@ -196,11 +227,23 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         String::new()
     };
     let mut f = format!(
-        "[{input}:v]{spd}fps={}/{},trim=duration={},setpts=PTS-STARTPTS,scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba",
-        fps.0,
-        fps.1,
-        secs(len)
+        "[{input}:v]{spd}fps={}/{},trim=duration={},setpts=PTS-STARTPTS",
+        fps.0, fps.1, secs(len)
     );
+    let backdrop_under = format!("o{input}under");
+    let under = if let Some(amount) = retrocut_core::effects::backdrop_blur(&o.src.effects) {
+        let background = backdrop_chain(size, amount);
+        f += &format!(
+            ",split[o{input}back][o{input}front];\
+             [o{input}back]{background}[o{input}blur];\
+             [{under}][o{input}blur]overlay=format=rgb,format=rgba[{backdrop_under}];[o{input}front]"
+        );
+        &backdrop_under
+    } else {
+        f += ",";
+        under
+    };
+    f += &format!("scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba");
     if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()) {
         let (color, spill) = if key.kind == "green-screen" { ("0x00ff00", "green") } else { ("0x0000ff", "blue") };
         let similarity = 0.10 + 0.22 * key.amount.clamp(0.0, 1.0);
@@ -333,23 +376,22 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             } else {
                 String::new()
             };
-            if seg.blur_behind && fit_inside(src.width, src.height, size) != size && !background::is_generated(&src.path) {
-                // The "blurred clip" backdrop: the clip itself filling the
-                // frame, blurred and darkened, behind the clip. Blurred at a
-                // quarter size, which is quicker and softer.
-                let (qw, qh) = (even(w as f32 / 4.0), even(h as f32 / 4.0));
-                let r = (qw.min(qh) / 36).max(1);
-                graph += &format!(
-                    "[{n}:v]{spd}fps={fps_n}/{fps_d},setsar=1,split[bs{n}][fs{n}];\
-                     [bs{n}]scale={qw}:{qh}:force_original_aspect_ratio=increase:flags=bilinear,crop={qw}:{qh},boxblur={r}:2,\
-                     colorchannelmixer=rr=0.7:gg=0.7:bb=0.7,scale={w}:{h}:flags=bilinear,setsar=1,format=rgba[bb{n}];\
-                     [fs{n}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=rgba[ff{n}];\
-                     [bb{n}][ff{n}]overlay=(W-w)/2:(H-h)/2:format=rgb,format=rgba,trim=duration={l},setpts=PTS-STARTPTS[{base}]"
+            let shadow = retrocut_core::effects::shadow_filter(&src.effects, size, &format!("v{n}"));
+            let amount = retrocut_core::effects::backdrop_blur(&src.effects)
+                .or_else(|| (seg.blur_behind && fit_inside(src.width, src.height, size) != size
+                    && !background::is_generated(&src.path)).then_some(0.5));
+            if let Some(amount) = amount {
+                let foreground_shadow = shadow.as_ref().map(|s| format!(",{s}")).unwrap_or_default();
+                let foreground = format!(
+                    "scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=rgba{foreground_shadow}"
                 );
+                let input = format!("[{n}:v]{spd}fps={fps_n}/{fps_d},setsar=1");
+                let fitted = fitted_backdrop(&input, &format!("v{n}bg"), &foreground, size, amount);
+                graph += &format!("{fitted},trim=duration={l},setpts=PTS-STARTPTS[{base}]");
             } else {
                 // A drop shadow on a clip that doesn't fill the frame falls
                 // on what is around it, and is cut back to the frame.
-                let shadow = retrocut_core::effects::shadow_filter(&src.effects, size, &format!("v{n}")).map(|s| format!("{s},crop={w}:{h},")).unwrap_or_default();
+                let shadow = shadow.map(|s| format!("{s},crop={w}:{h},")).unwrap_or_default();
                 graph += &format!(
                     "[{n}:v]{spd}fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
                      setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,{shadow}\
@@ -411,9 +453,26 @@ pub struct VideoJob<'a> {
 /// Decodes RGBA frames and hands each to `on_frame(index, pixels)`. Stops at
 /// the end of `length`, the end of the file, or when `on_frame` returns false.
 /// Returns how many frames were handed over.
+/// Whether decoding on the graphics card is worth its start-up cost for a job
+/// of this size and length.
+///
+/// Setting up the card's decoder takes about a third of a second every time
+/// ffmpeg starts. Measured on a 12-thread PC with an NVIDIA card (seek to one
+/// frame, scaled to the preview): 1080p 0.64 s on the card against 0.29 s on
+/// the processor, 1440p 0.71 s against 0.43 s, 4K 1.02 s against 0.46 s. So a
+/// short job (a scrubbed frame, a small burst) is always quicker on the
+/// processor. Over a long run the card wins from 720p up: 600 frames of 1080p
+/// took 1.3 s on the card and 2.7 s on the processor. `antoncut-bench`
+/// measures the result.
+pub fn hardware_pays(source_size: (u32, u32), length: Time) -> bool {
+    length.secs() > 1.0 && source_size.0 * source_size.1 >= 1280 * 720
+}
+
 pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) -> std::io::Result<u64> {
     let mut cmd = retrocut_media::command("ffmpeg");
-    cmd.args(["-v", "error", "-nostdin"]);
+    // Preview graphs run beside the editor. Avoid spawning a worker per CPU
+    // for every small paused frame; the export path has its own settings.
+    cmd.args(["-v", "error", "-nostdin", "-filter_threads", "2", "-filter_complex_threads", "2"]);
     if let Some(seg) = job.layered {
         let (inputs, graph, _) = segment_graph(seg, job.out, job.fps, 0, "out");
         cmd.args(inputs).args(["-filter_complex", &graph, "-map", "[out]"]);
@@ -431,8 +490,7 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     } else if let Some(card) = offline_card(job.path, job.source_size, job.fps, &secs(job.length)) {
         cmd.args(card);
     } else {
-        // Hardware decoding costs start-up time, so only use it on 720p+ sources.
-        if job.source_size.0 * job.source_size.1 >= 1280 * 720 && !job.still {
+        if hardware_pays(job.source_size, job.length) && !job.still {
             cmd.args(["-hwaccel", "auto"]);
         }
         if job.still {
@@ -531,9 +589,14 @@ impl AudioReader {
     }
 }
 
-/// A persistent, hardware-accelerated (`-hwaccel auto`) video decoder session
-/// kept warm across sequential frame steps, J/K/L shuttling, and forward
-/// scrubbing so `Scrubber` does not respawn `ffmpeg.exe` on every frame.
+/// A persistent video decoder session kept warm across sequential frame
+/// steps, J/K/L shuttling, and forward scrubbing so `Scrubber` does not
+/// respawn `ffmpeg.exe` on every frame.
+///
+/// It decodes on the processor at every size. A scrub is a seek, and a seek
+/// is quicker without the graphics card's start-up (see [`hardware_pays`]);
+/// once running, the processor still delivers 140 preview frames a second
+/// from 4K and over 200 from 1080p, far more than stepping or shuttling needs.
 pub struct VideoReader {
     _proc: Proc,
     out: ChildStdout,
@@ -557,9 +620,6 @@ impl VideoReader {
     ) -> std::io::Result<VideoReader> {
         let mut cmd = retrocut_media::command("ffmpeg");
         cmd.args(["-v", "error", "-nostdin"]);
-        if source_size.0 * source_size.1 >= 1280 * 720 {
-            cmd.args(["-hwaccel", "auto"]);
-        }
         cmd.args(["-ss", &format!("{:.6}", source_time.secs().max(0.0))]);
         cmd.arg("-i").arg(path);
         cmd.args(["-t", "30"]);
@@ -637,6 +697,20 @@ impl VideoReader {
 #[cfg(test)]
 mod tests {
     use super::fit;
+
+    #[test]
+    fn the_graphics_card_is_only_used_for_long_runs_of_big_video() {
+        use super::hardware_pays;
+        use retrocut_core::Time;
+        // A scrubbed frame or a short burst: never, whatever the size.
+        assert!(!hardware_pays((3840, 2160), Time::from_secs(0.5)));
+        assert!(!hardware_pays((1920, 1080), Time::from_secs(1.0)));
+        // Playback of 720p and up: yes.
+        assert!(hardware_pays((1280, 720), Time::from_secs(30.0)));
+        assert!(hardware_pays((1920, 1080), Time::from_secs(5.0)));
+        // Small footage never needs it.
+        assert!(!hardware_pays((400, 240), Time::from_secs(30.0)));
+    }
 
     #[test]
     fn fit_shrinks_big_sources_and_leaves_small_ones() {

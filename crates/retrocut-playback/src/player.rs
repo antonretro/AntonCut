@@ -10,7 +10,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const STARTUP_FRAMES: usize = 4;
+const STARTUP_TIMEOUT: Duration = Duration::from_millis(350);
 
 /// Called from worker threads when a new frame is ready, to wake the UI.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -40,7 +43,9 @@ struct Session {
     frames: Receiver<Frame>,
     /// A decoded frame that isn't due yet.
     pending: Option<Frame>,
-    began: Instant,
+    primed: VecDeque<Frame>,
+    requested: Instant,
+    began: Option<Instant>,
 }
 
 struct Still {
@@ -157,12 +162,13 @@ impl Scrubber {
             let mut frame = Frame::blank(job.time);
             if let Some(seg) = &job.layered {
                 let out = job.canvas;
+                let one_frame = Time::from_frames(1, job.fps.0.max(1) as i64, job.fps.1.max(1) as i64).max(Time::from_secs(0.02));
                 let _ = decode_video(
                     &VideoJob {
                         path: std::path::Path::new(""),
                         still: false,
                         source_time: Time::ZERO,
-                        length: Time::from_secs(0.5),
+                        length: one_frame,
                         source_size: (0, 0),
                         out,
                         fps: job.fps,
@@ -319,20 +325,25 @@ impl Player {
                 let mut ring = audio.shared.ring.lock().unwrap();
                 ring.clear();
                 audio.shared.played.store(0, Relaxed);
+                audio.shared.priming.store(true, Relaxed);
                 audio.shared.finished.store(false, Relaxed);
             }
             let (p, shared, rate, stop) = (plan.clone(), audio.shared.clone(), audio.rate, stop.clone());
             std::thread::spawn(move || mix(p, from, rate, shared, stop));
         }
 
-        // The decoder runs up to 12 frames ahead, which covers the short
-        // pause while ffmpeg starts on the next clip at a cut.
-        let (tx, frames) = sync_channel::<Frame>(12);
+        // Keep about half a second ready across cuts, with a bounded RGBA queue.
+        let rate = f64::from(plan.fps.0) / f64::from(plan.fps.1.max(1));
+        let frames_ahead = ((rate * 0.5).ceil() as usize).clamp(12, 32);
+        let (tx, frames) = sync_channel::<Frame>(frames_ahead);
         let (wake, stop_v) = (self.wake.clone(), stop.clone());
         let (segs, fps) = (plan.video.clone(), plan.fps);
         let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
         std::thread::spawn(move || {
             for seg in segs {
+                if stop_v.load(Relaxed) {
+                    return;
+                }
                 if seg.end <= from {
                     continue;
                 }
@@ -413,7 +424,10 @@ impl Player {
             }
         });
 
-        self.session = Some(Session { start: from, duration: plan.duration, stop, frames, pending: None, began: Instant::now() });
+        self.session = Some(Session {
+            start: from, duration: plan.duration, stop, frames, pending: None,
+            primed: VecDeque::with_capacity(STARTUP_FRAMES), requested: Instant::now(), began: None,
+        });
     }
 
     /// Stop playing. Returns where playback was.
@@ -422,7 +436,9 @@ impl Player {
         if let Some(s) = self.session.take() {
             s.stop.store(true, Relaxed);
             if let Some(audio) = &self.audio {
-                audio.shared.ring.lock().unwrap().clear();
+                let mut ring = audio.shared.ring.lock().unwrap();
+                ring.clear();
+                audio.shared.priming.store(false, Relaxed);
             }
         }
         at
@@ -431,12 +447,13 @@ impl Player {
     /// Where playback is now. The sound card's clock when there is one.
     pub fn position(&self) -> Time {
         let Some(s) = &self.session else { return Time::ZERO };
+        let Some(began) = s.began else { return s.start };
         let elapsed = match &self.audio {
             Some(audio) => {
                 let played = audio.shared.played.load(Relaxed) as f64 / audio.rate as f64;
                 (played - audio.shared.latency_us.load(Relaxed) as f64 / 1e6).max(0.0)
             }
-            None => s.began.elapsed().as_secs_f64(),
+            None => began.elapsed().as_secs_f64(),
         };
         (s.start + Time::from_secs(elapsed)).min(s.duration)
     }
@@ -444,6 +461,9 @@ impl Player {
     /// True once playback has reached the end of the timeline.
     pub fn ended(&self) -> bool {
         let Some(s) = &self.session else { return false };
+        if s.began.is_none() {
+            return false;
+        }
         match &self.audio {
             Some(audio) => audio.shared.finished.load(Relaxed) && audio.shared.ring.lock().unwrap().is_empty(),
             None => self.position() >= s.duration,
@@ -474,15 +494,43 @@ impl Player {
         self.scrubber.ask(job);
     }
 
+    fn start_when_ready(&mut self) {
+        let Some(session) = self.session.as_mut().filter(|s| s.began.is_none()) else { return };
+        let mut video_ready = false;
+        while session.primed.len() < STARTUP_FRAMES {
+            match session.frames.try_recv() {
+                Ok(frame) => session.primed.push_back(frame),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    video_ready = true;
+                    break;
+                }
+            }
+        }
+        video_ready |= session.primed.len() >= STARTUP_FRAMES;
+        let audio_ready = self.audio.as_ref().is_none_or(|audio| {
+            audio.shared.finished.load(Relaxed)
+                || audio.shared.ring.lock().unwrap().len() >= audio.rate as usize / 5
+        });
+        if (video_ready && audio_ready) || session.requested.elapsed() >= STARTUP_TIMEOUT {
+            session.began = Some(Instant::now());
+            if let Some(audio) = &self.audio {
+                audio.shared.priming.store(false, Relaxed);
+            }
+        }
+    }
+
     /// The newest frame that should be on screen now, if it changed.
     pub fn poll(&mut self) -> Option<Frame> {
+        self.start_when_ready();
         let now = self.position();
         let Some(s) = &mut self.session else {
             return self.scrubber.result.lock().unwrap().take();
         };
+        s.began?;
         let mut due = None;
         loop {
-            let next = match s.pending.take() {
+            let next = match s.pending.take().or_else(|| s.primed.pop_front()) {
                 Some(f) => f,
                 None => match s.frames.try_recv() {
                     Ok(f) => f,

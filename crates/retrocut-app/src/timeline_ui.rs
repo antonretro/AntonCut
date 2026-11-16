@@ -294,24 +294,20 @@ impl App {
                 hp.rect_filled(trow, 0.0, Color32::from_rgb(22, 20, 26));
                 let t_edge = Stroke::new(1.0_f32, Color32::from_rgb(38, 38, 43));
                 hp.line_segment([trow.left_top(), trow.right_top()], t_edge);
-                if title_rows <= 1 {
-                    let badge = Rect::from_center_size(Pos2::new(trow.left() + 32.0, trow.center().y), Vec2::new(26.0, 17.0));
-                    hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
-                    hp.text(badge.center(), Align2::CENTER_CENTER, "T1", FontId::proportional(10.5), Color32::WHITE);
-                    hp.text(Pos2::new(badge.right() + 6.0, trow.center().y), Align2::LEFT_CENTER, "Title 1", FontId::proportional(11.0), TEXT);
-                } else {
-                    let row_h_t = TITLES / title_rows as f32;
-                    for ti in 0..title_rows {
-                        if ti > 0 {
-                            let y_div = trow.top() + ti as f32 * row_h_t;
-                            hp.line_segment([Pos2::new(trow.left(), y_div), Pos2::new(trow.right(), y_div)], t_edge);
-                        }
-                        let y_mid = trow.top() + (ti as f32 + 0.5) * row_h_t;
-                        let badge = Rect::from_center_size(Pos2::new(trow.left() + 32.0, y_mid), Vec2::new(26.0, 15.0));
-                        hp.rect_filled(badge, 3.0, titles_ui::CLIP_TITLE.linear_multiply(0.6));
-                        hp.text(badge.center(), Align2::CENTER_CENTER, format!("T{}", ti + 1), FontId::proportional(9.5), Color32::WHITE);
-                        hp.text(Pos2::new(badge.right() + 6.0, y_mid), Align2::LEFT_CENTER, format!("Title {}", ti + 1), FontId::proportional(10.5), TEXT);
+                let row_height = TITLES / title_rows as f32;
+                for lane in 0..title_rows {
+                    let top = trow.top() + lane as f32 * row_height;
+                    if lane > 0 {
+                        hp.line_segment([Pos2::new(trow.left(), top), Pos2::new(trow.right(), top)], t_edge);
                     }
+                    let row_rect = Rect::from_min_size(Pos2::new(trow.left(), top), Vec2::new(HEAD, row_height));
+                    let track = tracks::Track::Title(lane as i32 + 1);
+                    let parts = sublayers::header_parts(row_rect, sublayers::toggles_for(track));
+                    self.title_lane_badge(ui, &hp, parts.badge, lane);
+                    let colour = if self.track_hidden(track) { DIM } else { TEXT };
+                    hp.with_clip_rect(parts.name).text(parts.name.left_center(), Align2::LEFT_CENTER, self.track_name(track), FontId::proportional(11.0), colour);
+                    self.paint_toggles(&hp, &parts, track);
+                    self.handle_toggles(ui, &parts, track, trow);
                 }
                 hp.line_segment([trow.left_bottom(), trow.right_bottom()], t_edge);
                 if band_top > h.top() {
@@ -377,9 +373,11 @@ impl App {
                         .into_iter()
                         .find(|s| s * pps >= 90.0)
                         .unwrap_or(1800.0);
-                    let mut n = 0;
-                    while o.x + n as f32 * step / 5.0 * pps < resp.rect.max.x {
-                        let x = o.x + n as f32 * step / 5.0 * pps;
+                    let tick_width = step * pps / 5.0;
+                    let first = ((view.left() - o.x - 72.0) / tick_width).floor() as usize;
+                    let last = ((view.right().min(resp.rect.max.x) - o.x) / tick_width).ceil() as usize;
+                    for n in first..last {
+                        let x = o.x + n as f32 * tick_width;
                         let major = n % 5 == 0;
                         let top = ruler.bottom() - if major { 12.0 } else { 5.0 };
                         p.line_segment([Pos2::new(x, top), Pos2::new(x, ruler.bottom())], Stroke::new(1.0_f32, Color32::from_gray(if major { 110 } else { 62 })));
@@ -392,7 +390,6 @@ impl App {
                                 Color32::from_gray(150),
                             );
                         }
-                        n += 1;
                     }
 
                     let p = p_rows;
@@ -993,9 +990,15 @@ impl App {
                         } else if let Some(peaks) = self.waves.get(&c.media) {
                             paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
                         }
-                        let x = rect.left() + 1.0;
-                        let stem = if above { [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, rect.bottom() + 3.0)] } else { [Pos2::new(x, rect.top() - 3.0), Pos2::new(x, rect.top() + 2.0)] };
-                        p.line_segment(stem, Stroke::new(2.0_f32, Color32::from_gray(200)));
+                        let x = rect.left() + 3.0;
+                        let v1_rect = lane_rect(tracks::Track::V1, start, start + c.duration);
+                        let line = if lane > 0 {
+                            [Pos2::new(x, rect.bottom() - 2.0), Pos2::new(x, v1_rect.top() + 2.0)]
+                        } else {
+                            [Pos2::new(x, v1_rect.bottom() - 2.0), Pos2::new(x, rect.top() + 2.0)]
+                        };
+                        let col = if c.linked { Color32::from_gray(210) } else { Color32::from_gray(115) };
+                        p.line_segment(line, Stroke::new(2.0_f32, col));
                         if row_click.is_some_and(|pos| rect.contains(pos)) {
                             hit = Some(c.id);
                         }
@@ -1127,67 +1130,50 @@ impl App {
                             let drop = self.main_drop_at(at, m, pps);
                             let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
                             let gap_hover = self.project.timeline.span_at(at).filter(|sp| self.project.timeline.clips[sp.index].name == "Gap" && m.has_video);
-                            match track {
-                                Some(tracks::Track::V1) if gap_hover.is_some() => {
+                            // The same decision the drop itself makes (see `tracks::media_drop`),
+                            // so the outline always shows what letting go will do.
+                            let dur = Self::placement_duration(m);
+                            let action = tracks::media_drop(
+                                track,
+                                title_row.contains(pos),
+                                gap_hover.is_some(),
+                                drop,
+                                tracks::Dropped { has_video: m.has_video, is_background: retrocut_media::background::parse(&m.path).is_some() },
+                            );
+                            // The outline of a clip about to sit on `row`. A row that
+                            // does not exist yet is shown as a thin strip on the main track.
+                            let ghost_on = |row: tracks::Track, start: Time, len: Time, fill: f32| -> Rect {
+                                let (top, h) = layout.span(row, rows_top).unwrap_or_else(|| {
+                                    let (top, h) = row_span(tracks::Track::V1);
+                                    (top, h.min(12.0))
+                                });
+                                let ghost = Rect::from_min_max(Pos2::new(x_of(start), top), Pos2::new(x_of(start + len), top + h)).shrink2(Vec2::new(0.5, 2.0));
+                                p.rect_filled(ghost, 3.0, accent().linear_multiply(fill));
+                                p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                ghost
+                            };
+                            match action {
+                                tracks::MediaDrop::FillGap => {
                                     if let Some(sp) = gap_hover {
-                                        let len = m.duration.min(sp.end - sp.start);
+                                        let len = dur.min(sp.end - sp.start);
                                         let start = at.max(sp.start).min(sp.end - len);
-                                        let (top, h) = row_span(tracks::Track::V1);
-                                        let ghost = Rect::from_min_max(Pos2::new(x_of(start), top), Pos2::new(x_of(start + len), top + h)).shrink2(Vec2::new(0.5, 2.0));
-                                        p.rect_filled(ghost, 3.0, accent().linear_multiply(0.25));
-                                        p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
-                                        let pill = Rect::from_min_size(Pos2::new(ghost.left() + 3.0, top + 3.0), Vec2::new(70.0, 15.0));
+                                        let ghost = ghost_on(tracks::Track::V1, start, len, 0.25);
+                                        let pill = Rect::from_min_size(Pos2::new(ghost.left() + 3.0, ghost.top() + 1.0), Vec2::new(70.0, 15.0));
                                         p.rect_filled(pill, 3.0, accent());
                                         p.text(pill.center(), Align2::CENTER_CENTER, "FILL GAP", FontId::proportional(9.5), Color32::WHITE);
                                     }
                                 }
-                                target if (target == Some(tracks::Track::V1) || title_row.contains(pos)) && matches!(drop, tracks::MainDrop::Cover(_)) => {
-                                    let mut lane = if let tracks::MainDrop::Cover(l) = drop { l } else { 1 };
-                                    let hover_bg = retrocut_media::background::parse(&m.path).is_some();
-                                    let track_kind = if hover_bg {
-                                        lane = self.free_bg_lane(at, m.duration);
-                                        tracks::Track::from_lane(lane)
-                                    } else {
-                                        tracks::Track::Connected(lane)
-                                    };
-                                    let track = layout.span(track_kind, rows_top);
-                                    let (top, h) = track.unwrap_or_else(|| {
-                                        let (top, h) = row_span(tracks::Track::V1);
-                                        (top, h.min(12.0))
-                                    });
-                                    let ghost = Rect::from_min_max(
-                                        Pos2::new(x_of(at), top),
-                                        Pos2::new(x_of(at + m.duration), top + h),
-                                    ).shrink2(Vec2::new(0.5, 2.0));
-                                    p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
-                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                tracks::MediaDrop::Background => {
+                                    ghost_on(tracks::Track::from_lane(self.free_bg_lane(at, dur)), at, dur, 0.18);
                                 }
-                                Some(tracks::Track::V1) => {
-                                    let (_, drop_x) = insert_spot(pos.x);
-                                    let dx = drop_x.max(o.x + 3.0);
-                                    let (top, h) = row_span(tracks::Track::V1);
-                                    self.paint_drop_target(&p, dx, top, top + h);
-                                    let pill = Rect::from_min_size(Pos2::new(dx + 4.0, top + 3.0), Vec2::new(56.0, 15.0));
-                                    p.rect_filled(pill, 3.0, accent());
-                                    p.text(pill.center(), Align2::CENTER_CENTER, "+ INSERT", FontId::proportional(9.5), Color32::WHITE);
+                                tracks::MediaDrop::Cover(lane) => {
+                                    ghost_on(tracks::Track::Connected(lane), at, dur, 0.18);
                                 }
-                                Some(tr @ (tracks::Track::Connected(_) | tracks::Track::Bg(_))) => {
-                                    let lane = match tr {
-                                        tracks::Track::Bg(n) if m.has_video => retrocut_core::timeline::bg_lane(n),
-                                        tracks::Track::Bg(_) => -1,
-                                        tracks::Track::Connected(l) => if m.has_video { l.max(1) } else { l.min(-1) },
-                                        _ => 1,
-                                    };
-                                    let at = snap_place(at, m.duration, &points, &mut guide);
-                                    let (top, h) = row_span(tracks::Track::from_lane(lane));
-                                    let ghost = Rect::from_min_max(
-                                        Pos2::new(x_of(at), top),
-                                        Pos2::new(x_of(at + m.duration), top + h),
-                                    ).shrink2(Vec2::new(0.5, 2.0));
-                                    p.rect_filled(ghost, 3.0, accent().linear_multiply(0.18));
-                                    p.rect_stroke(ghost, 3.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+                                tracks::MediaDrop::Connect { lane, snap } => {
+                                    let at = if snap { snap_place(at, dur, &points, &mut guide) } else { at };
+                                    ghost_on(tracks::Track::from_lane(lane), at, dur, 0.18);
                                 }
-                                _ => {
+                                tracks::MediaDrop::Insert => {
                                     let (_, drop_x) = insert_spot(pos.x);
                                     let dx = drop_x.max(o.x + 3.0);
                                     let (top, h) = row_span(tracks::Track::V1);
@@ -1370,23 +1356,25 @@ impl App {
                             }
                         }
                         for &(tid, r) in &title_rects {
-                            if r.intersects(box_rect) && !picked.contains(&tid) {
+                            if r.intersects(box_rect) && !self.clip_locked(tid) && !picked.contains(&tid) {
                                 picked.push(tid);
                             }
                         }
                         self.tracks.multi = picked;
                         self.selected = self.tracks.multi.first().copied();
-                        // Paint crisp marquee selection rectangle + live counter badge on top of clips
-                        p.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(64, 175, 255, 52));
-                        p.rect_stroke(box_rect, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
+                        // Paint crisp marquee selection rectangle + live counter badge on top of clips and title rows
+                        let box_clip = Rect::from_min_max(Pos2::new(view.left(), title_row.top()), view.max);
+                        let bp = full.with_clip_rect(box_clip);
+                        bp.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(64, 175, 255, 52));
+                        bp.rect_stroke(box_rect, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
                         let count = self.tracks.multi.len();
                         if box_rect.width() > 12.0 || box_rect.height() > 12.0 {
                             let badge_txt = format!("▣ {count} clip{} selected", if count == 1 { "" } else { "s" });
-                            let badge_pos = Pos2::new(box_rect.left() + 6.0, (box_rect.top() - 20.0).max(rows_view.top() + 4.0));
+                            let badge_pos = Pos2::new(box_rect.left() + 6.0, (box_rect.top() - 20.0).max(box_clip.top() + 4.0));
                             let badge_r = Rect::from_min_size(badge_pos, Vec2::new(118.0, 18.0));
-                            p.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(8, 28, 68, 230));
-                            p.rect_stroke(badge_r, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
-                            p.text(badge_r.center(), Align2::CENTER_CENTER, badge_txt, FontId::proportional(10.5), Color32::WHITE);
+                            bp.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(8, 28, 68, 230));
+                            bp.rect_stroke(badge_r, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
+                            bp.text(badge_r.center(), Align2::CENTER_CENTER, badge_txt, FontId::proportional(10.5), Color32::WHITE);
                         }
                         if !resp.dragged() && !ui.input(|i| i.pointer.primary_down()) {
                             self.tracks.box_select = None;
@@ -1846,49 +1834,42 @@ impl App {
                         if let Some(pos) = ui.ctx().pointer_latest_pos() {
                             let track = layout.row_at(pos.y - rows_top).and_then(|r| layout.track(r)).filter(|_| over_rows(&pos));
                             let at = time_at(pos.x);
-                            let drop = self.project.media(dropped.0).map(|m| self.main_drop_at(at, m, pps));
-                            // Lands where its outline showed while hovering (snapped the same way).
-                            let len = self.project.media(dropped.0).map_or(Time::ZERO, |m| m.duration);
+                            // Lands where its outline showed while hovering: the same
+                            // decision (`tracks::media_drop`) and the same snapping.
+                            let len = self.project.media(dropped.0).map_or(Time::ZERO, Self::placement_duration);
                             let points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), None) } else { Vec::new() };
                             let placed = snap_place(at, len, &points, &mut guide);
-                            let is_bg = self.project.media(dropped.0).is_some_and(|m| retrocut_media::background::parse(&m.path).is_some());
-                            // Dropped on a Gap Clip on V1: the picture goes into the gap, where it was
-                            // dropped, and nothing else moves.
-                            let gap_here = self.project.timeline.span_at(at).filter(|sp| self.project.timeline.clips[sp.index].name == "Gap");
-                            let fills = gap_here.is_some() && self.project.media(dropped.0).is_some_and(|m| m.has_video);
-                            match track {
-                                Some(tracks::Track::V1) if fills => {
+                            // A Gap clip on V1 can be filled: the picture goes into the gap, where
+                            // it was dropped, and nothing else moves.
+                            let over_gap = self.project.timeline.span_at(at).is_some_and(|sp| self.project.timeline.clips[sp.index].name == "Gap");
+                            let action = self.project.media(dropped.0).map_or(tracks::MediaDrop::Insert, |m| {
+                                tracks::media_drop(
+                                    track,
+                                    title_row.contains(pos),
+                                    over_gap,
+                                    self.main_drop_at(at, m, pps),
+                                    tracks::Dropped { has_video: m.has_video, is_background: retrocut_media::background::parse(&m.path).is_some() },
+                                )
+                            });
+                            match action {
+                                tracks::MediaDrop::FillGap => {
                                     if let Some(m) = self.project.media(dropped.0).cloned() {
-                                        let len = m.duration;
+                                        let len = Self::placement_duration(&m);
                                         if let Some(new) = self.edit("Filled the gap", |t| t.fill_gap(at, m.id, &m.name, len, Self::media_len(&m))) {
                                             self.selected = Some(new);
                                             self.status = "Filled the gap. The rest of the gap is still there, and nothing else moved.".into();
                                         }
                                     }
                                 }
-                                Some(tracks::Track::V1) if is_bg && matches!(drop, Some(tracks::MainDrop::Cover(_))) => {
+                                tracks::MediaDrop::Background => {
                                     // Not at an insert spot: it goes on a free background row.
-                                    let dur = self.project.media(dropped.0).map_or(Time::ZERO, |m| m.duration);
-                                    let lane = self.free_bg_lane(at, dur);
+                                    let lane = self.free_bg_lane(at, len);
                                     self.connect_media_at(dropped.0, at, lane);
                                     self.status = format!("Background placed on BG{}, under the main track.", retrocut_core::timeline::bg_row(lane).unwrap_or(1));
                                 }
-                                target if (target == Some(tracks::Track::V1) || title_row.contains(pos)) && matches!(drop, Some(tracks::MainDrop::Cover(_))) => {
-                                    if let Some(tracks::MainDrop::Cover(lane)) = drop {
-                                        self.cover_with(dropped.0, at, lane);
-                                    }
-                                }
-                                Some(tracks::Track::Connected(lane)) => {
-                                    self.connect_media_at(dropped.0, placed, lane);
-                                }
-                                Some(tracks::Track::Bg(n)) => {
-                                    let lane = if self.project.media(dropped.0).is_some_and(|m| m.has_video) { retrocut_core::timeline::bg_lane(n) } else { -1 };
-                                    self.connect_media_at(dropped.0, placed, lane);
-                                }
-                                Some(tracks::Track::A1) if self.project.media(dropped.0).is_some_and(|m| !m.has_video) => {
-                                    self.connect_media_at(dropped.0, at, -1);
-                                }
-                                _ => {
+                                tracks::MediaDrop::Cover(lane) => self.cover_with(dropped.0, at, lane),
+                                tracks::MediaDrop::Connect { lane, snap } => self.connect_media_at(dropped.0, if snap { placed } else { at }, lane),
+                                tracks::MediaDrop::Insert => {
                                     let (index, _) = insert_spot(pos.x);
                                     self.insert_media_at(dropped.0, index);
                                 }

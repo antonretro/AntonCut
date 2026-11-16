@@ -147,6 +147,59 @@ pub(crate) fn projects_folder() -> Option<PathBuf> {
     Some(if documents.is_dir() { documents } else { home }.join("AntonCut Projects"))
 }
 
+/// Write a project to its file without asking anything. One that has never
+/// been saved gets a file in the projects folder, named after it; an empty
+/// new project is not given a file (`Ok(None)`). Gives the file written and
+/// whether that was the project's first save. `backed_up` is the files
+/// already backed up this session: the first time one is saved over, what
+/// was there before is kept beside it.
+///
+/// It works on any open project, on screen or in another tab.
+pub(crate) fn write_project(project: &mut retrocut_core::Project, path: &Option<PathBuf>, backed_up: &mut std::collections::HashSet<PathBuf>) -> Result<Option<(PathBuf, bool)>, String> {
+    let to = match path.clone() {
+        Some(path) => path,
+        None => {
+            let empty = project.media.is_empty() && project.timeline.clips.is_empty() && project.script.trim().is_empty();
+            let Some(dir) = projects_folder().filter(|_| !empty) else { return Ok(None) };
+            if std::fs::create_dir_all(&dir).is_err() {
+                return Err(format!("Could not make the folder {} to save in", dir.display()));
+            }
+            free_path(&dir, &project.name)
+        }
+    };
+    // Keep what was there before this session's first save.
+    if to.is_file() && !backed_up.contains(&to) {
+        std::fs::copy(&to, backup_path(&to)).ok();
+    }
+    backed_up.insert(to.clone());
+    if let Some(stem) = to.file_stem() {
+        project.name = stem.to_string_lossy().into_owned();
+    }
+    project.save(&to).map_err(|e| format!("Autosave failed: {e}"))?;
+    let first = path.as_ref() != Some(&to);
+    Ok(Some((to, first)))
+}
+
+/// Copy a saved project file into its versions folder, then delete all but
+/// the newest few. Quiet: a version is a safety net, not news.
+pub(crate) fn keep_version_of(path: &Path) {
+    if !path.is_file() || is_inside_versions(path) {
+        return;
+    }
+    let dir = versions_dir(path);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if std::fs::copy(path, dir.join(format!("{name} {}.rcproj", stamp_now()))).is_err() {
+        return;
+    }
+    let names: Vec<String> = list_versions(path).into_iter().filter_map(|(p, ..)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+    for old in to_prune(&names, KEEP_VERSIONS) {
+        std::fs::remove_file(dir.join(old)).ok();
+    }
+}
+
 impl App {
     /// Call once a frame.
     pub(crate) fn autosave(&mut self, ctx: &egui::Context) {
@@ -177,30 +230,9 @@ impl App {
         if !self.dirty {
             return;
         }
-        let path = match self.path.clone() {
-            Some(path) => path,
-            None => {
-                let p = &self.project;
-                let empty = p.media.is_empty() && p.timeline.clips.is_empty() && p.script.trim().is_empty();
-                let Some(dir) = projects_folder().filter(|_| !empty) else { return };
-                if std::fs::create_dir_all(&dir).is_err() {
-                    self.status = format!("Could not make the folder {} to save in", dir.display());
-                    return;
-                }
-                free_path(&dir, &self.project.name)
-            }
-        };
-        // Keep what was there before this session's first save.
-        if path.is_file() && !self.autosave_backed_up.contains(&path) {
-            std::fs::copy(&path, backup_path(&path)).ok();
-        }
-        self.autosave_backed_up.insert(path.clone());
-        if let Some(stem) = path.file_stem() {
-            self.project.name = stem.to_string_lossy().into_owned();
-        }
-        match self.project.save(&path) {
-            Ok(()) => {
-                let first = self.path.as_ref() != Some(&path);
+        match write_project(&mut self.project, &self.path, &mut self.autosave_backed_up) {
+            Ok(None) => {}
+            Ok(Some((path, first))) => {
                 if first {
                     self.status = format!("Saved as {}", path.display());
                     self.remember(&path);
@@ -215,26 +247,15 @@ impl App {
                     self.keep_version();
                 }
             }
-            Err(e) => self.status = format!("Autosave failed: {e}"),
+            Err(e) => self.status = e,
         }
     }
 
-    /// Copy the saved project file into its versions folder, then delete
-    /// all but the newest few. Quiet: a version is a safety net, not news.
+    /// Keep a version of the open project (see `keep_version_of`).
     pub(crate) fn keep_version(&mut self) {
         self.version_since = None;
-        let Some(path) = self.path.clone().filter(|p| p.is_file() && !is_inside_versions(p)) else { return };
-        let dir = versions_dir(&path);
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if std::fs::copy(&path, dir.join(format!("{name} {}.rcproj", stamp_now()))).is_err() {
-            return;
-        }
-        let names: Vec<String> = list_versions(&path).into_iter().filter_map(|(p, ..)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        for old in to_prune(&names, KEEP_VERSIONS) {
-            std::fs::remove_file(dir.join(old)).ok();
+        if let Some(path) = self.path.clone() {
+            keep_version_of(&path);
         }
     }
 

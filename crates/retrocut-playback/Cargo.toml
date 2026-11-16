@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anton-sound = { path = "../../../anton-ui/crates/anton-sound" }
 retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 cpal = "0.15"

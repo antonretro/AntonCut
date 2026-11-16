@@ -54,9 +54,9 @@ pub struct Dial {
 const TINT_DIALS: [Dial; 1] = [Dial { key: "hue", label: "Colour", min: 0.0, max: 1.0, usual: 0.07, suffix: "", hint: "Which colour, round the colour wheel" }];
 const STOPMOTION_DIALS: [Dial; 1] = [Dial { key: "rate", label: "Rate", min: 4.0, max: 16.0, usual: 8.0, suffix: " fps", hint: "How many pictures a second it steps through" }];
 const SHADOW_DIALS: [Dial; 3] = [
-    Dial { key: "softness", label: "Softness", min: 0.0, max: 1.0, usual: 0.4, suffix: "", hint: "How blurred the shadow's edge is" },
-    Dial { key: "distance", label: "Distance", min: 0.0, max: 10.0, usual: 1.5, suffix: "%", hint: "How far the shadow falls, as a share of the frame's shorter side" },
-    Dial { key: "angle", label: "Angle", min: 0.0, max: 360.0, usual: 135.0, suffix: "°", hint: "Where the light comes from; 135° is top left, so the shadow falls down and right" },
+    Dial { key: "softness", label: "Softness", min: 0.0, max: 1.0, usual: 1.0, suffix: "", hint: "How blurred the shadow's edge is" },
+    Dial { key: "distance", label: "Distance", min: 0.0, max: 10.0, usual: 0.0, suffix: "%", hint: "How far the shadow falls, as a share of the frame's shorter side" },
+    Dial { key: "angle", label: "Angle", min: 0.0, max: 360.0, usual: 0.0, suffix: "°", hint: "Where the light comes from; 135° is top left, so the shadow falls down and right" },
 ];
 
 /// The extra dials of an effect, in the order they are shown.
@@ -118,6 +118,7 @@ impl Effect {
 /// Every effect: (id, name, group, hint). Shown in this order in the FX tab.
 pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("blur", "Blur", "Blur & sharpen", "Soften the whole picture"),
+    ("blurred_backdrop", "Blurred backdrop", "Blur & sharpen", "Fill the canvas behind this clip with a blurred copy"),
     ("zoom_blur", "Zoom blur", "Blur & sharpen", "Streaks out from the middle, like a fast zoom"),
     ("motion_blur", "Motion blur", "Blur & sharpen", "Smear sideways, like a fast pan"),
     ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
@@ -278,6 +279,12 @@ pub fn filter_at(effects: &[Effect], size: (u32, u32), fps: (u32, u32), start: f
         .filter_map(|(i, e)| one(e, size, fps, start, &format!("{tag}e{i}")))
         .collect();
     (!parts.is_empty()).then(|| parts.join(","))
+}
+
+/// The blur amount for a clip with a blurred backdrop switched on.
+pub fn backdrop_blur(effects: &[Effect]) -> Option<f32> {
+    effects.iter().rev().find(|e| e.on && e.kind == "blurred_backdrop")
+        .map(|e| e.amount.clamp(0.0, 1.0))
 }
 
 /// The drop shadow for a picture with see-through parts, as filters that
@@ -759,7 +766,10 @@ mod tests {
             assert!(!name.is_empty() && !hint.is_empty());
             assert!(GROUPS.contains(group), "{id} is in an unknown group");
             let list = [fx(id, 1.0)];
-            if list[0].moves_overlay() || list[0].is_chroma_key() {
+            // These three are not drawn by a filter of their own: motion and
+            // chroma key are worked into the overlay, and the blurred backdrop
+            // is drawn behind the clip (see `backdrop_blur`).
+            if list[0].moves_overlay() || list[0].is_chroma_key() || *id == "blurred_backdrop" {
                 continue;
             }
             let made = if *id == "shadow" { shadow_filter(&list, (1920, 1080), "a") } else { filter(&list, (1920, 1080), (60, 1), "a") };
@@ -844,11 +854,11 @@ mod tests {
         let list = [Effect::new("shadow"), fx("blur", 1.0)];
         assert_eq!(filter(&list, (1920, 1080), (30, 1), "a").unwrap(), "gblur=sigma=20");
         let f = shadow_filter(&list, (1920, 1080), "o3").unwrap();
-        // 1.5% of 1080 down and right at 135 degrees, 60% dark, from the alpha.
+        // 0% distance (ambient centred shadow), 60% dark, from the alpha.
         assert!(f.contains("lutrgb=r=0:g=0:b=0:a='val*0.6'"), "{f}");
-        assert!(f.contains("pad=iw+11:ih+11:11:11:color=black@0,crop=iw-11:ih-11:0:0"), "{f}");
+        assert!(f.contains("pad=iw+0:ih+0:0:0:color=black@0,crop=iw-0:ih-0:0:0"), "{f}");
         // Padded the same on every side, so the picture keeps its centre.
-        assert!(f.starts_with("format=rgba,pad='trunc((iw+100+1)/2)*2':'trunc((ih+100+1)/2)*2':50:50:"), "{f}");
+        assert!(f.starts_with("format=rgba,pad='trunc((iw+164+1)/2)*2':'trunc((ih+164+1)/2)*2':82:82:"), "{f}");
         assert_eq!(shadow_filter(&[Effect { on: false, ..Effect::new("shadow") }], (1920, 1080), "o"), None);
         assert_eq!(shadow_filter(&[fx("blur", 1.0)], (1920, 1080), "o"), None);
     }
@@ -856,7 +866,7 @@ mod tests {
     #[test]
     fn dials_fall_back_to_their_usual_values_and_stay_in_range() {
         let mut s = Effect::new("shadow");
-        assert_eq!((s.dial("softness"), s.dial("distance"), s.dial("angle")), (0.4, 1.5, 135.0));
+        assert_eq!((s.dial("softness"), s.dial("distance"), s.dial("angle")), (1.0, 0.0, 0.0));
         assert_eq!(s.colour, Some([0, 0, 0]));
         s.dials.insert("distance".into(), 99.0);
         assert_eq!(s.dial("distance"), 10.0);

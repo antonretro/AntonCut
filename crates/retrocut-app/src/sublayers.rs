@@ -207,6 +207,7 @@ pub fn toggles_for(track: Track) -> &'static [Toggle] {
     match track {
         Track::V1 => &[Toggle::Mute, Toggle::Lock, Toggle::Props],
         Track::Connected(l) if l > 0 => &[Toggle::Hide, Toggle::Lock, Toggle::Props],
+        Track::Title(_) | Track::Bg(_) => &[Toggle::Hide, Toggle::Lock, Toggle::Props],
         _ => &[Toggle::Mute, Toggle::Solo, Toggle::Lock, Toggle::Props],
     }
 }
@@ -251,6 +252,30 @@ pub fn header_parts(row: Rect, toggles: &[Toggle]) -> HeaderParts {
 }
 
 /// The colours a track can be given from its header's menu.
+pub(crate) fn track_colour_picker(ui: &mut egui::Ui, current: Option<[u8; 3]>) -> Option<Option<[u8; 3]>> {
+    ui.label(egui::RichText::new("Colour").color(DIM).small());
+    let mut pick: Option<Option<[u8; 3]>> = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (name, rgb) in TRACK_COLOURS {
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+            ui.painter().rect_filled(r, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            if current == Some(rgb) {
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Outside);
+            } else if resp.hovered() {
+                ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0_f32, TEXT), StrokeKind::Outside);
+            }
+            if resp.on_hover_text(name).clicked() {
+                pick = Some(Some(rgb));
+            }
+        }
+        if ui.small_button("Default").clicked() {
+            pick = Some(None);
+        }
+    });
+    pick
+}
+
 pub const TRACK_COLOURS: [(&str, [u8; 3]); 8] = [
     ("Red", [190, 64, 64]),
     ("Orange", [204, 116, 40]),
@@ -341,6 +366,7 @@ impl App {
                     })
                     .collect()
             }
+            Track::Title(_) => Vec::new(),
             Track::Connected(_) | Track::Bg(_) => {
                 let lane = track.lane().unwrap_or(0);
                 let mut out: Vec<OnTrack> = tl
@@ -426,7 +452,23 @@ impl App {
         if self.project.timeline.index_of(id).is_ok() {
             return self.track_locked(Track::V1) || self.track_locked(Track::A1);
         }
-        self.connected_lane(id).is_some_and(|(lane, _)| self.track_locked(Track::from_lane(lane)))
+        if let Some((lane, _)) = self.connected_lane(id) {
+            return self.track_locked(Track::from_lane(lane));
+        }
+        self.title_locked(id)
+    }
+
+    pub(crate) fn title_lane(&self, id: u64) -> Option<i32> {
+        let (_, placed) = self.title_lane_layout();
+        placed.into_iter().find(|(tid, _)| *tid == id).map(|(_, lane)| lane as i32)
+    }
+
+    pub(crate) fn title_locked(&self, id: u64) -> bool {
+        self.title_lane(id).is_some_and(|lane| self.track_locked(Track::Title(lane + 1)))
+    }
+
+    pub(crate) fn title_hidden(&self, id: u64) -> bool {
+        self.title_lane(id).is_some_and(|lane| self.track_hidden(Track::Title(lane + 1)))
     }
 
     /// A mixer lane's name, with the name its timeline track was given.
@@ -541,30 +583,7 @@ impl App {
                 let colour = if self.track_hidden(track) { DIM } else { TEXT };
                 p.with_clip_rect(parts.name).text(parts.name.left_center(), Align2::LEFT_CENTER, self.track_name(track), FontId::proportional(11.0), colour);
             }
-            for (t, b) in &parts.buttons {
-                let on = self.toggle_on(track, *t);
-                let fill = match (t, on) {
-                    (_, false) => BG2,
-                    (Toggle::Solo, true) => Color32::from_rgb(196, 160, 40),
-                    (Toggle::Mute | Toggle::Hide | Toggle::Props, true) => accent().linear_multiply(0.85),
-                    (Toggle::Lock, true) => Color32::from_gray(96),
-                };
-                p.rect_filled(*b, 3.0, fill);
-                let ink = if on { Color32::WHITE } else { DIM };
-                match t {
-                    Toggle::Mute => {
-                        p.text(b.center(), Align2::CENTER_CENTER, "M", FontId::proportional(10.0), ink);
-                    }
-                    Toggle::Solo => {
-                        p.text(b.center(), Align2::CENTER_CENTER, "S", FontId::proportional(10.0), ink);
-                    }
-                    Toggle::Lock => paint_lock(p, b.shrink(4.0), ink),
-                    Toggle::Hide => paint_eye(p, b.shrink(3.0), ink, on),
-                    Toggle::Props => {
-                        p.text(b.center(), Align2::CENTER_CENTER, "⚙", FontId::proportional(11.0), ink);
-                    }
-                }
-            }
+            self.paint_toggles(p, &parts, track);
             y += th;
             for sub in subs {
                 let s = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, sub_h));
@@ -579,6 +598,48 @@ impl App {
             }
         }
         p.line_segment([Pos2::new(left, y), Pos2::new(left + width, y)], Stroke::new(1.0_f32, LINE));
+    }
+
+    pub(crate) fn paint_toggles(&self, p: &egui::Painter, parts: &HeaderParts, track: Track) {
+        for (t, b) in &parts.buttons {
+            let on = self.toggle_on(track, *t);
+            let fill = match (t, on) {
+                (_, false) => BG2,
+                (Toggle::Solo, true) => Color32::from_rgb(196, 160, 40),
+                (Toggle::Mute | Toggle::Hide | Toggle::Props, true) => accent().linear_multiply(0.85),
+                (Toggle::Lock, true) => Color32::from_gray(96),
+            };
+            p.rect_filled(*b, 3.0, fill);
+            let ink = if on { Color32::WHITE } else { DIM };
+            match t {
+                Toggle::Mute => {
+                    p.text(b.center(), Align2::CENTER_CENTER, "M", FontId::proportional(10.0), ink);
+                }
+                Toggle::Solo => {
+                    p.text(b.center(), Align2::CENTER_CENTER, "S", FontId::proportional(10.0), ink);
+                }
+                Toggle::Lock => paint_lock(p, b.shrink(4.0), ink),
+                Toggle::Hide => paint_eye(p, b.shrink(3.0), ink, on),
+                Toggle::Props => {
+                    p.text(b.center(), Align2::CENTER_CENTER, "⚙", FontId::proportional(11.0), ink);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_toggles(&mut self, ui: &mut egui::Ui, parts: &HeaderParts, track: Track, clip: Rect) {
+        let short = track.short_name();
+        for (t, b) in &parts.buttons {
+            let b = b.intersect(clip);
+            if !b.is_positive() {
+                continue;
+            }
+            let on = self.toggle_on(track, *t);
+            let r = ui.interact(b, egui::Id::new(("track-toggle", short.as_str(), *t as u8)), Sense::click()).on_hover_text(t.tip(on));
+            if r.clicked() {
+                self.flip_toggle(track, *t);
+            }
+        }
     }
 
     /// The header's clickable parts: the arrow, the buttons, double-click to
@@ -616,17 +677,7 @@ impl App {
                     }
                 }
             }
-            for (t, b) in parts.buttons {
-                let b = b.intersect(rows_clip);
-                if !b.is_positive() {
-                    continue;
-                }
-                let on = self.toggle_on(track, t);
-                let r = ui.interact(b, egui::Id::new(("track-toggle", short.as_str(), t as u8)), Sense::click()).on_hover_text(t.tip(on));
-                if r.clicked() {
-                    self.flip_toggle(track, t);
-                }
-            }
+            self.handle_toggles(ui, &parts, track, rows_clip);
             // Retyping the name, in place.
             if let Some((name, text)) = self.tracks.renaming.as_mut().filter(|(n, _)| *n == short) {
                 let _ = name;
@@ -725,9 +776,9 @@ impl App {
                         self.flip_toggle(track, Toggle::Solo);
                     }
                 }
-                if matches!(track, Track::Connected(l) if l > 0) {
+                if matches!(track, Track::Connected(l) if l > 0) || matches!(track, Track::Title(_) | Track::Bg(_)) {
                     let mut hidden = self.toggle_on(track, Toggle::Hide);
-                    if ui.checkbox(&mut hidden, "Hide video layer").changed() {
+                    if ui.checkbox(&mut hidden, "Hide layer").changed() {
                         self.flip_toggle(track, Toggle::Hide);
                     }
                 }
@@ -783,27 +834,8 @@ impl App {
             self.tracks.renaming = Some((short.clone(), self.track_name(track)));
             ui.close_menu();
         }
-        ui.label(egui::RichText::new("Colour").color(DIM).small());
         let current = self.project.tracks.get(&short).and_then(|s| s.colour);
-        let mut pick: Option<Option<[u8; 3]>> = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            for (name, rgb) in TRACK_COLOURS {
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                ui.painter().rect_filled(r, 3.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
-                if current == Some(rgb) {
-                    ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Outside);
-                } else if resp.hovered() {
-                    ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0_f32, TEXT), StrokeKind::Outside);
-                }
-                if resp.on_hover_text(name).clicked() {
-                    pick = Some(Some(rgb));
-                }
-            }
-            if ui.small_button("Default").clicked() {
-                pick = Some(None);
-            }
-        });
+        let pick = track_colour_picker(ui, current);
         if let Some(colour) = pick {
             self.project.set_track_style(&short, |s| s.colour = colour);
             self.dirty = true;

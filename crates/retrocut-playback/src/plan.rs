@@ -71,6 +71,7 @@ pub struct Blend {
 /// drawn over what is below it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overlay {
+    pub clip_id: retrocut_core::ClipId,
     pub src: VideoSource,
     pub motion: Motion,
     /// Seconds into the clip at the segment's start (for keyframes).
@@ -97,7 +98,8 @@ impl VideoSeg {
     pub fn layered(&self) -> bool {
         // A drop shadow falls outside the clip, so the whole frame is drawn.
         let shadow = self.source.as_ref().is_some_and(|s| s.effects.iter().any(|e| e.on && e.is_shadow()));
-        !self.overlays.is_empty() || self.blur_behind || shadow
+        let backdrop = self.source.as_ref().is_some_and(|s| retrocut_core::effects::backdrop_blur(&s.effects).is_some());
+        !self.overlays.is_empty() || self.blur_behind || shadow || backdrop
     }
 
     /// The same segment starting `off` later (for starting mid-way).
@@ -186,6 +188,7 @@ impl Plan {
 }
 
 struct Layer<'a> {
+    id: retrocut_core::ClipId,
     start: Time,
     end: Time,
     lane: i32,
@@ -200,6 +203,7 @@ struct Layer<'a> {
     /// A Gap Clip on the main track (what the Position tool leaves behind): it shows nothing,
     /// so the background rows under it show through.
     gap: bool,
+    blurred_background: bool,
 }
 
 pub fn plan(project: &Project) -> Plan {
@@ -213,14 +217,15 @@ pub fn plan(project: &Project) -> Plan {
     for s in tl.spans() {
         let c = &tl.clips[s.index];
         story.push(project.media(c.media).map(|media| {
-            layers.push(Layer { start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end), gap: c.name == "Gap" });
+            layers.push(Layer { id: c.id, start: s.start, end: s.end, lane: 0, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (s.start, s.end), gap: c.name == "Gap", blurred_background: false });
             layers.len() - 1
         }));
     }
     let windows = tl.transition_windows();
     for c in &tl.connected {
         let (Some(media), Some(start)) = (project.media(c.media), tl.connected_start(c)) else { continue };
-        let mut l = Layer { start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration), gap: false };
+        let mut l = Layer { id: c.id, start, end: start + c.duration, lane: c.lane, media, source_in: c.source_in, grade: &c.grade, effects: &c.effects, sound: &c.sound, motion: &c.motion, clip: (start, start + c.duration), gap: false,
+            blurred_background: c.blurred_background && retrocut_core::timeline::bg_row(c.lane).is_some() };
         // Keep connected clips inside the timeline.
         if l.start < Time::ZERO {
             let cut = -l.start;
@@ -344,6 +349,9 @@ pub fn plan(project: &Project) -> Plan {
         let (a, b) = (pair[0], pair[1]);
         let mut active: Vec<usize> = layers.iter().enumerate().filter(|(_, l)| is_video(l) && l.start <= a && a < l.end).map(|(i, _)| i).collect();
         active.sort_by_key(|i| (layers[*i].lane, *i));
+        let has_linked_background = active.iter().any(|i| layers[*i].blurred_background);
+        let has_background = active.iter().any(|i| retrocut_core::timeline::bg_row(layers[*i].lane).is_some());
+        let transition = windows.iter().find(|w| w.start <= a && a < w.end);
         // From the top down: clips with motion are drawn over what's below;
         // the first plain clip fills the frame and hides the rest.
         let mut over: Vec<usize> = Vec::new();
@@ -351,7 +359,23 @@ pub fn plan(project: &Project) -> Plan {
         for i in active.iter().rev() {
             // An FX layer has no picture of its own, so it never hides what
             // is below it.
-            if layers[*i].motion.is_identity()
+            let layer = &layers[*i];
+            // A fitted picture leaves the background visible in the margins.
+            // Stills may also have transparent pixels inside the fitted image.
+            let may_have_alpha = layer.lane > 0
+                && layer.media.still
+                && layer
+                    .media
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "webp" | "gif" | "tga"));
+            let composite = may_have_alpha || (layer.lane == 0 && (has_linked_background || (
+                has_background && transition.is_none() &&
+                (layer.media.still || crate::decode::fit_inside(layer.media.width, layer.media.height, frame) != frame)
+            )));
+            if layer.motion.is_identity()
+                && !composite
                 && !retrocut_core::effects::is_layer(&layers[*i].media.path)
                 && !layers[*i].effects.iter().any(|effect| effect.on && (effect.is_chroma_key() || effect.moves_overlay()))
             {
@@ -365,13 +389,13 @@ pub fn plan(project: &Project) -> Plan {
             .iter()
             .map(|i| {
                 let l = &layers[*i];
-                Overlay { src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs() }
+                Overlay { clip_id: l.id, src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs() }
             })
             .collect();
         // Inside a transition, when the storyline is what shows, blend the
         // outgoing and incoming clips.
         let blend = top.filter(|i| layers[*i].lane == 0).and_then(|_| {
-            let w = windows.iter().find(|w| w.start <= a && a < w.end)?;
+            let w = transition?;
             let (from, to) = ((*story.get(w.from)?)?, (*story.get(w.to)?)?);
             let (lf, lt) = (&layers[from], &layers[to]);
             if !lf.media.has_video || !lt.media.has_video {
