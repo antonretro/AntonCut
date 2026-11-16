@@ -6,6 +6,7 @@ members = [
     "crates/retrocut-playback",
     "crates/retrocut-app",
     "crates/retrocut-import",
+    "crates/retrocut-bench",
 ]
 
 [workspace.package]

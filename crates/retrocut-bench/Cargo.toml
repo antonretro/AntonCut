@@ -1,0 +1,15 @@
+[package]
+name = "retrocut-bench"
+description = "AntonCut speed test: seek, playback, export and timeline numbers on a real file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "antoncut-bench"
+path = "src/main.rs"
+
+[dependencies]
+retrocut-core = { path = "../retrocut-core" }
+retrocut-media = { path = "../retrocut-media" }
+retrocut-playback = { path = "../retrocut-playback" }
