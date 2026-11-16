@@ -14,6 +14,9 @@ retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 retrocut-playback = { path = "../retrocut-playback" }
 retrocut-import = { path = "../retrocut-import" }
+# The shared AntonOS / AntonSuite look. Lives beside this repo for now; see
+# its README. Becomes a git dependency once anton-ui is on GitHub.
+anton-ui = { path = "../../../anton-ui/crates/anton-ui" }
 eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
