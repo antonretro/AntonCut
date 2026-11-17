@@ -38,6 +38,9 @@ pub struct State {
     note: Option<String>,
     /// The line being retyped: its number and the text so far.
     editing: Option<(usize, String)>,
+    /// Lines picked in the transcript (click, Shift+click, Ctrl+click), to cut
+    /// from the video or put B-roll over.
+    picked: Vec<usize>,
     /// What Take Picker found, while its list is open (see `takes_ui.rs`).
     pub(crate) takes: Option<Vec<retrocut_core::takes::Phrase>>,
     /// Speech sources currently checked for transcription on the Captions page.
@@ -306,6 +309,82 @@ impl App {
                 self.status = format!("Captions style: {}. There are no captions yet: drop it on a clip with sound to make them.", style.name());
             }
             _ => self.status = format!("Captions style: {}.", style.name()),
+        }
+    }
+}
+
+/// A small margin round cut words, so the start or end of a breath or a
+/// consonant isn't left behind.
+const CUT_PAD: f64 = 0.05;
+
+/// The seconds a whole caption line covers, from its first word to its last.
+fn line_span(line: &Line) -> Option<(f64, f64)> {
+    Some(((line.words.first()?.start - CUT_PAD).max(0.0), line.words.last()?.end + CUT_PAD))
+}
+
+/// The seconds word `k` of a line covers, kept clear of its neighbours.
+fn word_span(line: &Line, k: usize) -> (f64, f64) {
+    let w = &line.words[k];
+    let lo = k.checked_sub(1).map_or(f64::NEG_INFINITY, |p| line.words[p].end);
+    let hi = line.words.get(k + 1).map_or(f64::INFINITY, |n| n.start);
+    ((w.start - CUT_PAD).max(lo).max(0.0), (w.end + CUT_PAD).min(hi))
+}
+
+/// The filler words said in a line ("um", "uh"...), as spans to cut.
+fn filler_spans(line: &Line) -> Vec<(f64, f64)> {
+    const FILLERS: [&str; 7] = ["um", "umm", "uh", "uhh", "er", "erm", "hmm"];
+    line.words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| {
+            let plain: String = w.text.chars().filter(|c| c.is_alphabetic()).flat_map(char::to_lowercase).collect();
+            FILLERS.contains(&plain.as_str())
+        })
+        .map(|(k, _)| word_span(line, k))
+        .collect()
+}
+
+impl App {
+    /// Put the video or picture picked in the Media Pool on the first free
+    /// overlay row from `from` to `to` seconds, glued to the voiceover under
+    /// those words so later cuts take it along.
+    fn put_broll_over(&mut self, from: f64, to: f64) {
+        let Some(media) = self.lib_selected.and_then(|id| self.project.media(id)).cloned() else { return };
+        let (at, len) = (Time::from_secs(from.max(0.0)), Time::from_secs((to - from).max(0.1)));
+        let mid = Time::from_secs((from + to) / 2.0);
+        // The first overlay row with room for it.
+        let tl = &self.project.timeline;
+        let busy = |lane: i32| {
+            tl.connected.iter().any(|c| c.lane == lane && tl.connected_start(c).is_some_and(|s| s < at + len && at < s + c.duration))
+        };
+        let lane = (1..32).find(|l| !busy(*l)).unwrap_or(1);
+        // The voiceover clip under the words, if it is on a sound row.
+        let voice = tl
+            .connected
+            .iter()
+            .filter(|c| retrocut_core::timeline::lane_is_sound(c.lane) && self.project.transcripts.contains_key(&c.media))
+            .find(|c| tl.connected_start(c).is_some_and(|s| s <= mid && mid < s + c.duration))
+            .map(|c| c.id);
+        let still = media.still || !media.has_audio && media.duration <= Time::ZERO;
+        let source_len = if still { Time::from_secs(3600.0) } else { media.duration };
+        let len = len.min(source_len.max(Time::from_secs(0.1)));
+        let placed = self.edit("Put B-roll over the words", |t| {
+            let span = t.span_at(at).ok_or(retrocut_core::EditError::NothingThere)?;
+            let id = t.connect(span.id, at - span.start, media.id, &media.name, Time::ZERO, len, lane)?;
+            if let Some(v) = voice {
+                t.glue(&[v, id]);
+            }
+            Ok(id)
+        });
+        self.c.picked.clear();
+        if let Some(id) = placed {
+            self.selected = Some(id);
+            self.status = format!(
+                "Put \"{}\" over the words on {}{}",
+                media.name,
+                crate::tracks::Track::Connected(lane).long_name(),
+                if voice.is_some() { ", glued to the voiceover" } else { "" }
+            );
         }
     }
 }
@@ -799,7 +878,42 @@ impl App {
         }
         let now = self.c.lines.iter().position(|l| self.playhead >= l.start && self.playhead < l.end);
         let (mut seek, mut commit, mut cancel) = (None, None, false);
-        let mut cut_line: Option<(Time, Time)> = None;
+        // What to cut from the video, in seconds, and what to put B-roll over.
+        let mut cut: Vec<(f64, f64)> = Vec::new();
+        let mut broll: Option<(f64, f64)> = None;
+        self.c.picked.retain(|&i| i < self.c.lines.len());
+        // The tools for the picked lines, and for filler words.
+        ui.horizontal_wrapped(|ui| {
+            let n = self.c.picked.len();
+            let spans: Vec<(f64, f64)> = self.c.picked.iter().filter_map(|&i| line_span(&self.c.lines[i])).collect();
+            if ui.add_enabled(n > 0, egui::Button::new(if n > 1 { format!("Cut {n} lines from the video") } else { "Cut from the video".into() }))
+                .on_hover_text("Removes what was said there, and the picture with it on the main track. The gap closes. Undo brings it back.")
+                .on_disabled_hover_text("Click a line to pick it; Shift+click picks a run of lines.")
+                .clicked()
+            {
+                cut.extend(spans.iter().copied());
+            }
+            let media = self.lib_selected.and_then(|id| self.project.media(id)).filter(|m| m.has_video).map(|m| m.name.clone());
+            let over = spans.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
+            let till = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+            let tip = match &media {
+                Some(name) => format!("Puts \"{name}\" above these words, glued to the voiceover so it stays with them."),
+                None => "Pick a video or picture in the Media Pool first.".to_string(),
+            };
+            if ui.add_enabled(n > 0 && media.is_some(), egui::Button::new("Put B-roll over these")).on_hover_text(tip.clone()).on_disabled_hover_text(tip).clicked() {
+                broll = Some((over, till));
+            }
+            if ui.button("Remove filler words").on_hover_text("Cuts every \"um\", \"uh\", \"er\", \"erm\" and \"hmm\" said on its own").clicked() {
+                cut.extend(self.c.lines.iter().flat_map(|l| filler_spans(l)));
+                if cut.is_empty() {
+                    self.status = "No filler words found.".into();
+                }
+            }
+            if n > 0 && ui.small_button("Clear").clicked() {
+                self.c.picked.clear();
+            }
+        });
+        ui.add_space(4.0);
         let follow = self.player.is_playing();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -823,6 +937,11 @@ impl App {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
                 let on = now == Some(i);
+                let picked = self.c.picked.contains(&i);
+                if picked {
+                    p.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(64, 175, 255, 46));
+                    p.rect_stroke(rect, 3.0, egui::Stroke::new(1.0_f32, Color32::from_rgb(64, 175, 255)), egui::StrokeKind::Inside);
+                }
                 if on {
                     p.rect_filled(rect, 3.0, accent().linear_multiply(0.22));
                     p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), 0.0, accent());
@@ -836,31 +955,58 @@ impl App {
                 p.text(rect.left_center() + Vec2::new(78.0, 0.0), Align2::LEFT_CENTER, line.text(), FontId::proportional(13.0), if on { Color32::WHITE } else { TEXT });
                 if resp.clicked() {
                     seek = Some(line.start);
+                    let (shift, ctrl) = ui.input(|inp| (inp.modifiers.shift, inp.modifiers.command));
+                    if shift {
+                        // A run of lines from the last one picked.
+                        let from = self.c.picked.last().copied().unwrap_or(i);
+                        let (lo, hi) = (from.min(i), from.max(i));
+                        for k in lo..=hi {
+                            if !self.c.picked.contains(&k) {
+                                self.c.picked.push(k);
+                            }
+                        }
+                    } else if ctrl {
+                        if let Some(at) = self.c.picked.iter().position(|&k| k == i) {
+                            self.c.picked.remove(at);
+                        } else {
+                            self.c.picked.push(i);
+                        }
+                    } else {
+                        self.c.picked = vec![i];
+                    }
                 }
                 if resp.double_clicked() {
                     self.c.editing = Some((i, line.text()));
                 }
-                let (l_start, l_end) = (line.start, line.end);
                 resp.context_menu(|ui| {
-                    if ui.button("Cut this line from video").clicked() {
-                        cut_line = Some((l_start, l_end));
+                    if ui.button("Cut this line from the video").clicked() {
+                        cut.extend(line_span(line));
                         ui.close_menu();
                     }
+                    // One word at a time, for an "um" or a slip.
+                    ui.menu_button("Cut one word", |ui| {
+                        for (k, w) in line.words.iter().enumerate() {
+                            if ui.button(&w.text).clicked() {
+                                cut.push(word_span(line, k));
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 });
-                resp.on_hover_text("Click to jump, double-click to edit, right-click to cut from video.");
+                resp.on_hover_text("Click to jump and pick it; Shift+click picks a run, Ctrl+click adds one.\nDouble-click to retype. Right-click to cut the line or one word.");
             }
         });
-        if let Some((a, b)) = cut_line {
-            self.edit("Text-based cut", |t| {
-                let _ = t.split_at(b);
-                let _ = t.split_at(a);
-                let mid = Time::from_secs((a.secs() + b.secs()) * 0.5);
-                if let Some(span) = t.span_at(mid) {
-                    t.remove(span.id).map(|_| ())
-                } else {
-                    Ok(())
-                }
-            });
+        if !cut.is_empty() {
+            let n = self.cut_time_ranges(cut, "Cut from the transcript");
+            self.c.picked.clear();
+            self.status = if n == 0 {
+                "Nothing was cut: no transcribed clip is under those words.".into()
+            } else {
+                format!("Cut {n} piece{} from the video. Undo brings {} back.", if n == 1 { "" } else { "s" }, if n == 1 { "it" } else { "them" })
+            };
+        }
+        if let Some((from, to)) = broll {
+            self.put_broll_over(from, to);
         }
         if let Some(t) = seek {
             self.seek(t);

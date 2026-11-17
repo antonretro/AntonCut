@@ -7,6 +7,7 @@
 
 mod autosave;
 mod backgrounds_ui;
+mod blocks_ui;
 mod learn_ui;
 mod presets_ui;
 mod captions_ui;
@@ -233,6 +234,8 @@ struct App {
     bg: backgrounds_ui::State,
     /// Saved Element Presets and Isolated Preset Editor (see `presets_ui.rs`).
     presets: presets_ui::State,
+    /// Saved blocks of clips (see `blocks_ui.rs`).
+    blocks: blocks_ui::State,
     /// Interactive Learn & Documentation Hub + Retro Buddy (see `learn_ui.rs`).
     learn: learn_ui::State,
     preview_quality: PreviewQuality,
@@ -432,6 +435,7 @@ impl App {
             ti: Default::default(),
             bg: Default::default(),
         presets: Default::default(),
+        blocks: Default::default(),
         learn: Default::default(),
         preview_quality: PreviewQuality::Fast,
         viewer_scale: ViewerScale::Fit,
@@ -1055,7 +1059,28 @@ impl App {
     }
 
     pub(crate) fn split(&mut self) {
-        self.split_clip_or_playhead(self.selected, self.playhead);
+        let at = self.playhead;
+        if self.tracks.multi.len() > 1 {
+            // Every selected clip under the playhead, on whatever row.
+            let ids = self.tracks.multi.clone();
+            let cut = self.edit("Cut the selected clips at the playhead", |t| {
+                let mut n = 0;
+                for &id in &ids {
+                    if t.span_at(at).is_some_and(|s| s.id == id) && t.split_at(at).is_ok() {
+                        n += 1;
+                    } else if t.split_connected_at(id, at).is_ok() {
+                        n += 1;
+                    }
+                }
+                if n == 0 { Err(retrocut_core::EditError::NothingThere) } else { Ok(n) }
+            });
+            self.status = match cut {
+                Some(n) => format!("Cut {n} selected clip{} at the playhead", if n == 1 { "" } else { "s" }),
+                None => "None of the selected clips is under the playhead.".into(),
+            };
+            return;
+        }
+        self.split_clip_or_playhead(self.selected, at);
     }
 
     pub(crate) fn split_clip_or_playhead(&mut self, preferred: Option<ClipId>, at: Time) {
@@ -1484,10 +1509,30 @@ impl App {
     }
 
     fn nudge(&mut self, by: isize) {
-        let Some(id) = self.selected else { return };
-        let Ok(i) = self.project.timeline.index_of(id) else { return };
-        let to = i.saturating_add_signed(by);
-        self.edit("Moved clip", |t| t.move_clip(id, to));
+        let Some(id) = self.selected.or_else(|| self.ti.selected) else { return };
+        // On the main track a clip swaps places with its neighbour.
+        if let Ok(i) = self.project.timeline.index_of(id) {
+            let to = i.saturating_add_signed(by);
+            self.edit("Moved clip", |t| t.move_clip(id, to));
+            return;
+        }
+        // Anywhere else (overlays, sound, backgrounds, titles) the selection
+        // moves one frame at a time.
+        let f = self.project.format();
+        let frame = Time::from_frames(1, i64::from(f.fps_num.max(1)), i64::from(f.fps_den.max(1)));
+        let step = |at: Time| if by < 0 { (at - frame).max(Time::ZERO) } else { at + frame };
+        let ids = if self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
+        let name = if by < 0 { "Nudged a frame earlier" } else { "Nudged a frame later" };
+        self.edit(name, |t| {
+            for &cid in &ids {
+                if let Some(start) = t.connected.iter().find(|c| c.id == cid).and_then(|c| t.connected_start(c)) {
+                    t.move_connected(cid, step(start), None)?;
+                } else if let Some(start) = t.title(cid).and_then(|ti| t.title_start(ti)) {
+                    t.move_title(cid, step(start))?;
+                }
+            }
+            Ok(())
+        });
     }
 
     fn undo(&mut self) {
@@ -1884,17 +1929,23 @@ impl App {
         });
         // Ctrl+C / Ctrl+V reach the app as Copy and Paste events, not keys.
         // With Alt held they are Copy / Paste Attributes, handled below.
-        let (copy_clips, paste_text) = ctx.input(|i| {
+        let (copy_clips, paste_text, cut_clips) = ctx.input(|i| {
             let plain = !i.modifiers.alt;
             let copy = plain && i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+            let cut = plain && i.events.iter().any(|e| matches!(e, egui::Event::Cut));
             let paste = i.events.iter().find_map(|e| match e {
                 egui::Event::Paste(text) if plain => Some(text.clone()),
                 _ => None,
             });
-            (copy, paste)
+            (copy || cut, paste, cut)
         });
         if copy_clips {
             self.copy_clips(ctx);
+        }
+        // Ctrl+X: what was just copied leaves the timeline.
+        if cut_clips && !self.selection().is_empty() {
+            self.delete_selected();
+            self.status = "Cut: Ctrl+V puts it back at the playhead.".into();
         }
         if let Some(text) = paste_text {
             // Text from somewhere else is not clips: nothing to do with it.
@@ -2495,6 +2546,8 @@ impl App {
             let card_h = thumb_h + 20.0;
 
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Blocks of several clips to use again.
+                self.blocks_section(ui);
                 // Saved Element Presets (user-created reusable configured clips)
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Saved Presets").color(TEXT).strong());
@@ -3373,10 +3426,10 @@ impl App {
     /// How loud to play the start-up tune, from Preferences.
     pub(crate) fn startup_gain(&self) -> f32 {
         match self.x.settings.startup_sound {
-            1 => 1.0,
-            2 => 0.0,
             // About a third as loud (some 10 dB down).
-            _ => 0.32,
+            1 => 0.32,
+            2 => 1.0,
+            _ => 0.0,
         }
     }
 

@@ -1134,11 +1134,6 @@ impl App {
                     self.delete_selected();
                     done = true;
                 }
-                ui.separator();
-                if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
-                    self.compound_selection();
-                    done = true;
-                }
                 let can_detach_conn = self
                     .project
                     .timeline

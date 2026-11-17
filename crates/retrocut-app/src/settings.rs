@@ -40,8 +40,8 @@ pub struct Settings {
     /// Don't save changes by themselves while working (the last changes are
     /// still saved when the window closes). Named so `false` is the default.
     pub no_autosave: bool,
-    /// How loud the start-up tune is: 0 quiet, 1 as made, 2 off. Quiet is
-    /// the default because the tune at full level startled people.
+    /// The start-up tune: 0 off (the default), 1 quiet, 2 as made. Off by
+    /// default: a sound every time a work app opens wears thin.
     pub startup_sound: u8,
     /// How fast you talk, in words a minute, measured from your captioned
     /// recordings (see `captions::speaking_pace`), and how many words it was

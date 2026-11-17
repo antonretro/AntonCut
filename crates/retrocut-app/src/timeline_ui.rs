@@ -127,7 +127,7 @@ impl App {
                 if tool_text(ui, "Pos", self.tool == edit_tools::EditTool::Position).on_hover_text("Position tool (P): drag storyline clips without rippling, leaving Gap Clips behind").clicked() {
                     self.tool = edit_tools::EditTool::Position;
                 }
-                if tool_text(ui, "Group", false).on_hover_text("Compound / Group (Alt+G): Collapse selected clips into a Compound Clip, or open an existing one").clicked() {
+                if tool_text(ui, "Compound", false).on_hover_text("Compound clip (Alt+G): fold the selected main-track clips into one box, or open one.\nTo label a part of the video instead, use Group (G).").clicked() {
                     self.compound_selection();
                 }
                 if tool_text(ui, "Marker", false).on_hover_text("Marker (M): Add a marker / YouTube chapter at the playhead").clicked() {
@@ -1288,7 +1288,7 @@ impl App {
                     // Dragging a connected clip moves it in time and/or between rows;
                     // dragging A1 down detaches its audio to A2+;
                     // dragging a storyline clip body reorders it along the storyline.
-                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !self.tracks.playhead_drag && self.t.resize.is_none() && !alt && !sub.claimed {
+                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !self.tracks.playhead_drag && self.t.resize.is_none() && !alt && !sub.claimed && self.tool != edit_tools::EditTool::Range {
                         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
                         let from_any = press.filter(|p| over_rows(p) || title_row.contains(*p));
                         let from = press.filter(over_rows);

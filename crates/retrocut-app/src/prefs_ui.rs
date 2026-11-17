@@ -290,7 +290,7 @@ impl App {
         }
         ui.add_space(8.0);
         heading(ui, "Start-up sound");
-        let names = ["Quiet", "Normal", "Off"];
+        let names = ["Off", "Quiet", "Normal"];
         let mut pick = usize::from(self.x.settings.startup_sound.min(2));
         egui::ComboBox::from_id_salt("startup-sound").selected_text(names[pick]).show_ui(ui, |ui| {
             for (i, name) in names.iter().enumerate() {

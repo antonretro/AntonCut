@@ -36,11 +36,27 @@ impl App {
     /// Remove the given phrases (by number) from the timeline, as one undo step.
     fn cut_takes(&mut self, which: &[usize]) {
         let Some(phrases) = self.c.takes.clone() else { return };
+        let ranges: Vec<(f64, f64)> = which.iter().map(|i| cut_range(&phrases, *i)).collect();
+        let cut_count = self.cut_time_ranges(ranges, "Take Picker cut");
+        self.status = if cut_count == 0 {
+            "Take Picker found no matching clip to cut at those times.".into()
+        } else {
+            format!("Take Picker cut {cut_count} bad take{}; what is left is glued together. Undo brings them back.", if cut_count == 1 { "" } else { "s" })
+        };
+        // The words have moved: look again.
+        self.find_takes();
+    }
+
+    /// Cut stretches of the timeline (seconds) out of what was said there,
+    /// as one undo step, and close the gaps. A voiceover on its own sound row
+    /// is cut on that row; anything else is cut on the main track, so picture
+    /// and sound stay together. Clips glued to a voiceover move with it.
+    /// Returns how many pieces were cut.
+    pub(crate) fn cut_time_ranges(&mut self, mut ranges: Vec<(f64, f64)>, what: &str) -> usize {
         // Last first, so the earlier ones don't move.
-        let mut ranges: Vec<(f64, f64)> = which.iter().map(|i| cut_range(&phrases, *i)).collect();
         ranges.sort_by(|a, b| b.0.total_cmp(&a.0));
         let transcribed: std::collections::HashSet<_> = self.project.transcripts.keys().copied().collect();
-        let cut_count = self.edit("Take Picker cut", |t| {
+        self.edit(what, |t| {
             use retrocut_core::timeline::{is_picture_lane, lane_is_sound};
             let mut removed = 0usize;
             // The sound rows cut, with the file on them, to glue the pieces after.
@@ -77,17 +93,31 @@ impl App {
                         let (lane, dur, piece_end) = (c.lane, c.duration, start + c.duration);
                         t.remove_connected(piece)?;
                         // Close the gap on that row only: later clips on it move left.
-                        let followers: Vec<_> = t
+                        let mut followers: Vec<_> = t
                             .connected
                             .iter()
                             .filter(|f| f.lane == lane)
                             .filter_map(|f| {
                                 let s = t.connected_start(f)?;
-                                (s >= piece_end - Time::from_secs(1e-4)).then_some((f.id, (s - dur).max(Time::ZERO)))
+                                (s >= piece_end - Time::from_secs(1e-4)).then_some((f.id, (s - dur).max(Time::ZERO), f.lane))
                             })
                             .collect();
-                        for (fid, new_start) in followers {
-                            let _ = t.move_connected(fid, new_start, Some(lane));
+                        // B-roll glued to those words slides with them.
+                        let glued: Vec<_> = followers
+                            .iter()
+                            .flat_map(|f| t.link_peers(f.0))
+                            .filter_map(|id| {
+                                let c = t.connected.iter().find(|c| c.id == id)?;
+                                Some((id, (t.connected_start(c)? - dur).max(Time::ZERO), c.lane))
+                            })
+                            .collect();
+                        for g in glued {
+                            if !followers.iter().any(|f| f.0 == g.0) {
+                                followers.push(g);
+                            }
+                        }
+                        for (fid, new_start, on) in followers {
+                            let _ = t.move_connected(fid, new_start, Some(on));
                         }
                         if !voiceovers.contains(&(c.media, lane)) {
                             voiceovers.push((c.media, lane));
@@ -112,14 +142,8 @@ impl App {
                 t.glue(&pieces);
             }
             Ok(removed)
-        }).unwrap_or(0);
-        self.status = if cut_count == 0 {
-            "Take Picker found no matching clip to cut at those times.".into()
-        } else {
-            format!("Take Picker cut {cut_count} bad take{}; what is left is glued together. Undo brings them back.", if cut_count == 1 { "" } else { "s" })
-        };
-        // The words have moved: look again.
-        self.find_takes();
+        })
+        .unwrap_or(0)
     }
 
     pub(crate) fn take_picker(&mut self, ui: &mut egui::Ui) {
