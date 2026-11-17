@@ -214,10 +214,18 @@ impl Project {
         }
     }
 
-    /// Whether the pictures of connected clips on `lane` (1 = V2, 2 = V3,
-    /// ...) are hidden. The main track and sound lanes are never hidden.
+    /// Whether the pictures of connected clips on `lane` are hidden: an
+    /// overlay row (1 = V2, 2 = V3, ...) or a background row (BG1, BG2...).
+    /// The main track and sound lanes are never hidden.
     pub fn lane_hidden(&self, lane: i32) -> bool {
-        lane > 0 && self.tracks.get(&format!("V{}", lane + 1)).is_some_and(|t| t.hidden)
+        let name = if lane > 0 {
+            format!("V{}", lane + 1)
+        } else if let Some(n) = crate::timeline::bg_row(lane) {
+            format!("BG{n}")
+        } else {
+            return false;
+        };
+        self.tracks.get(&name).is_some_and(|t| t.hidden)
     }
 
     pub fn media(&self, id: MediaId) -> Option<&MediaItem> {
@@ -239,7 +247,7 @@ impl Project {
     /// can't destroy the old project.
     pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
         let json = serde_json::to_string_pretty(self)?;
-        let tmp = path.with_extension("rcproj.tmp");
+        let tmp = path.with_extension("acproj.tmp");
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, path)?;
         Ok(())

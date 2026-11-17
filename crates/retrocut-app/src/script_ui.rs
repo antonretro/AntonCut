@@ -9,7 +9,8 @@ use eframe::egui::{self, Color32, Vec2};
 use retrocut_playback::record::RecordingSession;
 use std::path::PathBuf;
 
-/// Words a minute when reading a script aloud for a video.
+/// Words a minute when reading a script aloud for a video, until AntonCut
+/// has heard how fast you talk.
 const READING_SPEED: f32 = 160.0;
 
 /// Words to be read aloud: headings (`#`) and notes in [square brackets]
@@ -96,9 +97,9 @@ pub fn mic_verdict(loudest: f32) -> (bool, String) {
     }
 }
 
-/// "about 20 min" for a number of words.
-fn reading_time(words: usize) -> String {
-    let mins = words as f32 / READING_SPEED;
+/// "about 20 min" for a number of words read at `pace` words a minute.
+fn reading_time(words: usize, pace: f32) -> String {
+    let mins = words as f32 / pace.max(1.0);
     if mins < 1.0 {
         format!("about {} s", (mins * 60.0).round() as u32)
     } else {
@@ -151,7 +152,62 @@ fn join_sections(sections: &[(String, String)]) -> String {
 }
 
 impl App {
+    /// How fast you talk (words a minute), and how many of your recorded
+    /// words that was measured on; `None` while it is still the typical pace.
+    /// The project's captioned recordings count first; otherwise what was
+    /// measured on earlier projects is used.
+    pub(crate) fn speaking_pace(&mut self) -> (f32, Option<u32>) {
+        let found = retrocut_core::captions::speaking_pace(self.project.transcripts.values().map(|w| w.as_slice()));
+        if let Some((wpm, words)) = found {
+            let s = &mut self.x.settings;
+            if s.speaking_pace.is_none_or(|old| (old - wpm).abs() > 0.5) || s.pace_words != words as u32 {
+                s.speaking_pace = Some(wpm);
+                s.pace_words = words as u32;
+                s.save();
+            }
+            return (wpm, Some(words as u32));
+        }
+        match self.x.settings.speaking_pace {
+            Some(wpm) => (wpm, Some(self.x.settings.pace_words)),
+            None => (READING_SPEED, None),
+        }
+    }
+
+    /// A chapter marker at the start of each `#` section, where it was said.
+    fn mark_script_sections(&mut self) {
+        use retrocut_core::script;
+        let said: Vec<(String, f64)> = retrocut_core::captions::spoken(&self.project).0.into_iter().map(|w| (w.text, w.start)).collect();
+        let found = script::heading_times(&self.project.script, &said);
+        let headings: Vec<String> = script::sections(&self.project.script).into_iter().map(|s| s.0).filter(|h| !h.is_empty()).collect();
+        if headings.is_empty() {
+            self.status = "The script has no # headings to mark.".into();
+            return;
+        }
+        if found.is_empty() {
+            self.status = "None of the sections were found in what was said. Are captions made for the voiceover?".into();
+            return;
+        }
+        let names = headings.clone();
+        let marks = found.clone();
+        self.edit("Marked the script's sections", |t| {
+            // Again: the old ones move instead of doubling up.
+            t.markers.retain(|m| !names.contains(&m.name));
+            for (name, at) in &marks {
+                t.add_marker(retrocut_core::Time::from_secs(*at), name, 0);
+            }
+            Ok(())
+        });
+        let missing: Vec<&str> = headings.iter().filter(|h| !found.iter().any(|f| &f.0 == *h)).map(String::as_str).collect();
+        self.status = if missing.is_empty() {
+            format!("Marked all {} sections on the timeline.", found.len())
+        } else {
+            format!("Marked {} of {} sections. Not found in what was said: {}.", found.len(), headings.len(), missing.join(", "))
+        };
+    }
+
     pub(crate) fn script_page(&mut self, ctx: &egui::Context) {
+        // How fast you talk: times the whole script and each section.
+        let (pace, measured) = self.speaking_pace();
         let mut sections = parse_sections(&self.project.script);
         let mut scroll_to_idx: Option<usize> = None;
         let mut changed = false;
@@ -187,7 +243,7 @@ impl App {
                                 if ui.add(egui::Button::new(egui::RichText::new(format!("{}. {}", idx + 1, label)).strong().color(Color32::WHITE)).frame(false)).clicked() {
                                     scroll_to_idx = Some(idx);
                                 }
-                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w))).small().color(DIM));
+                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w, pace))).small().color(DIM));
                             });
                         ui.add_space(4.0);
                     }
@@ -223,13 +279,28 @@ impl App {
             let words = spoken_words(&self.project.script);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Script").size(18.0).strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("{words} words to read  ·  {}", reading_time(words))).color(DIM));
+                let at = if measured.is_some() { format!("at your pace ({pace:.0} words a minute)") } else { format!("at a typical pace ({pace:.0} words a minute)") };
+                let tip = match measured {
+                    Some(n) => format!("Measured from {n} words of your captioned recordings, leaving out pauses longer than a second.\nIt keeps learning as you make captions for more of your recordings."),
+                    None => "Make captions for a recording of your own voice, and AntonCut learns how fast you talk.\nIt needs about 40 words.".to_string(),
+                };
+                ui.label(egui::RichText::new(format!("{words} words to read  ·  {} {at}", reading_time(words, pace))).color(DIM)).on_hover_text(tip);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::Slider::new(&mut self.vo.text_size, 14.0..=44.0).show_value(false)).on_hover_text("Text size");
                     ui.label(egui::RichText::new("Text size").color(DIM));
                 });
             });
             ui.label(egui::RichText::new("Organize your video into sections (# Heading). Notes in [square brackets] don't count toward reading time.").small().color(DIM));
+            let have_words = !self.project.transcripts.is_empty();
+            if ui
+                .add_enabled(have_words, egui::Button::new("Mark sections on the timeline"))
+                .on_hover_text("Puts a chapter marker where you start each # heading's section, found in your captioned recordings.
+They export as YouTube chapters. Running it again moves them instead of adding more.")
+                .on_disabled_hover_text("Make captions for your recording first: the markers are found from what you said.")
+                .clicked()
+            {
+                self.mark_script_sections();
+            }
             ui.add_space(8.0);
 
             let mut remove_idx: Option<usize> = None;
@@ -248,7 +319,7 @@ impl App {
                                 if ui.add(egui::TextEdit::singleline(title).desired_width(240.0).hint_text("Section title")).changed() {
                                     changed = true;
                                 }
-                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w))).small().color(DIM));
+                                ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w, pace))).small().color(DIM));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if n_sections > 1 && ui.small_button("Delete").clicked() {
                                         remove_idx = Some(idx);
@@ -540,7 +611,7 @@ mod tests {
 
     #[test]
     fn reading_time_is_rounded_to_what_you_would_say() {
-        assert_eq!(reading_time(80), "about 30 s");
-        assert_eq!(reading_time(3200), "about 20 min");
+        assert_eq!(reading_time(80, READING_SPEED), "about 30 s");
+        assert_eq!(reading_time(3200, READING_SPEED), "about 20 min");
     }
 }

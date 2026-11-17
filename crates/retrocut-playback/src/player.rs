@@ -181,71 +181,85 @@ impl Scrubber {
                         false
                     },
                 );
-            } else if let Some(src) = &job.source {
+            } else if job.source.is_some() || job.blend.is_some() {
                 // In a transition the outgoing clip's time stays at the
                 // transition's start; the offset moves through the blend.
                 let blend = job.blend.clone().map(|mut b| {
                     b.skip += job.offset;
                     b
                 });
-                let out = if blend.is_some() { job.canvas } else { src.preview_size(job.canvas) };
-                let burst = blend.is_none() && !src.still && key.is_some();
-                let base_source_t = src.source_in + job.offset;
-                let can_stream = burst
-                    && src.effects.iter().all(|e| !e.on)
-                    && retrocut_media::background::parse(&src.path).is_none()
-                    && src.path.exists();
-                if can_stream {
-                    let grade_sig = src.grade.as_ref().and_then(|g| g.filter(out, "g"));
-                    let step = Time::from_frames(1, job.fps.0.max(1) as i64, job.fps.1.max(1) as i64);
-                    let reuse = stream.as_ref().is_some_and(|s| s.can_serve(&src.path, base_source_t, out, job.fps, &grade_sig));
-                    if !reuse {
-                        stream = VideoReader::open(&src.path, base_source_t, (src.width, src.height), out, job.fps, src.grade.as_ref()).ok();
-                    }
-                    if let Some(s) = stream.as_mut() {
-                        while let Some((ft, rgba)) = s.next_frame() {
-                            let k_ft = cache_key_at(src, ft, job.canvas);
-                            cache_bg.lock().unwrap().insert(k_ft, out.0, out.1, &rgba);
-                            if ft.0 + step.0 / 2 >= base_source_t.0 {
-                                frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
-                                break;
-                            }
+                let out = if blend.is_some() { job.canvas } else { job.source.as_ref().unwrap().preview_size(job.canvas) };
+                let burst = blend.is_none() && job.source.as_ref().is_some_and(|src| !src.still && key.is_some());
+                if let (true, Some(src)) = (burst, job.source.as_ref()) {
+                    let base_source_t = src.source_in + job.offset;
+                    let can_stream = src.effects.iter().all(|e| !e.on)
+                        && retrocut_media::background::parse(&src.path).is_none()
+                        && src.path.exists();
+                    if can_stream {
+                        let grade_sig = src.grade.as_ref().and_then(|g| g.filter(out, "g"));
+                        let step = Time::from_frames(1, job.fps.0.max(1) as i64, job.fps.1.max(1) as i64);
+                        let reuse = stream.as_ref().is_some_and(|s| s.can_serve(&src.path, base_source_t, out, job.fps, &grade_sig));
+                        if !reuse {
+                            stream = VideoReader::open(&src.path, base_source_t, (src.width, src.height), out, job.fps, src.grade.as_ref()).ok();
                         }
-                        // Read ahead 3 more frames into FrameCache while the pipe is hot.
-                        for _ in 0..3 {
-                            if req.0.lock().unwrap().is_some() {
-                                break;
-                            }
-                            if let Some((ft, rgba)) = s.next_frame() {
+                        if let Some(s) = stream.as_mut() {
+                            while let Some((ft, rgba)) = s.next_frame() {
                                 let k_ft = cache_key_at(src, ft, job.canvas);
                                 cache_bg.lock().unwrap().insert(k_ft, out.0, out.1, &rgba);
-                            } else {
-                                break;
+                                if ft.0 + step.0 / 2 >= base_source_t.0 {
+                                    frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
+                                    break;
+                                }
+                            }
+                            // Read ahead 3 more frames into FrameCache while the pipe is hot.
+                            for _ in 0..3 {
+                                if req.0.lock().unwrap().is_some() {
+                                    break;
+                                }
+                                if let Some((ft, rgba)) = s.next_frame() {
+                                    let k_ft = cache_key_at(src, ft, job.canvas);
+                                    cache_bg.lock().unwrap().insert(k_ft, out.0, out.1, &rgba);
+                                } else {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
                 if frame.is_blank() {
                     let burst_max: u64 = if burst { 12 } else { 1 };
+                    let (path, still, source_time, source_size, grade, effects) = if let Some(src) = &job.source {
+                        (
+                            src.path.as_path(),
+                            src.still,
+                            if blend.is_some() { src.source_in } else { src.source_in + job.offset },
+                            (src.width, src.height),
+                            src.grade.as_ref(),
+                            src.effects.as_slice(),
+                        )
+                    } else {
+                        (std::path::Path::new(""), false, Time::ZERO, job.canvas, None, &[][..])
+                    };
                     let _ = decode_video(
                         &VideoJob {
-                            path: &src.path,
-                            still: src.still,
-                            source_time: if blend.is_some() { src.source_in } else { base_source_t },
+                            path,
+                            still,
+                            source_time,
                             length: Time::from_secs(if burst { 0.5 } else { 1.0 }),
-                            source_size: (src.width, src.height),
+                            source_size,
                             out,
                             fps: job.fps,
-                            blend: blend.as_ref().map(|b| (src, b)),
-                            grade: src.grade.as_ref(), effects: &src.effects,
+                            blend: blend.as_ref().map(|b| (job.source.as_ref(), b)),
+                            grade,
+                            effects,
                             layered: None,
                         },
                         |idx, rgba| {
                             if idx == 0 {
                                 frame = Frame { time: job.time, width: out.0, height: out.1, rgba };
-                            } else if burst {
+                            } else if let (true, Some(src)) = (burst, job.source.as_ref()) {
                                 let dt = Time::from_frames(idx as i64, job.fps.0.max(1) as i64, job.fps.1.max(1) as i64);
-                                let k_next = cache_key_at(src, base_source_t + dt, job.canvas);
+                                let k_next = cache_key_at(src, source_time + dt, job.canvas);
                                 cache_bg.lock().unwrap().insert(k_next, out.0, out.1, &rgba);
                             }
                             idx + 1 < burst_max
@@ -386,30 +400,43 @@ impl Player {
                     }
                     continue;
                 }
-                let Some(src) = &seg.source else {
+                if seg.source.is_none() && seg.blend.is_none() {
                     if tx.send(Frame::blank(a)).is_err() {
                         return;
                     }
                     wake();
                     continue;
-                };
+                }
                 let blend = seg.blend.clone().map(|mut b| {
                     b.skip += a - seg.start;
                     b
                 });
-                let out = if blend.is_some() { canvas } else { src.preview_size(canvas) };
+                let out = if blend.is_some() { canvas } else { seg.source.as_ref().unwrap().preview_size(canvas) };
+                let (path, still, source_time, source_size, grade, effects) = if let Some(src) = &seg.source {
+                    (
+                        src.path.as_path(),
+                        src.still,
+                        if blend.is_some() { src.source_in } else { src.source_in + (a - seg.start) },
+                        (src.width, src.height),
+                        src.grade.as_ref(),
+                        src.effects.as_slice(),
+                    )
+                } else {
+                    (std::path::Path::new(""), false, Time::ZERO, canvas, None, &[][..])
+                };
                 let mut gone = false;
                 let _ = decode_video(
                     &VideoJob {
-                        path: &src.path,
-                        still: src.still,
-                        source_time: if blend.is_some() { src.source_in } else { src.source_in + (a - seg.start) },
+                        path,
+                        still,
+                        source_time,
                         length: seg.end - a,
-                        source_size: (src.width, src.height),
+                        source_size,
                         out,
                         fps,
-                        blend: blend.as_ref().map(|b| (src, b)),
-                        grade: src.grade.as_ref(), effects: &src.effects,
+                        blend: blend.as_ref().map(|b| (seg.source.as_ref(), b)),
+                        grade,
+                        effects,
                         layered: None,
                     },
                     |i, rgba| {

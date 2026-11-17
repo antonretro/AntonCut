@@ -8,7 +8,7 @@
 use crate::{App, accent, BG2, DIM, TEXT};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::transitions::{self, DEFAULT_KIND, DEFAULT_SECS, FAVOURITES, KINDS};
-use retrocut_core::{ClipId, Time, TransitionId};
+use retrocut_core::{ClipId, Time, TransitionEdge, TransitionId};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -193,37 +193,55 @@ impl App {
         }
     }
 
-    /// Put a transition on the cut after `clip`.
+    /// Put a transition on the cut or trailing edge after `clip`.
     pub(crate) fn apply_transition(&mut self, clip: ClipId, kind: &str) {
+        self.apply_transition_edge(clip, TransitionEdge::End, kind);
+    }
+
+    /// Put a transition on `edge` of `clip` (storyline or connected picture clip).
+    pub(crate) fn apply_transition_edge(&mut self, clip: ClipId, edge: TransitionEdge, kind: &str) {
         // Keep the length of one already there.
-        let secs = self.project.timeline.transition_after(clip).map_or(Time::from_secs(DEFAULT_SECS), |t| t.duration);
+        let secs = self
+            .project
+            .timeline
+            .transition_at(clip, edge)
+            .map_or(Time::from_secs(DEFAULT_SECS), |t| t.duration);
         let name = transitions::name_of(kind).to_string();
-        if let Some(id) = self.edit(&format!("Added {name}"), |t| t.set_transition(clip, kind, secs)) {
+        if let Some(id) = self.edit(&format!("Added {name}"), |t| t.set_transition_edge(clip, edge, kind, secs)) {
             self.t.selected = Some(id);
         }
     }
 
-    /// Ctrl+T: a cross dissolve at both ends of the selected clip, or on the
-    /// cut nearest the playhead.
+    /// Ctrl+T: a cross dissolve at both ends of the selected clip (on V1, V2, or BG),
+    /// or on the cut/edge nearest the playhead.
     pub(crate) fn add_default_transition(&mut self) {
         let tl = &self.project.timeline;
-        let mut cuts: Vec<ClipId> = Vec::new();
-        if let Some(Ok(i)) = self.selected.map(|id| tl.index_of(id)) {
-            if i > 0 {
-                cuts.push(tl.clips[i - 1].id);
+        let mut targets: Vec<(ClipId, TransitionEdge)> = Vec::new();
+        if let Some(id) = self.selected {
+            let is_story = tl.index_of(id).is_ok_and(|i| tl.clips[i].name != "Gap");
+            let is_conn_pic = tl
+                .connected
+                .iter()
+                .any(|c| c.id == id && retrocut_core::timeline::lane_is_picture(c.lane));
+            if is_story || is_conn_pic {
+                targets.push((id, TransitionEdge::Start));
+                targets.push((id, TransitionEdge::End));
             }
-            if i + 1 < tl.clips.len() {
-                cuts.push(tl.clips[i].id);
-            }
-        } else if let Some((clip, _)) = tl.cut_near(self.playhead) {
-            cuts.push(clip);
         }
-        if cuts.is_empty() {
-            self.status = "A transition needs a cut: put at least two clips on the timeline.".into();
+        if targets.is_empty() {
+            if let Some((clip, edge, _, _, _)) = tl.cut_or_edge_near(self.playhead, None) {
+                targets.push((clip, edge));
+            }
+        }
+        if targets.is_empty() {
+            self.status = "Put a clip on the timeline first.".into();
             return;
         }
         let added = self.edit("Added Cross Dissolve", |t| {
-            cuts.iter().map(|c| t.set_transition(*c, DEFAULT_KIND, Time::from_secs(DEFAULT_SECS))).collect::<Result<Vec<_>, _>>()
+            targets
+                .iter()
+                .map(|(c, edge)| t.set_transition_edge(*c, *edge, DEFAULT_KIND, Time::from_secs(DEFAULT_SECS)))
+                .collect::<Result<Vec<_>, _>>()
         });
         if let Some(ids) = added {
             self.t.selected = ids.last().copied();
@@ -236,39 +254,53 @@ impl App {
         true
     }
 
-    /// Transition boxes over their cuts on V1 (and A1 when they crossfade
-    /// sound). Returns the one clicked.
-    pub(crate) fn paint_transitions(&self, p: &egui::Painter, rows: [(f32, f32); 2], x_of: impl Fn(Time) -> f32, click: Option<Pos2>) -> Option<TransitionId> {
+    /// Transition boxes over their cuts/edges on any picture row (and A1 when
+    /// storyline transitions crossfade sound). Returns the one clicked.
+    pub(crate) fn paint_transitions(
+        &self,
+        p: &egui::Painter,
+        row_for: impl Fn(i32) -> Option<(f32, f32)>,
+        a1_row: (f32, f32),
+        x_of: impl Fn(Time) -> f32,
+        click: Option<Pos2>,
+    ) -> Option<TransitionId> {
         let tl = &self.project.timeline;
         let mut hit = None;
         for w in tl.transition_windows() {
             let Some(t) = tl.transition(w.id) else { continue };
+            let Some((top, height)) = row_for(w.lane) else { continue };
             let on = self.t.selected == Some(w.id);
-            for (k, (top, height)) in rows.into_iter().enumerate() {
-                if k == 1 && !t.audio {
-                    continue;
-                }
-                let r = Rect::from_min_max(Pos2::new(x_of(w.start), top + 3.0), Pos2::new(x_of(w.end), top + height - 3.0));
+            let mut draw_box = |box_top: f32, box_h: f32, show_label: bool| {
+                let r = Rect::from_min_max(Pos2::new(x_of(w.start), box_top + 3.0), Pos2::new(x_of(w.end), box_top + box_h - 3.0));
                 p.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(28, 28, 34, 225));
                 p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0_f32, Color32::from_gray(120)));
                 let edge = if on { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(150)) };
                 p.rect_stroke(r, 4.0, edge, StrokeKind::Inside);
-                if k == 0 && r.width() > 40.0 {
+                if show_label && r.width() > 40.0 {
                     p.with_clip_rect(r.shrink(2.0)).text(r.center(), Align2::CENTER_CENTER, transitions::name_of(&t.kind), FontId::proportional(10.0), Color32::WHITE);
                 }
                 if click.is_some_and(|pos| r.expand(2.0).contains(pos)) {
                     hit = Some(w.id);
                 }
+            };
+            draw_box(top, height, true);
+            if w.lane == 0 && t.audio {
+                draw_box(a1_row.0, a1_row.1, false);
             }
-            // A bow-tie icon on the cut, always a readable size, so a transition shows even
-            // when the timeline is zoomed out and its box is only a few pixels wide.
-            let (top, height) = rows[0];
+            // A bow-tie icon on a two-clip cut (or half bow-tie on an open start/end
+            // edge), always a readable size even when zoomed out.
             let c = Pos2::new(x_of(w.cut), top + height * 0.5);
             let d = 7.0;
             let fill = if on { accent() } else { Color32::from_rgb(255, 214, 48) };
             let ink = Stroke::new(1.0_f32, Color32::from_black_alpha(200));
-            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-d, -d), c, c + egui::vec2(-d, d)], fill, ink));
-            p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(d, -d), c, c + egui::vec2(d, d)], fill, ink));
+            if w.to_clip_id.is_some() {
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(-d, -d), c, c + egui::vec2(-d, d)], fill, ink));
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(d, -d), c, c + egui::vec2(d, d)], fill, ink));
+            } else if w.edge == TransitionEdge::Start {
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d)], fill, ink));
+            } else {
+                p.add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -d), c + egui::vec2(-d, 0.0), c + egui::vec2(0.0, d)], fill, ink));
+            }
             if click.is_some_and(|pos| Rect::from_center_size(c, egui::vec2(2.0 * d + 6.0, 2.0 * d + 6.0)).contains(pos)) {
                 hit = Some(w.id);
             }
@@ -276,28 +308,36 @@ impl App {
         hit
     }
 
-    /// While a transition is dragged over the timeline: mark the cut it would land on.
+    /// While a transition is dragged over the timeline: mark the cut/edge it would land on.
     pub(crate) fn paint_drop_target(&self, p: &egui::Painter, cut_x: f32, top: f32, bottom: f32) {
         p.line_segment([Pos2::new(cut_x, top), Pos2::new(cut_x, bottom)], Stroke::new(3.0_f32, accent()));
         p.circle_filled(Pos2::new(cut_x, top + 4.0), 5.0, accent());
     }
 
-    /// FCPX-style yellow `[ ]` brackets straddling the cut when dragging a transition onto it.
+    /// FCPX-style yellow `[ ]` brackets straddling a cut, or `[` / `]` on an open edge.
     pub(crate) fn paint_cut_brackets(&self, p: &egui::Painter, cut_x: f32, top: f32, bottom: f32) {
+        self.paint_edge_brackets(p, cut_x, top, bottom, None);
+    }
+
+    pub(crate) fn paint_edge_brackets(&self, p: &egui::Painter, cut_x: f32, top: f32, bottom: f32, open_edge: Option<TransitionEdge>) {
         let gold = Color32::from_rgb(255, 214, 48);
         let stroke = Stroke::new(2.5_f32, gold);
         let gap = 3.0;
         let arm = 6.0;
         let lx = cut_x - gap;
         let rx = cut_x + gap;
-        // Left bracket `]`
-        p.line_segment([Pos2::new(lx - arm, top + 2.0), Pos2::new(lx, top + 2.0)], stroke);
-        p.line_segment([Pos2::new(lx, top + 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
-        p.line_segment([Pos2::new(lx - arm, bottom - 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
-        // Right bracket `[`
-        p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx + arm, top + 2.0)], stroke);
-        p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx, bottom - 2.0)], stroke);
-        p.line_segment([Pos2::new(rx, bottom - 2.0), Pos2::new(rx + arm, bottom - 2.0)], stroke);
+        if open_edge != Some(TransitionEdge::Start) {
+            // Left bracket `]`
+            p.line_segment([Pos2::new(lx - arm, top + 2.0), Pos2::new(lx, top + 2.0)], stroke);
+            p.line_segment([Pos2::new(lx, top + 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
+            p.line_segment([Pos2::new(lx - arm, bottom - 2.0), Pos2::new(lx, bottom - 2.0)], stroke);
+        }
+        if open_edge != Some(TransitionEdge::End) {
+            // Right bracket `[`
+            p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx + arm, top + 2.0)], stroke);
+            p.line_segment([Pos2::new(rx, top + 2.0), Pos2::new(rx, bottom - 2.0)], stroke);
+            p.line_segment([Pos2::new(rx, bottom - 2.0), Pos2::new(rx + arm, bottom - 2.0)], stroke);
+        }
     }
 
     /// The selected transition's controls in the timeline tool strip, on
@@ -401,9 +441,9 @@ impl App {
 
     /// Put a new look, length and sound on a transition, as one undo step.
     fn change_transition(&mut self, id: TransitionId, kind: &str, len: Time, audio: bool) {
-        let Some(clip) = self.project.timeline.transition(id).map(|t| t.after) else { return };
+        let Some((clip, edge)) = self.project.timeline.transition(id).map(|t| (t.after, t.edge)) else { return };
         self.edit("Changed transition", |tl| {
-            let id = tl.set_transition(clip, kind, len)?;
+            let id = tl.set_transition_edge(clip, edge, kind, len)?;
             if let Some(x) = tl.transitions.iter_mut().find(|x| x.id == id) {
                 x.audio = audio;
             }
@@ -605,13 +645,13 @@ impl App {
                                 if resp.double_clicked() {
                                     apply = Some(kind.to_string());
                                 } else if resp.clicked() {
-                                    if self.project.timeline.cut_near(self.playhead).is_none() {
-                                        self.status = "A transition needs a cut between two clips — split a clip (B) or add another clip first.".into();
+                                    if self.project.timeline.cut_or_edge_near(self.playhead, None).is_none() {
+                                        self.status = "Put a clip on the timeline first.".into();
                                     } else {
-                                        self.status = format!("{name}: drag onto a cut on the timeline, or double-click to apply to the nearest cut.");
+                                        self.status = format!("{name}: drag onto any clip edge or cut on V1, V2, or BG — or double-click to apply.");
                                     }
                                 }
-                                resp.on_hover_text(format!("{name}\nDrag onto a cut between two clips, or double-click"));
+                                resp.on_hover_text(format!("{name}\nDrag onto any clip edge or cut, or double-click"));
                             }
                         });
                         ui.add_space(2.0);
@@ -623,9 +663,19 @@ impl App {
             self.t.hover_since = None;
         }
         if let Some(kind) = apply {
-            match self.project.timeline.cut_near(self.playhead) {
-                Some((clip, _)) => self.apply_transition(clip, &kind),
-                None => self.status = "A transition needs a cut: put at least two clips on the timeline.".into(),
+            let target = self
+                .selected
+                .and_then(|sel| {
+                    let targets = self.project.timeline.transition_targets();
+                    targets
+                        .into_iter()
+                        .filter(|t| t.0 == sel)
+                        .min_by_key(|t| (t.3 .0 - self.playhead.0).abs())
+                })
+                .or_else(|| self.project.timeline.cut_or_edge_near(self.playhead, None));
+            match target {
+                Some((clip, edge, _, _, _)) => self.apply_transition_edge(clip, edge, &kind),
+                None => self.status = "Put a clip on the timeline first.".into(),
             }
         }
     }
@@ -636,24 +686,30 @@ impl App {
     pub(crate) fn left_tabs(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                let media = !self.t.browsing && !self.ti.browsing && !self.bg.browsing && !self.fx.browsing && !self.el_browsing;
-                if ui.selectable_label(media, "Media").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, false);
+                // Which tab is open: 0 Media, 1 Transitions, 2 Titles,
+                // 3 Backgrounds, 4 FX, 5 Elements, 6 Captions.
+                let open = [self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing]
+                    .iter()
+                    .position(|b| *b)
+                    .map_or(0, |i| i + 1);
+                let tabs: [(&str, &str); 7] = [
+                    ("Media", "Your imported files"),
+                    ("Transitions", "Drag one onto a cut or a clip's edge"),
+                    ("Titles", "Drag one onto the timeline"),
+                    ("Backgrounds", "Drag one under your clips"),
+                    ("FX", "Effects: drag one onto a clip"),
+                    ("Elements", "Subscribe animations, paper stills, SFX, and overlays"),
+                    ("Captions", "Caption styles: drag one onto a clip with sound, the timeline or the viewer"),
+                ];
+                let mut pick = None;
+                for (i, (name, hint)) in tabs.iter().enumerate() {
+                    if ui.selectable_label(open == i, *name).on_hover_text(*hint).clicked() {
+                        pick = Some(i);
+                    }
                 }
-                if ui.selectable_label(self.t.browsing, "Transitions").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (true, false, false, false, false);
-                }
-                if ui.selectable_label(self.ti.browsing, "Titles").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, true, false, false, false);
-                }
-                if ui.selectable_label(self.bg.browsing, "Backgrounds").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, true, false, false);
-                }
-                if ui.selectable_label(self.fx.browsing, "FX").on_hover_text("Effects: drag one onto a clip").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, true, false);
-                }
-                if ui.selectable_label(self.el_browsing, "Elements").on_hover_text("Subscribe animations, paper stills, SFX, and overlays").clicked() {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, true);
+                if let Some(i) = pick {
+                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing) =
+                        (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6);
                 }
             });
         });
@@ -699,7 +755,7 @@ mod tests {
     use retrocut_core::transitions::Transition;
 
     fn dissolve() -> Transition {
-        Transition { id: 1, after: 1, kind: DEFAULT_KIND.into(), duration: Time::from_secs(DEFAULT_SECS), audio: true }
+        Transition { id: 1, after: 1, edge: TransitionEdge::End, kind: DEFAULT_KIND.into(), duration: Time::from_secs(DEFAULT_SECS), audio: true }
     }
 
     #[test]

@@ -354,6 +354,26 @@ impl Timeline {
         }
     }
 
+    /// Glue clips together so moving one moves them all, like
+    /// [`Timeline::link_selection`], but without tying connected ones to the
+    /// picture they sit on: a voiceover cut into pieces stays a voiceover.
+    pub fn glue(&mut self, ids: &[u64]) {
+        if ids.len() < 2 {
+            return;
+        }
+        for g in &mut self.link_groups {
+            g.retain(|x| !ids.contains(x));
+        }
+        self.link_groups.retain(|g| g.len() >= 2);
+        let mut group: Vec<u64> = Vec::new();
+        for &id in ids {
+            if !group.contains(&id) {
+                group.push(id);
+            }
+        }
+        self.link_groups.push(group);
+    }
+
     /// Unlink / unglue the given clips from their link group.
     pub fn unlink_selection(&mut self, ids: &[u64]) {
         for g in &mut self.link_groups {
@@ -541,6 +561,14 @@ impl Timeline {
                     };
                 }
             }
+            // Titles on it stay too, where they were (they used to vanish).
+            for t in &mut self.titles {
+                if t.anchor == id {
+                    let abs_start = removed_start + t.offset;
+                    t.anchor = new_anchor;
+                    t.offset = if abs_start >= new_anchor_start { abs_start - new_anchor_start } else { Time::ZERO };
+                }
+            }
             self.connected.retain(|c| c.anchor != id);
         } else {
             // Last storyline clip deleted: promote the earliest unlinked connected
@@ -593,6 +621,7 @@ impl Timeline {
     /// Delete a connected clip.
     pub fn remove_connected(&mut self, id: ClipId) -> Result<Connected, EditError> {
         let i = self.connected.iter().position(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        self.transitions.retain(|t| t.after != id);
         Ok(self.connected.remove(i))
     }
 
@@ -614,7 +643,7 @@ impl Timeline {
         let left_id = left.id;
         self.clips.insert(span.index + 1, right);
         // The transition on the clip's end now sits on the right half's end.
-        for tr in self.transitions.iter_mut().filter(|tr| tr.after == left_id) {
+        for tr in self.transitions.iter_mut().filter(|tr| tr.after == left_id && tr.edge == crate::transitions::TransitionEdge::End) {
             tr.after = right_id;
         }
         // The right half stays in the left half's group.
@@ -668,6 +697,9 @@ impl Timeline {
         right.duration = left.duration - at;
         left.duration = at;
         self.connected.insert(i + 1, right);
+        for tr in self.transitions.iter_mut().filter(|tr| tr.after == id && tr.edge == crate::transitions::TransitionEdge::End) {
+            tr.after = right_id;
+        }
         Ok((id, right_id))
     }
 
@@ -1478,7 +1510,8 @@ impl Timeline {
             }
         }
         for t in &self.transitions {
-            if self.clip(t.after).is_none() || t.duration <= Time::ZERO || !seen.insert(t.id) {
+            let exists = self.clip(t.after).is_some() || self.connected.iter().any(|c| c.id == t.after);
+            if !exists || t.duration <= Time::ZERO || !seen.insert(t.id) {
                 return Err(format!("transition {} is broken", t.id));
             }
         }
@@ -1646,6 +1679,19 @@ mod tests {
         assert_eq!(t.connected.iter().find(|c| c.media == 8 && c.source_in > Time::ZERO).unwrap().source_in, s(5.0));
         // One clip alone is nothing to bake.
         assert_eq!(t.bake_to_one_row(&[top]), Err(EditError::NothingThere));
+    }
+
+    #[test]
+    fn deleting_a_clip_keeps_the_titles_on_it_where_they_were() {
+        let (mut t, _a, b, _c) = three();
+        // b runs 4 s to 6 s; a title over it at 4.5 s.
+        let title = t.add_title(s(4.5), s(1.0), "Hello", crate::titles::TitleLook::default()).unwrap();
+        assert_eq!(t.title(title).unwrap().anchor, b);
+        t.remove_keep_unlinked(b).unwrap();
+        let kept = t.title(title).expect("the title was deleted with the clip");
+        assert_ne!(kept.anchor, b);
+        assert_eq!(t.title_start(kept), Some(s(4.5)));
+        t.check().unwrap();
     }
 
     #[test]

@@ -58,12 +58,22 @@ impl VideoSource {
 pub struct Blend {
     /// ffmpeg's name for the look ("fade", "wipeleft", ...).
     pub kind: String,
-    /// The incoming clip. Its source time can be below zero when it has no
-    /// footage before the cut; its first frame is then held.
-    pub to: VideoSource,
+    /// The incoming clip, or `None` when fading/transitioning out to nothing.
+    pub to: Option<VideoSource>,
     /// Length of the whole transition.
     pub window: Time,
     /// How far into the transition this segment starts.
+    pub skip: Time,
+}
+
+/// A transition on an overlay/connected clip: either an open edge (`Start`/`End`)
+/// against transparent, or a two-clip cut into `to`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayBlend {
+    pub kind: String,
+    pub edge: retrocut_core::TransitionEdge,
+    pub to: Option<Box<Overlay>>,
+    pub window: Time,
     pub skip: Time,
 }
 
@@ -76,6 +86,7 @@ pub struct Overlay {
     pub motion: Motion,
     /// Seconds into the clip at the segment's start (for keyframes).
     pub offset: f64,
+    pub blend: Option<OverlayBlend>,
 }
 
 /// One stretch of the timeline with a single picture underneath (or none)
@@ -111,7 +122,11 @@ impl VideoSeg {
             src.source_in += off;
         }
         for o in &mut one.overlays {
-            o.src.source_in += off;
+            if let Some(ob) = &mut o.blend {
+                ob.skip += off;
+            } else {
+                o.src.source_in += off;
+            }
             o.offset += off.secs();
         }
         one.start += off;
@@ -295,20 +310,46 @@ pub fn plan(project: &Project) -> Plan {
             lane: l.lane,
         };
         if l.lane == 0 {
-            // Crossfade the storyline's sound under each transition.
-            for w in &windows {
+            // Crossfade or fade the storyline's sound under each transition.
+            for w in windows.iter().filter(|w| w.lane == 0) {
                 let wants_audio = tl.transition(w.id).is_none_or(|t| t.audio);
                 if !wants_audio {
                     continue;
                 }
-                if story.get(w.from) == Some(&Some(i)) {
-                    seg.end = w.end; // plays on past the cut, fading out
+                if w.from.and_then(|fi| story.get(fi).copied().flatten()) == Some(i) {
+                    if w.to.is_some() {
+                        seg.end = w.end; // plays on past the cut, fading out
+                    }
                     seg.fade_out = Some((w.start, w.end));
-                } else if story.get(w.to) == Some(&Some(i)) {
-                    // Starts early, fading in, as far as there is sound before the cut.
-                    let early = (w.cut - w.start).min(seg.source_in);
-                    seg.start -= early;
-                    seg.source_in -= early;
+                } else if w.to.and_then(|ti| story.get(ti).copied().flatten()) == Some(i) {
+                    // Starts early on a cut, fading in, as far as there is sound before the cut.
+                    if w.from.is_some() {
+                        let early = (w.cut - w.start).min(seg.source_in);
+                        seg.start -= early;
+                        seg.source_in -= early;
+                    }
+                    seg.fade_in = Some((w.start, w.end));
+                }
+            }
+        } else {
+            for w in windows.iter().filter(|w| w.lane == l.lane) {
+                let wants_audio = tl.transition(w.id).is_none_or(|t| t.audio);
+                if !wants_audio {
+                    continue;
+                }
+                if w.clip_id == l.id && w.edge == retrocut_core::TransitionEdge::End {
+                    if w.to_clip_id.is_some() {
+                        seg.end = w.end;
+                    }
+                    seg.fade_out = Some((w.start, w.end));
+                } else if (w.clip_id == l.id && w.edge == retrocut_core::TransitionEdge::Start)
+                    || w.to_clip_id == Some(l.id)
+                {
+                    if w.to_clip_id == Some(l.id) {
+                        let early = (w.cut - w.start).min(seg.source_in);
+                        seg.start -= early;
+                        seg.source_in -= early;
+                    }
                     seg.fade_in = Some((w.start, w.end));
                 }
             }
@@ -344,14 +385,15 @@ pub fn plan(project: &Project) -> Plan {
     bounds.dedup();
 
     let mut video: Vec<VideoSeg> = Vec::new();
-    let mut last: Option<(Option<usize>, Option<u64>, Vec<usize>)> = None;
+    #[allow(clippy::type_complexity)]
+    let mut last: Option<(Option<usize>, Option<u64>, Vec<(Option<usize>, Option<u64>)>)> = None;
     for pair in bounds.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let mut active: Vec<usize> = layers.iter().enumerate().filter(|(_, l)| is_video(l) && l.start <= a && a < l.end).map(|(i, _)| i).collect();
         active.sort_by_key(|i| (layers[*i].lane, *i));
         let has_linked_background = active.iter().any(|i| layers[*i].blurred_background);
         let has_background = active.iter().any(|i| retrocut_core::timeline::bg_row(layers[*i].lane).is_some());
-        let transition = windows.iter().find(|w| w.start <= a && a < w.end);
+        let transition = windows.iter().find(|w| w.lane == 0 && w.start <= a && a < w.end);
         // From the top down: clips with motion are drawn over what's below;
         // the first plain clip fills the frame and hides the rest.
         let mut over: Vec<usize> = Vec::new();
@@ -360,6 +402,8 @@ pub fn plan(project: &Project) -> Plan {
             // An FX layer has no picture of its own, so it never hides what
             // is below it.
             let layer = &layers[*i];
+            let in_conn_transition = layer.lane != 0
+                && windows.iter().any(|w| w.lane == layer.lane && w.start <= a && a < w.end && (w.clip_id == layer.id || w.to_clip_id == Some(layer.id)));
             // A fitted picture leaves the background visible in the margins.
             // Stills may also have transparent pixels inside the fitted image.
             let may_have_alpha = layer.lane > 0
@@ -370,7 +414,7 @@ pub fn plan(project: &Project) -> Plan {
                     .extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "webp" | "gif" | "tga"));
-            let composite = may_have_alpha || (layer.lane == 0 && (has_linked_background || (
+            let composite = may_have_alpha || in_conn_transition || (layer.lane == 0 && (has_linked_background || (
                 has_background && transition.is_none() &&
                 (layer.media.still || crate::decode::fit_inside(layer.media.width, layer.media.height, frame) != frame)
             )));
@@ -385,31 +429,80 @@ pub fn plan(project: &Project) -> Plan {
             over.push(*i);
         }
         over.reverse();
+        let mut over_key: Vec<(Option<usize>, Option<u64>)> = Vec::with_capacity(over.len());
         let overlays: Vec<Overlay> = over
             .iter()
             .map(|i| {
                 let l = &layers[*i];
-                Overlay { clip_id: l.id, src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs() }
+                if let Some(w) = windows.iter().find(|w| w.start <= a && a < w.end && (w.clip_id == l.id || w.to_clip_id == Some(l.id))) {
+                    if let Some(kind) = tl.transition(w.id).map(|t| t.kind.clone()) {
+                        if let Some(to_id) = w.to_clip_id {
+                            if let (Some(lf), Some(lt)) = (
+                                layers.iter().find(|x| x.id == w.clip_id),
+                                layers.iter().find(|x| x.id == to_id),
+                            ) {
+                                over_key.push((None, Some(w.id)));
+                                let to_ov = Overlay {
+                                    clip_id: lt.id,
+                                    src: source_of(lt, w.start),
+                                    motion: lt.motion.clone(),
+                                    offset: (w.start - lt.clip.0).secs(),
+                                    blend: None,
+                                };
+                                return Overlay {
+                                    clip_id: lf.id,
+                                    src: source_of(lf, w.start),
+                                    motion: lf.motion.clone(),
+                                    offset: (w.start - lf.clip.0).secs(),
+                                    blend: Some(OverlayBlend {
+                                        kind,
+                                        edge: retrocut_core::TransitionEdge::End,
+                                        to: Some(Box::new(to_ov)),
+                                        window: w.end - w.start,
+                                        skip: a - w.start,
+                                    }),
+                                };
+                            }
+                        } else {
+                            over_key.push((Some(*i), Some(w.id)));
+                            return Overlay {
+                                clip_id: l.id,
+                                src: source_of(l, w.start),
+                                motion: l.motion.clone(),
+                                offset: (w.start - l.clip.0).secs(),
+                                blend: Some(OverlayBlend {
+                                    kind,
+                                    edge: w.edge,
+                                    to: None,
+                                    window: w.end - w.start,
+                                    skip: a - w.start,
+                                }),
+                            };
+                        }
+                    }
+                }
+                over_key.push((Some(*i), None));
+                Overlay { clip_id: l.id, src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs(), blend: None }
             })
             .collect();
         // Inside a transition, when the storyline is what shows, blend the
-        // outgoing and incoming clips.
+        // outgoing and incoming clips (or either edge against transparent).
         let blend = top.filter(|i| layers[*i].lane == 0).and_then(|_| {
             let w = transition?;
-            let (from, to) = ((*story.get(w.from)?)?, (*story.get(w.to)?)?);
-            let (lf, lt) = (&layers[from], &layers[to]);
-            if !lf.media.has_video || !lt.media.has_video {
+            let from = w.from.and_then(|fi| story.get(fi).copied().flatten()).map(|fi| &layers[fi]).filter(|l| l.media.has_video);
+            let to = w.to.and_then(|ti| story.get(ti).copied().flatten()).map(|ti| &layers[ti]).filter(|l| l.media.has_video);
+            if from.is_none() && to.is_none() {
                 return None;
             }
             let kind = tl.transition(w.id)?.kind.clone();
-            let blend = Blend { kind, to: source_of(lt, w.start), window: w.end - w.start, skip: a - w.start };
-            Some((w.id, source_of(lf, w.start), blend))
+            let blend = Blend { kind, to: to.map(|lt| source_of(lt, w.start)), window: w.end - w.start, skip: a - w.start };
+            Some((w.id, from.map(|lf| source_of(lf, w.start)), blend))
         });
         // A transition is one segment from start to end, whichever clip is
         // on top on each side of the cut.
         let key = match &blend {
-            Some(b) => (None, Some(b.0), over.clone()),
-            None => (top, None, over.clone()),
+            Some(b) => (None, Some(b.0), over_key),
+            None => (top, None, over_key),
         };
         // Same source carrying on: one segment, so the decoder isn't restarted.
         if last.as_ref() == Some(&key) {
@@ -418,7 +511,7 @@ pub fn plan(project: &Project) -> Plan {
         }
         last = Some(key);
         let seg = match blend {
-            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: Some(from), blend: Some(blend), overlays, blur_behind: false },
+            Some((_, from, blend)) => VideoSeg { start: a, end: b, source: from, blend: Some(blend), overlays, blur_behind: false },
             None => {
                 let source = top.map(|i| source_of(&layers[i], a));
                 let blur_behind = blur && source.as_ref().is_some_and(|s| crate::decode::fit_inside(s.width, s.height, frame) != frame);
@@ -580,7 +673,7 @@ mod tests {
         // At the start of the transition a is 3.5 s in (from 1.0) and b is 0.5 s before its in point.
         assert_eq!(mid.source.as_ref().unwrap().source_in, s(4.5));
         let blend = mid.blend.as_ref().unwrap();
-        assert_eq!((blend.kind.as_str(), blend.to.source_in, blend.window), ("wipeleft", s(-0.3), s(1.0)));
+        assert_eq!((blend.kind.as_str(), blend.to.as_ref().unwrap().source_in, blend.window), ("wipeleft", s(-0.3), s(1.0)));
         // a's sound runs on to 4.5 s fading out; b's starts as early as its footage allows.
         assert_eq!((plan.audio[0].end, plan.audio[0].fade_out), (s(4.5), Some((s(3.5), s(4.5)))));
         assert_eq!((plan.audio[1].start, plan.audio[1].source_in), (s(3.8), s(0.0)));

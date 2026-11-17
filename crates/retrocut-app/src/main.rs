@@ -529,8 +529,8 @@ impl App {
         let plain = args.is_empty() && self.page == Page::Edit && !self.s.show && !self.t.browsing && !self.ti.browsing;
         match args.first() {
             // Several project files: each opens in its own tab.
-            Some(p) if p.extension().is_some_and(|e| e == "rcproj") => {
-                for p in args.iter().filter(|p| p.extension().is_some_and(|e| e == "rcproj")) {
+            Some(p) if is_project_file(p) => {
+                for p in args.iter().filter(|p| is_project_file(p)) {
                     self.open(p.clone());
                 }
             }
@@ -651,11 +651,36 @@ impl App {
             self.switch_tab(tab);
             return;
         }
+        // An old `.rcproj` already copied to `.acproj` when it was first
+        // opened: its later edits went to the copy, so open the copy while it
+        // is the newer of the two.
+        let path = {
+            let copy = path.with_extension("acproj");
+            let changed = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rcproj")) && copy.is_file() && changed(&copy) >= changed(&path) {
+                copy
+            } else {
+                path
+            }
+        };
         match Project::load(&path) {
             Ok(p) => {
+                let mut open_path = path;
+                let mut upgraded = false;
+                if open_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rcproj")) {
+                    let ac_path = open_path.with_extension("acproj");
+                    if !ac_path.exists() && p.save(&ac_path).is_ok() {
+                        open_path = ac_path;
+                        upgraded = true;
+                    }
+                }
+                if let Some(tab) = self.tabs.find(&open_path) {
+                    self.switch_tab(tab);
+                    return;
+                }
                 self.player.pause();
                 // Opening the file that is on screen reads it again in place.
-                if self.path.as_ref() != Some(&path) {
+                if self.path.as_ref() != Some(&open_path) {
                     self.make_room();
                 }
                 self.project = p;
@@ -668,9 +693,15 @@ impl App {
                 self.version_since = None;
                 self.playhead = Time::ZERO;
                 self.dirty = false;
-                self.status = if self.tabs.count() > 1 { format!("Opened {} in a new tab", path.display()) } else { format!("Opened {}", path.display()) };
-                self.remember(&path);
-                self.path = Some(path);
+                self.status = if upgraded {
+                    format!("Upgraded and opened {}", open_path.display())
+                } else if self.tabs.count() > 1 {
+                    format!("Opened {} in a new tab", open_path.display())
+                } else {
+                    format!("Opened {}", open_path.display())
+                };
+                self.remember(&open_path);
+                self.path = Some(open_path);
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
         }
@@ -680,8 +711,8 @@ impl App {
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
             _ => rfd::FileDialog::new()
-                .add_filter("AntonCut project", &["rcproj"])
-                .set_file_name(format!("{}.rcproj", self.project.name))
+                .add_filter("AntonCut project", &["acproj"])
+                .set_file_name(format!("{}.acproj", self.project.name))
                 .save_file(),
         };
         let Some(path) = path else { return };
@@ -930,15 +961,6 @@ impl App {
         }
     }
 
-    pub(crate) fn delete_storyline_audio(&mut self, id: ClipId) {
-        self.edit("Deleted clip audio (A1)", |t| {
-            let i = t.index_of(id)?;
-            t.clips[i].audio_detached = true;
-            t.clips[i].sound.mute = true;
-            Ok(())
-        });
-    }
-
     pub(crate) fn detach_connected_audio(&mut self, id: ClipId, target_lane: Option<i32>, target_time: Option<Time>) {
         let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id).cloned() else {
             return;
@@ -979,16 +1001,56 @@ impl App {
         }
     }
 
-    pub(crate) fn delete_connected_audio(&mut self, id: ClipId) {
-        if self
-            .edit("Deleted clip audio", |t| {
-                let c = t.connected.iter_mut().find(|x| x.id == id).ok_or(EditError::NoSuchClip(id))?;
-                c.sound.mute = true;
-                Ok(())
-            })
-            .is_some()
-        {
-            self.status = "Removed audio from video clip".into();
+    pub(crate) fn delete_audio_only(&mut self, id: ClipId) {
+        let targets = if self.tracks.multi.contains(&id) && self.tracks.multi.len() > 1 {
+            self.tracks.multi.clone()
+        } else {
+            vec![id]
+        };
+        let has_audio: std::collections::HashSet<MediaId> = self
+            .project
+            .media
+            .iter()
+            .filter(|m| m.has_audio)
+            .map(|m| m.id)
+            .collect();
+        let count = self.edit("Deleted clip audio", |t| {
+            let mut n = 0usize;
+            // Selected sound already on a row of its own goes entirely.
+            let sound_only: Vec<ClipId> = t
+                .connected
+                .iter()
+                .filter(|c| targets.contains(&c.id) && retrocut_core::timeline::lane_is_sound(c.lane))
+                .map(|c| c.id)
+                .collect();
+            for cid in &sound_only {
+                t.remove_connected(*cid)?;
+                n += 1;
+            }
+            for cid in &targets {
+                if let Ok(i) = t.index_of(*cid) {
+                    let c = &mut t.clips[i];
+                    if has_audio.contains(&c.media) && (!c.audio_detached || !c.sound.mute) {
+                        c.audio_detached = true;
+                        c.sound.mute = true;
+                        n += 1;
+                    }
+                } else if let Some(c) = t.connected.iter_mut().find(|x| x.id == *cid) {
+                    if retrocut_core::timeline::is_picture_lane(c.lane) && has_audio.contains(&c.media) && !c.sound.mute {
+                        c.sound.mute = true;
+                        n += 1;
+                    }
+                }
+            }
+            if n == 0 {
+                return Err(EditError::NoSuchClip(id));
+            }
+            Ok(n)
+        });
+        match count {
+            Some(1) => self.status = "Removed the audio from 1 clip".into(),
+            Some(n) => self.status = format!("Removed the audio from {n} clips"),
+            None => self.status = "None of the selected clips has sound left to remove.".into(),
         }
     }
 
@@ -1392,6 +1454,21 @@ impl App {
             }
             let _ = t.split_at(b);
             let _ = t.split_at(a);
+            // Clips that carry on after the range (the rest of a song, a
+            // voiceover) were attached to footage inside it and would be
+            // deleted with it. Attach them to the footage after it, so they
+            // close up with everything else.
+            let after: Vec<(ClipId, Time)> = t
+                .connected
+                .iter()
+                .filter_map(|c| {
+                    let s = t.connected_start(c)?;
+                    (s >= b - Time::from_secs(1e-4)).then_some((c.id, s))
+                })
+                .collect();
+            for (cid, s) in after {
+                let _ = t.move_connected(cid, s, None);
+            }
             let ids: Vec<_> = t
                 .spans()
                 .into_iter()
@@ -1415,9 +1492,10 @@ impl App {
 
     fn undo(&mut self) {
         self.stop_playback();
+        let name = step_name(self.history.undo_name());
         if self.history.undo(&mut self.project.timeline) {
             self.rev += 1;
-            self.status = "Undo".into();
+            self.status = format!("Undid: {name}. Redo (Ctrl+Y) puts it back.");
             self.dirty = true;
             self.selected = None;
         }
@@ -1425,9 +1503,10 @@ impl App {
 
     fn redo(&mut self) {
         self.stop_playback();
+        let name = step_name(self.history.redo_name());
         if self.history.redo(&mut self.project.timeline) {
             self.rev += 1;
-            self.status = "Redo".into();
+            self.status = format!("Redid: {name}.");
             self.dirty = true;
             self.selected = None;
         }
@@ -1633,11 +1712,14 @@ impl App {
                     s.grade = None;
                 }
             }
-            if let Some(b) = &mut seg.blend {
-                swap_proxy(&mut b.to);
+            if let Some(to) = seg.blend.as_mut().and_then(|b| b.to.as_mut()) {
+                swap_proxy(to);
             }
             for o in &mut seg.overlays {
                 swap_proxy(&mut o.src);
+                if let Some(to) = o.blend.as_mut().and_then(|b| b.to.as_mut()) {
+                    swap_proxy(&mut to.src);
+                }
             }
         }
         plan
@@ -1835,7 +1917,18 @@ impl App {
             self.group_selection();
         }
         if link {
-            self.toggle_link();
+            // With several clips selected it glues them (as the menu and the
+            // Learn page say); with one, it links or unlinks its sound.
+            let ids = self.selection();
+            if ids.len() >= 2 {
+                self.edit("Linked selected clips", |t| {
+                    t.link_selection(&ids);
+                    Ok(())
+                });
+                self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
+            } else {
+                self.toggle_link();
+            }
         }
         if fit {
             self.zoom_to_fit();
@@ -1861,7 +1954,13 @@ impl App {
             self.toggle_snapping();
         }
         if del {
-            if let Some((ra, rb)) = self.tracks.range.take() {
+            // A range marked with I and O is deleted only with the Range tool,
+            // or when nothing else is selected: a clip picked afterwards is
+            // what the person means to delete.
+            let picked = !self.selection().is_empty() || self.ti.selected.is_some() || self.t.selected.is_some();
+            let range = self.tracks.range.filter(|_| self.tool == edit_tools::EditTool::Range || !picked);
+            if let Some((ra, rb)) = range {
+                self.tracks.range = None;
                 self.delete_range(ra, rb);
             } else if !self.delete_selected_title() && !self.delete_selected_transition() {
                 self.delete_selected();
@@ -2031,7 +2130,7 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().add_filter("AntonCut project", &["rcproj"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("AntonCut project", &["acproj", "rcproj"]).pick_file() {
             self.open(p);
         }
     }
@@ -2104,11 +2203,13 @@ impl App {
             }
         });
         ui.menu_button("Edit", |ui| {
-            if ui.add_enabled(self.history.can_undo(), egui::Button::new(commands::with_keys("Undo", commands::Cmd::Undo))).clicked() {
+            let undo_tip = format!("Takes back: {}", step_name(self.history.undo_name()));
+            if ui.add_enabled(self.history.can_undo(), egui::Button::new(commands::with_keys("Undo", commands::Cmd::Undo))).on_hover_text(undo_tip).clicked() {
                 self.undo();
                 ui.close_menu();
             }
-            if ui.add_enabled(self.history.can_redo(), egui::Button::new(commands::with_keys("Redo", commands::Cmd::Redo))).clicked() {
+            let redo_tip = format!("Puts back: {}", step_name(self.history.redo_name()));
+            if ui.add_enabled(self.history.can_redo(), egui::Button::new(commands::with_keys("Redo", commands::Cmd::Redo))).on_hover_text(redo_tip).clicked() {
                 self.redo();
                 ui.close_menu();
             }
@@ -3074,6 +3175,14 @@ impl App {
             _ => self.titles_on_canvas(ui, canvas),
         }
         self.draw_captions(&p, canvas);
+        // A caption style from the Captions tab, dropped on the picture.
+        let drop = ui.interact(canvas, egui::Id::new("viewer-caption-drop"), Sense::hover());
+        if drop.dnd_hover_payload::<captions_ui::StyleDrag>().is_some() {
+            p.rect_stroke(canvas.shrink(2.0), 4.0, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+        }
+        if let Some(dropped) = drop.dnd_release_payload::<captions_ui::StyleDrag>() {
+            self.use_caption_style(dropped.0, None);
+        }
 
         if self.viewer_fullscreen {
             // YouTube-style click-to-play/pause & double-click-to-exit on the video canvas.
@@ -3261,9 +3370,19 @@ impl App {
         }
     }
 
+    /// How loud to play the start-up tune, from Preferences.
+    pub(crate) fn startup_gain(&self) -> f32 {
+        match self.x.settings.startup_sound {
+            1 => 1.0,
+            2 => 0.0,
+            // About a third as loud (some 10 dB down).
+            _ => 0.32,
+        }
+    }
+
     fn replay_startup_splash(&mut self) {
         self.splash.replay();
-        retrocut_playback::audio::play_startup_jingle();
+        retrocut_playback::audio::play_startup_jingle(self.startup_gain());
     }
 
     fn splash_overlay(&mut self, ctx: &egui::Context) {
@@ -3278,6 +3397,14 @@ impl App {
         });
     }
 
+}
+
+/// An undo step's name for messages, "an edit" when it has none.
+fn step_name(name: Option<&str>) -> String {
+    match name {
+        Some(n) if !n.trim().is_empty() => n.trim().trim_end_matches('.').to_string(),
+        _ => "the last edit".into(),
+    }
 }
 
 /// Where the mouse is in the window while files are dragged in from outside.
@@ -3365,7 +3492,7 @@ impl App {
         if !dropped.is_empty() {
             if self.page == Page::Home {
                 // Footage dropped on Home: open the project it belongs to, or start one.
-                match dropped.iter().find(|p| p.extension().is_some_and(|e| e == "rcproj")) {
+                match dropped.iter().find(|p| is_project_file(p)) {
                     Some(p) => self.open(p.clone()),
                     None => {
                         if self.path.is_some() || !self.project.media.is_empty() {
@@ -3382,7 +3509,7 @@ impl App {
             } else if file_drag_pos(ctx).is_some_and(|pos| self.tracks.lanes_view.is_some_and(|r| pos.y >= r.top() - 60.0)) {
                 self.auto_timeline = true;
             }
-            self.import(dropped.into_iter().filter(|p| !p.extension().is_some_and(|e| e == "rcproj")).collect(), ctx);
+            self.import(dropped.into_iter().filter(|p| !is_project_file(p)).collect(), ctx);
         }
         // Before the other keys, so Ctrl+K and the arrows in the box aren't
         // taken by them.
@@ -3441,6 +3568,8 @@ impl App {
                                 self.fx_browser(ui);
                             } else if self.el_browsing {
                                 self.elements_browser(ui, ctx);
+                            } else if self.c.browsing {
+                                self.captions_browser(ui);
                             } else {
                                 self.media_pool(ui, ctx);
                             }
@@ -4091,4 +4220,8 @@ fn paint_cover(p: &egui::Painter, tex: &egui::TextureHandle, rect: Rect) {
         Rect::from_min_max(Pos2::new(0.0, 0.5 - h / 2.0), Pos2::new(1.0, 0.5 + h / 2.0))
     };
     p.image(tex.id(), rect, uv, Color32::WHITE);
+}
+
+fn is_project_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("acproj") || e.eq_ignore_ascii_case("rcproj"))
 }

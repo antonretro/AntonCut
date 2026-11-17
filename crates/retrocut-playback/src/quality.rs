@@ -162,7 +162,7 @@ pub fn offline(plan: &Plan) -> Vec<Problem> {
     };
     for seg in &plan.video {
         let (a, b) = (seg.start.secs(), seg.end.secs());
-        let sources = seg.source.iter().chain(seg.blend.as_ref().map(|x| &x.to)).chain(seg.overlays.iter().map(|o| &o.src));
+        let sources = seg.source.iter().chain(seg.blend.as_ref().and_then(|x| x.to.as_ref())).chain(seg.overlays.iter().map(|o| &o.src));
         for s in sources {
             if is_offline(&s.path) && !retrocut_core::effects::is_layer(&s.path) && !background::is_blurred_clip(&s.path) {
                 add(&s.path, a, b, true);

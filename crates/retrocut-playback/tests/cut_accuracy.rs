@@ -148,7 +148,7 @@ fn a_cross_dissolve_mixes_the_two_clips_on_the_right_frames() {
             source_size: (64, 48),
             out,
             fps: plan.fps,
-            blend: Some((src, blend)),
+            blend: Some((Some(src), blend)),
             grade: None, effects: &[],
             layered: None,
         },

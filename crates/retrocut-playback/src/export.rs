@@ -705,7 +705,7 @@ mod tests {
         assert!(filter.contains("concat=n=2:v=1:a=0[cat]"));
         // A segment with a moved clip on top: two inputs, still one part.
         let mut pip = job.clone();
-        pip.plan.video[0].overlays.push(crate::plan::Overlay { clip_id: 2, src: src("b.mp4", 400), motion: retrocut_core::motion::Motion { base: retrocut_core::motion::Transform { scale: 0.5, ..Default::default() }, keys: Vec::new() }, offset: 0.0 });
+        pip.plan.video[0].overlays.push(crate::plan::Overlay { clip_id: 2, src: src("b.mp4", 400), motion: retrocut_core::motion::Motion { base: retrocut_core::motion::Transform { scale: 0.5, ..Default::default() }, keys: Vec::new() }, offset: 0.0, blend: None });
         let (_, pip_filter) = build(&pip, None);
         assert!(pip_filter.contains("concat=n=2:v=1:a=0[cat]"), "{pip_filter}");
         // Uneven zoom and mirroring (from Resolve's Inspector) are drawn.

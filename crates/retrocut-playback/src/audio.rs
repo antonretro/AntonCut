@@ -291,11 +291,16 @@ pub fn synth_y2k_startup_song(rate: u32) -> Vec<f32> {
     anton_sound::startup_jingle(rate, anton_sound::App::Cut)
 }
 
-/// Plays the start-up tune on a background thread, without waiting for it.
-pub fn play_startup_jingle() {
-    std::thread::spawn(|| {
+/// Plays the start-up tune on a background thread, without waiting for it,
+/// at `gain` (1.0 is the tune as made; 0.0 plays nothing).
+pub fn play_startup_jingle(gain: f32) {
+    if gain <= 0.0 {
+        return;
+    }
+    std::thread::spawn(move || {
         let Some(out) = AudioOut::open() else { return };
-        let samples = synth_y2k_startup_song(out.rate);
+        let mut samples = synth_y2k_startup_song(out.rate);
+        samples.iter_mut().for_each(|v| *v *= gain.min(1.0));
         if let Ok(mut ring) = out.shared.ring.lock() {
             ring.extend(samples);
         }

@@ -53,13 +53,24 @@ pub fn fit_inside(w: u32, h: u32, frame: (u32, u32)) -> (u32, u32) {
 /// a backdrop shows around footage that doesn't fill the frame.
 ///
 /// Used by both the preview and the export, so they always match.
-pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u32, u32), length: Time, first: usize, out: &str) -> (Vec<OsString>, String) {
+pub fn blend_graph(from: Option<&VideoSource>, blend: &Blend, size: (u32, u32), fps: (u32, u32), length: Time, first: usize, out: &str) -> (Vec<OsString>, String) {
     let s = |t: Time| format!("{:.6}", t.secs().max(0.0));
     let win = s(blend.window);
     let mut args: Vec<OsString> = Vec::new();
     let mut graph = String::new();
     let (w, h) = size;
-    for (k, src) in [from, &blend.to].into_iter().enumerate() {
+    for (k, maybe_src) in [from, blend.to.as_ref()].into_iter().enumerate() {
+        let i = first + k;
+        let Some(src) = maybe_src else {
+            // An open edge: nothing on this side. The input keeps the
+            // numbering the same; the picture for this side is made below.
+            args.extend(
+                ["-f", "lavfi", "-t", &win, "-i", &format!("color=c=black@0:s={w}x{h}:r={}/{}", fps.0, fps.1)]
+                    .map(OsString::from),
+            );
+            graph += &format!("[{i}:v]nullsink;");
+            continue;
+        };
         let bg_speed = src
             .effects
             .iter()
@@ -82,7 +93,6 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
         // With no footage before the cut, hold the first frame until it starts.
         let lead = if src.still { Time::ZERO } else { -src.source_in.min(Time::ZERO) };
         let flags = if src.width > 0 && src.width < 640 { "neighbor" } else { "lanczos" };
-        let i = first + k;
         let grade = src.grade_filter(size, fps, &format!("x{i}"));
         let input = format!("[{i}:v]fps={}/{}", fps.0, fps.1);
         let foreground = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}");
@@ -105,10 +115,30 @@ pub fn blend_graph(from: &VideoSource, blend: &Blend, size: (u32, u32), fps: (u3
     }
     // A look rebuilt from a Resolve Fusion template is its own small graph;
     // the rest are ffmpeg's xfade looks.
-    let (a, b) = (format!("x{first}"), format!("x{}", first + 1));
+    let (mut a, mut b) = (format!("x{first}"), format!("x{}", first + 1));
+    // On an open edge the empty side is the same picture made fully clear.
+    // Fading to transparent black instead would blend black into the
+    // colours and darken the clip as it fades.
+    match (from.is_some(), blend.to.is_some()) {
+        (true, false) => {
+            graph += &clear_copy(&a, &format!("{a}v"), &b);
+            a = format!("{a}v");
+        }
+        (false, true) => {
+            graph += &clear_copy(&b, &format!("{b}v"), &a);
+            b = format!("{b}v");
+        }
+        _ => {}
+    }
     let mix = retrocut_core::fusion_fx::graph(&blend.kind, &a, &b, size, fps, blend.window.secs()).unwrap_or_else(|| format!("[{a}][{b}]xfade=transition={}:duration={win}:offset=0", blend.kind));
     graph += &format!("{mix},trim=start={}:duration={},setpts=PTS-STARTPTS,format=rgba[{out}]", s(blend.skip), s(length));
     (args, graph)
+}
+
+/// Filter text that splits `[picture]` into `[kept]` and `[clear]`, a copy
+/// with the same colours made fully see-through.
+fn clear_copy(picture: &str, kept: &str, clear: &str) -> String {
+    format!("[{picture}]split[{kept}][{clear}c];[{clear}c]colorchannelmixer=aa=0[{clear}];")
 }
 
 fn secs(t: Time) -> String {
@@ -243,7 +273,7 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         f += ",";
         under
     };
-    f += &format!("scale={fw}:{fh}:flags={flags},setsar=1,{grade}format=rgba");
+    f += &format!("scale={fw}:{fh}:force_original_aspect_ratio=decrease:flags={flags},format=rgba,pad={fw}:{fh}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,{grade}format=rgba");
     if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()) {
         let (color, spill) = if key.kind == "green-screen" { ("0x00ff00", "green") } else { ("0x0000ff", "blue") };
         let similarity = 0.10 + 0.22 * key.amount.clamp(0.0, 1.0);
@@ -318,29 +348,97 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         f += &shadow;
     }
     f += &format!("[o{input}];");
-    let mut x = m.expr(o.offset, "t", |t| t.pos[0]);
-    let mut y = m.expr(o.offset, "t", |t| t.pos[1]);
-    let movement = o.src.effects.iter().find(|effect| effect.on && effect.moves_overlay());
-    if let Some(effect) = movement {
-        let time = format!("(t+{:.6})", o.src.source_in.secs());
-        let amount = f64::from(effect.amount.clamp(0.0, 1.0)) * 0.025;
-        let (phase, horizontal, vertical) = if effect.kind == "float" {
-            (time, 2.1, 2.8)
-        } else {
-            (format!("(floor({time}*9)/9)"), 29.0, 31.0)
-        };
-        x = format!("({x})+{amount:.5}*sin({phase}*{horizontal})");
-        y = format!("({y})+{amount:.5}*cos({phase}*{vertical})");
-    }
-    let eval = if animated || movement.is_some() { "frame" } else { "init" };
-    if let Some((px, py)) = placed {
-        f += &format!("[{under}][o{input}]overlay=x={px:.2}:y={py:.2}:eval=init:format=auto,format=rgba[{out}]");
-        return f;
-    }
-    f += &format!(
-        "[{under}][o{input}]overlay=x='{w}/2+({x})*{w}-overlay_w/2':y='{h}/2+({y})*{h}-overlay_h/2':eval={eval}:format=auto,format=rgba[{out}]"
-    );
+    let (ox, oy, eval) = if let Some((px, py)) = placed {
+        (format!("{px:.2}"), format!("{py:.2}"), "init")
+    } else {
+        let mut x = m.expr(o.offset, "t", |t| t.pos[0]);
+        let mut y = m.expr(o.offset, "t", |t| t.pos[1]);
+        let movement = o.src.effects.iter().find(|effect| effect.on && effect.moves_overlay());
+        if let Some(effect) = movement {
+            let time = format!("(t+{:.6})", o.src.source_in.secs());
+            let amount = f64::from(effect.amount.clamp(0.0, 1.0)) * 0.025;
+            let (phase, horizontal, vertical) = if effect.kind == "float" {
+                (time, 2.1, 2.8)
+            } else {
+                (format!("(floor({time}*9)/9)"), 29.0, 31.0)
+            };
+            x = format!("({x})+{amount:.5}*sin({phase}*{horizontal})");
+            y = format!("({y})+{amount:.5}*cos({phase}*{vertical})");
+        }
+        let eval = if animated || movement.is_some() { "frame" } else { "init" };
+        (
+            format!("'{w}/2+({x})*{w}-overlay_w/2'"),
+            format!("'{h}/2+({y})*{h}-overlay_h/2'"),
+            eval,
+        )
+    };
+    f += &format!("[{under}][o{input}]overlay=x={ox}:y={oy}:eval={eval}:format=auto,format=rgba[{out}]");
     f
+}
+
+fn overlay_with_blend(
+    o: &Overlay,
+    ob: &crate::plan::OverlayBlend,
+    size: (u32, u32),
+    fps: (u32, u32),
+    len: Time,
+    first_input: usize,
+    under: &str,
+    out: &str,
+) -> (Vec<OsString>, String, usize) {
+    let (w, h) = size;
+    let win = ob.window;
+    let win_s = secs(win);
+    let mut args = source_input(&o.src, win, fps, size);
+    let mut n = first_input + 1;
+    let blank_in = n;
+    n += 1;
+    // The empty canvas the clip is placed on. `format=rgba` has to be part
+    // of the source itself: without it ffmpeg hands the canvas over without
+    // its see-through channel, as solid black, and fading the clip then
+    // fades that black over everything below it.
+    args.extend(
+        ["-f", "lavfi", "-t", &win_s, "-i", &format!("color=c=black@0:s={w}x{h}:r={}/{},format=rgba", fps.0, fps.1)]
+            .map(OsString::from),
+    );
+    let mut g = format!("[{blank_in}:v]format=gbrap,setpts=PTS-STARTPTS,split[ob{first_input}a][ob{first_input}b];");
+    let pos_a = format!("opos{first_input}a");
+    let mut o_plain = o.clone();
+    o_plain.blend = None;
+    g += &overlay_chain(&o_plain, size, fps, win, first_input, &format!("ob{first_input}a"), &pos_a);
+    g += ";";
+    let (src_a, src_b) = if let Some(to_ov) = &ob.to {
+        let to_in = n;
+        n += 1;
+        args.extend(source_input(&to_ov.src, win, fps, size));
+        let pos_b = format!("opos{first_input}b");
+        g += &overlay_chain(to_ov, size, fps, win, to_in, &format!("ob{first_input}b"), &pos_b);
+        g += ";";
+        (pos_a, pos_b)
+    } else {
+        // An open edge: fade against a clear copy of the clip itself (see
+        // `clear_copy`); the blank canvas's second half is not needed.
+        let (kept, clear) = (format!("{pos_a}v"), format!("{pos_a}z"));
+        g += &format!("[ob{first_input}b]nullsink;");
+        g += &clear_copy(&pos_a, &kept, &clear);
+        if ob.edge == retrocut_core::TransitionEdge::Start {
+            (clear, kept)
+        } else {
+            (kept, clear)
+        }
+    };
+    g += &format!("[{src_a}]format=gbrap[{src_a}g];[{src_b}]format=gbrap[{src_b}g];");
+    let (ga, gb) = (format!("{src_a}g"), format!("{src_b}g"));
+    let mix = retrocut_core::fusion_fx::graph(&ob.kind, &ga, &gb, size, fps, win.secs())
+        .unwrap_or_else(|| format!("[{ga}][{gb}]xfade=transition={}:duration={win_s}:offset=0", ob.kind));
+    let tr = format!("otr{first_input}");
+    g += &format!(
+        "{mix},trim=start={}:duration={},setpts=PTS-STARTPTS,format=rgba[{tr}];\
+         [{under}][{tr}]overlay=0:0:format=auto,format=rgba[{out}]",
+        secs(ob.skip),
+        secs(len)
+    );
+    (args, g, n - first_input)
 }
 
 /// ffmpeg inputs and filter graph that draw one segment at `size`: the
@@ -360,8 +458,8 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
     let mut n = first;
     let base = if seg.overlays.is_empty() { out.to_string() } else { format!("b{first}") };
     match (&seg.source, &seg.blend) {
-        (Some(src), Some(blend)) => {
-            let (inputs, g) = blend_graph(src, blend, size, fps, len, n, &base);
+        (from, Some(blend)) => {
+            let (inputs, g) = blend_graph(from.as_ref(), blend, size, fps, len, n, &base);
             args.extend(inputs);
             graph += &g;
             n += 2;
@@ -417,6 +515,11 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             // goes through its effects; nothing above it does.
             let fx = retrocut_core::effects::filter_at(&o.src.effects, size, fps, o.offset, &format!("l{first}k{k}")).unwrap_or_else(|| "null".into());
             graph += &format!("[{under}]{fx},format=rgba[{next}]");
+        } else if let Some(ob) = &o.blend {
+            let (inputs, g, used) = overlay_with_blend(o, ob, size, fps, len, n, &under, &next);
+            args.extend(inputs);
+            graph += &g;
+            n += used;
         } else {
             args.extend(source_input(&o.src, len, fps, size));
             graph += &overlay_chain(o, size, fps, len, n, &under, &next);
@@ -440,7 +543,7 @@ pub struct VideoJob<'a> {
     pub fps: (u32, u32),
     /// A transition: `path`/`source_time` are the outgoing clip at the start
     /// of the transition, and `out` must be the frame shape.
-    pub blend: Option<(&'a VideoSource, &'a Blend)>,
+    pub blend: Option<(Option<&'a VideoSource>, &'a Blend)>,
     /// The clip's grade filters (ignored for transitions, which carry their own).
     pub grade: Option<&'a retrocut_core::Grade>,
     /// The clip's effects, run after the grade (ignored like the grade).
@@ -515,7 +618,7 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     } else {
         String::new()
     };
-    cmd.args(["-an", "-sn", "-vf", &format!("{spd}fps={}/{},scale={}:{}{flags}{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1)]);
+    cmd.args(["-an", "-sn", "-vf", &format!("{spd}fps={}/{},scale={}:{}:force_original_aspect_ratio=decrease{flags},pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     run_frames(cmd, job.out, on_frame)
 }
@@ -635,7 +738,7 @@ impl VideoReader {
             "-an",
             "-sn",
             "-vf",
-            &format!("fps={}/{},scale={}:{}{flags}{g_part}", fps.0, fps.1, out_size.0, out_size.1),
+            &format!("fps={}/{},scale={}:{}:force_original_aspect_ratio=decrease{flags},pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0{g_part}", fps.0, fps.1, out_size.0, out_size.1, out_size.0, out_size.1),
             "-pix_fmt",
             "rgba",
             "-f",
@@ -710,6 +813,100 @@ mod tests {
         assert!(hardware_pays((1920, 1080), Time::from_secs(5.0)));
         // Small footage never needs it.
         assert!(!hardware_pays((400, 240), Time::from_secs(30.0)));
+    }
+
+    /// A cross dissolve on a clip's open edge, with nothing beside it,
+    /// rendered by ffmpeg halfway through: the clip keeps its colour and is
+    /// half see-through. It used to blend in transparent black, so a clip
+    /// over a background darkened toward black as it faded.
+    #[test]
+    fn an_open_edge_dissolve_fades_the_clip_out_without_darkening_it() {
+        use crate::plan::{Blend, VideoSource};
+        use retrocut_core::Time;
+        let dir = std::env::temp_dir().join(format!("antoncut-open-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("red.png");
+        let made = retrocut_media::command("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1"])
+            .arg(&png)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg not found; skipped");
+            return;
+        }
+        let src = VideoSource { path: png, source_in: Time::ZERO, still: true, width: 64, height: 64, grade: None, effects: Vec::new() };
+        let at_half = |from: Option<&VideoSource>, to: Option<VideoSource>| {
+            let blend = Blend { kind: "fade".into(), to, window: Time::from_secs(1.0), skip: Time::from_secs(0.5) };
+            let (inputs, graph) = super::blend_graph(from, &blend, (64, 64), (30, 1), Time::from_secs(0.1), 0, "out");
+            let out = retrocut_media::command("ffmpeg")
+                .args(["-v", "error"])
+                .args(inputs)
+                .args(["-filter_complex", &graph, "-map", "[out]", "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let px = &out.stdout[(32 * 64 + 32) * 4..][..4];
+            (px[0], px[3])
+        };
+        for (red, alpha) in [at_half(Some(&src), None), at_half(None, Some(src.clone()))] {
+            assert!(red > 230, "the clip darkened as it faded: red {red}");
+            assert!((100..=160).contains(&alpha), "the clip should be about half see-through: alpha {alpha}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same on a row above the main track: a small picture dissolving
+    /// out over a red background. The background must stay as it was, and
+    /// the picture must keep its colour while it fades.
+    #[test]
+    fn an_overlay_dissolving_out_leaves_the_background_alone() {
+        use crate::plan::{Overlay, OverlayBlend, VideoSeg, VideoSource};
+        use retrocut_core::{Time, TransitionEdge};
+        let dir = std::env::temp_dir().join(format!("antoncut-overlay-edge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, colour: &str, size: &str| {
+            let path = dir.join(name);
+            let ok = retrocut_media::command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c={colour}:s={size}"), "-frames:v", "1"])
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            ok.then_some(path)
+        };
+        let (Some(bg), Some(logo)) = (make("bg.png", "red", "64x64"), make("logo.png", "blue", "16x16")) else {
+            eprintln!("ffmpeg not found; skipped");
+            return;
+        };
+        let still = |path: std::path::PathBuf, side: u32| VideoSource { path, source_in: Time::ZERO, still: true, width: side, height: side, grade: None, effects: Vec::new() };
+        let frame = |blend: Option<OverlayBlend>| {
+            let seg = VideoSeg {
+                start: Time::ZERO,
+                end: Time::from_secs(0.1),
+                source: Some(still(bg.clone(), 64)),
+                blend: None,
+                overlays: vec![Overlay { clip_id: 2, src: still(logo.clone(), 16), motion: retrocut_core::motion::Motion { base: retrocut_core::motion::Transform { scale: 0.25, ..Default::default() }, ..Default::default() }, offset: 0.0, blend }],
+                blur_behind: false,
+            };
+            let (inputs, graph, _) = super::segment_graph(&seg, (64, 64), (30, 1), 0, "out");
+            let out = retrocut_media::command("ffmpeg")
+                .args(["-v", "error"])
+                .args(inputs)
+                .args(["-filter_complex", &graph, "-map", "[out]", "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}
+{graph}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let px = |f: &[u8], x: usize, y: usize| [f[(y * 64 + x) * 4], f[(y * 64 + x) * 4 + 1], f[(y * 64 + x) * 4 + 2]];
+        let plain = frame(None);
+        let fading = frame(Some(OverlayBlend { kind: "fade".into(), edge: TransitionEdge::End, to: None, window: Time::from_secs(1.0), skip: Time::from_secs(0.5) }));
+        // A corner far from the picture: the red background, untouched.
+        assert_eq!(px(&fading, 2, 2), px(&plain, 2, 2), "the background changed during the dissolve");
+        // The middle: half the blue picture over the red, not darkened.
+        let [r, _, b] = px(&fading, 32, 32);
+        assert!(r > 90 && b > 90, "the picture should be half over the red background: {:?}", [r, b]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

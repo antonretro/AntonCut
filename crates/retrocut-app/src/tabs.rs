@@ -459,7 +459,8 @@ mod tests {
         assert_eq!(on_disk.timeline.clips.len(), 2);
         assert_eq!(on_disk, a.project);
         // What was there before this session's first save is kept beside it.
-        assert!(dir.join("Zelda video.backup.rcproj").is_file());
+        // (Backups take the new `.acproj` ending, whatever the project's.)
+        assert!(dir.join("Zelda video.backup.acproj").is_file());
         // Closing Mario without saving left Mario's file as it was.
         assert_eq!(std::fs::read_to_string(&b_path).unwrap(), b_on_disk);
         std::fs::remove_dir_all(&dir).ok();

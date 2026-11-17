@@ -741,6 +741,7 @@ impl App {
             }
         }
         let mut proj = self.project.clone();
+        proj.timeline.titles.retain(|t| !self.title_hidden(t.id));
         proj.timeline.trim_to_export_end();
         if self.x.seamless_loop {
             let loop_secs = self.x.loop_secs as f64;

@@ -60,12 +60,35 @@ pub enum CaptionStyle {
     Ice,
     /// Rounded white text on a pink box, spoken word yellow.
     Bubblegum,
+    /// Impact, white with a black outline, spoken word yellow.
+    ImpactClassic,
+    /// Heavy white text with a black outline, spoken word Anton Retro red.
+    BoldRed,
+    /// Heavy yellow text with a thick black outline, spoken word white.
+    ComicYellow,
+    /// Plain white text with a soft shadow, spoken word sky blue.
+    CleanShadow,
+    /// White text on a purple box, spoken word yellow.
+    PurpleBox,
+    /// Impact in gold with a deep red outline, spoken word white.
+    Fire,
+    /// Black text on a mint box, spoken word deep pink.
+    MintBox,
+    /// Pixel font, white with a hot pink outline, spoken word pale yellow.
+    RetroPink,
+    /// White text on a navy box, spoken word gold.
+    Newsroom,
+    /// Heavy lime text with a black outline, spoken word white.
+    LimePunch,
     #[default]
     ThreeDsPhone,
+    /// Your own: font, colours, size, outline and box, set in the Captions
+    /// tab and kept with the project (`CaptionOptions::custom`).
+    Custom,
 }
 
 impl CaptionStyle {
-    pub const ALL: [CaptionStyle; 20] = [
+    pub const ALL: [CaptionStyle; 30] = [
         CaptionStyle::Outline,
         CaptionStyle::Box,
         CaptionStyle::Rounded,
@@ -86,6 +109,16 @@ impl CaptionStyle {
         CaptionStyle::Ice,
         CaptionStyle::Bubblegum,
         CaptionStyle::ThreeDsPhone,
+        CaptionStyle::ImpactClassic,
+        CaptionStyle::BoldRed,
+        CaptionStyle::ComicYellow,
+        CaptionStyle::CleanShadow,
+        CaptionStyle::PurpleBox,
+        CaptionStyle::Fire,
+        CaptionStyle::MintBox,
+        CaptionStyle::RetroPink,
+        CaptionStyle::Newsroom,
+        CaptionStyle::LimePunch,
     ];
 
     pub fn name(self) -> &'static str {
@@ -110,6 +143,17 @@ impl CaptionStyle {
             CaptionStyle::Ice => "Ice",
             CaptionStyle::Bubblegum => "Bubblegum",
             CaptionStyle::ThreeDsPhone => "3DS Phone",
+            CaptionStyle::ImpactClassic => "Impact Classic",
+            CaptionStyle::BoldRed => "Bold Red",
+            CaptionStyle::ComicYellow => "Comic Yellow",
+            CaptionStyle::CleanShadow => "Clean Shadow",
+            CaptionStyle::PurpleBox => "Purple Box",
+            CaptionStyle::Fire => "Fire",
+            CaptionStyle::MintBox => "Mint Box",
+            CaptionStyle::RetroPink => "Retro Pink",
+            CaptionStyle::Newsroom => "Newsroom",
+            CaptionStyle::LimePunch => "Lime Punch",
+            CaptionStyle::Custom => "Custom",
         }
     }
 
@@ -300,6 +344,108 @@ impl CaptionStyle {
                 shadow: false,
                 boxed: true,
             },
+            CaptionStyle::ImpactClassic => Look {
+                font: "Impact",
+                size: 0.074,
+                fill: [255, 255, 255],
+                outline: [0, 0, 0],
+                outline_size: 0.08,
+                highlight: [255, 225, 74],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::BoldRed => Look {
+                font: "Arial Black",
+                size: 0.066,
+                fill: [255, 255, 255],
+                outline: [0, 0, 0],
+                outline_size: 0.09,
+                highlight: [230, 0, 18],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::ComicYellow => Look {
+                font: "Arial Black",
+                size: 0.066,
+                fill: [255, 225, 74],
+                outline: [0, 0, 0],
+                outline_size: 0.1,
+                highlight: [255, 255, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::CleanShadow => Look {
+                font: "Open Sans",
+                size: 0.058,
+                fill: [255, 255, 255],
+                outline: [20, 20, 30],
+                outline_size: 0.02,
+                highlight: [90, 200, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::PurpleBox => Look {
+                font: "Poppins Black",
+                size: 0.05,
+                fill: [255, 255, 255],
+                outline: [124, 58, 237],
+                outline_size: 0.28,
+                highlight: [255, 225, 74],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::Fire => Look {
+                font: "Impact",
+                size: 0.074,
+                fill: [255, 200, 40],
+                outline: [170, 20, 0],
+                outline_size: 0.09,
+                highlight: [255, 255, 255],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::MintBox => Look {
+                font: "Poppins Black",
+                size: 0.05,
+                fill: [0, 0, 0],
+                outline: [110, 231, 183],
+                outline_size: 0.28,
+                highlight: [200, 0, 90],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::RetroPink => Look {
+                font: "Press Start 2P",
+                size: 0.038,
+                fill: [255, 255, 255],
+                outline: [230, 40, 140],
+                outline_size: 0.14,
+                highlight: [255, 240, 120],
+                shadow: true,
+                boxed: false,
+            },
+            CaptionStyle::Newsroom => Look {
+                font: "Open Sans",
+                size: 0.05,
+                fill: [255, 255, 255],
+                outline: [16, 40, 90],
+                outline_size: 0.3,
+                highlight: [255, 200, 40],
+                shadow: false,
+                boxed: true,
+            },
+            CaptionStyle::LimePunch => Look {
+                font: "Arial Black",
+                size: 0.066,
+                fill: [190, 255, 60],
+                outline: [0, 0, 0],
+                outline_size: 0.1,
+                highlight: [255, 255, 255],
+                shadow: true,
+                boxed: false,
+            },
+            // Set per project; this is only what a new custom style starts as.
+            CaptionStyle::Custom => CustomLook::default().look(),
             CaptionStyle::ThreeDsPhone => Look {
                 font: "Open Sans SemiCondensed ExtraBold",
                 size: 0.04861112,
@@ -343,7 +489,55 @@ impl Look {
     /// Text renderers size a font by its full line height; this turns the
     /// letter size (`size`) into that.
     pub fn line_height(&self) -> f32 {
-        if self.font == "Open Sans" { 1.362 } else { 1.16 }
+        match self.font {
+            "Open Sans" => 1.362,
+            "Arial Black" => 1.41,
+            "Impact" => 1.22,
+            _ => 1.16,
+        }
+    }
+}
+
+/// Fonts a custom caption style can use: ones the export can find by name on
+/// any Windows PC, or that ship with AntonCut's caption styles.
+pub const CUSTOM_FONTS: [&str; 6] = ["Poppins Black", "Open Sans", "Arial Rounded MT Bold", "Impact", "Arial Black", "Press Start 2P"];
+
+/// A caption style of your own (see [`CaptionStyle::Custom`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomLook {
+    /// Index into [`CUSTOM_FONTS`].
+    pub font: usize,
+    /// Letter size as a share of the frame width.
+    pub size: f32,
+    pub fill: [u8; 3],
+    /// The outline colour, or the box colour when `boxed`.
+    pub outline: [u8; 3],
+    /// Outline thickness (or box padding) as a share of the letter size.
+    pub outline_size: f32,
+    pub highlight: [u8; 3],
+    pub shadow: bool,
+    pub boxed: bool,
+}
+
+impl Default for CustomLook {
+    fn default() -> Self {
+        CustomLook { font: 0, size: 0.07, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.09, highlight: [255, 225, 74], shadow: true, boxed: false }
+    }
+}
+
+impl CustomLook {
+    pub fn look(&self) -> Look {
+        Look {
+            font: CUSTOM_FONTS[self.font.min(CUSTOM_FONTS.len() - 1)],
+            size: self.size.clamp(0.02, 0.14),
+            fill: self.fill,
+            outline: self.outline,
+            outline_size: self.outline_size.clamp(0.0, 0.4),
+            highlight: self.highlight,
+            shadow: self.shadow,
+            boxed: self.boxed,
+        }
     }
 }
 
@@ -382,11 +576,158 @@ pub struct CaptionOptions {
     pub show: bool,
     pub style: CaptionStyle,
     pub rules: CaptionRules,
+    /// How the words move as they are spoken.
+    #[serde(default)]
+    pub anim: CaptionAnim,
+    /// The look used when `style` is [`CaptionStyle::Custom`].
+    #[serde(default)]
+    pub custom: CustomLook,
+}
+
+impl CaptionOptions {
+    /// The look the captions are drawn with: the style's, or your own.
+    pub fn look(&self) -> Look {
+        if self.style == CaptionStyle::Custom { self.custom.look() } else { self.style.look() }
+    }
+}
+
+/// How the words of a caption move as they are spoken. The viewer and the
+/// export both follow [`CaptionAnim::spoken_word`], so they move alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptionAnim {
+    #[default]
+    None,
+    /// The spoken word grows a little, then settles slightly bigger.
+    Pop,
+    /// The spoken word hops up and lands.
+    Bounce,
+    /// Each word fades in as it is said.
+    Appear,
+    /// Each word grows in from small as it is said.
+    PopIn,
+    /// The spoken word grows big, then settles a little.
+    Zoom,
+    /// Each word slides up into place as it is said.
+    Rise,
+    /// Each word drops into place from above as it is said.
+    DropIn,
+    /// The spoken word flashes white, then turns its colour.
+    Flash,
+}
+
+/// How far a rising or dropping word starts from its place, as a share of
+/// the letter size, and how long it takes to get there.
+pub const MOVE_IN_LIFT: f32 = 0.35;
+pub const MOVE_IN_SECS: f64 = 0.18;
+
+/// The spoken word at one moment of its animation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpokenWord {
+    /// 1 = normal size.
+    pub size: f32,
+    /// How far above its place, as a share of the letter size (below if negative).
+    pub lift: f32,
+    /// How solid, 0 to 1.
+    pub solid: f32,
+    /// How white instead of its spoken colour, 0 to 1.
+    pub white: f32,
+}
+
+/// How high a bouncing word hops, as a share of the letter size.
+pub const BOUNCE_LIFT: f32 = 0.18;
+/// How long a bounce takes, up and down, in seconds (shorter for short words).
+pub const BOUNCE_SECS: f64 = 0.24;
+
+impl CaptionAnim {
+    pub const ALL: [CaptionAnim; 9] = [
+        CaptionAnim::None,
+        CaptionAnim::Pop,
+        CaptionAnim::Bounce,
+        CaptionAnim::Appear,
+        CaptionAnim::PopIn,
+        CaptionAnim::Zoom,
+        CaptionAnim::Rise,
+        CaptionAnim::DropIn,
+        CaptionAnim::Flash,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptionAnim::None => "None",
+            CaptionAnim::Pop => "Pop",
+            CaptionAnim::Bounce => "Bounce",
+            CaptionAnim::Appear => "Appear",
+            CaptionAnim::PopIn => "Pop in",
+            CaptionAnim::Zoom => "Zoom",
+            CaptionAnim::Rise => "Rise",
+            CaptionAnim::DropIn => "Drop in",
+            CaptionAnim::Flash => "Flash",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            CaptionAnim::None => "Words stay still; the spoken one changes colour",
+            CaptionAnim::Pop => "The spoken word grows a little, then settles",
+            CaptionAnim::Bounce => "The spoken word hops up and lands",
+            CaptionAnim::Appear => "Each word fades in as it is said",
+            CaptionAnim::PopIn => "Each word grows in from small as it is said",
+            CaptionAnim::Zoom => "The spoken word grows big, then settles a little",
+            CaptionAnim::Rise => "Each word slides up into place as it is said",
+            CaptionAnim::DropIn => "Each word drops into place from above as it is said",
+            CaptionAnim::Flash => "The spoken word flashes white, then turns its colour",
+        }
+    }
+
+    /// Whether words not spoken yet are hidden.
+    pub fn hides_unspoken(self) -> bool {
+        matches!(self, CaptionAnim::Appear | CaptionAnim::PopIn | CaptionAnim::Rise | CaptionAnim::DropIn)
+    }
+
+    /// The spoken word, `since` seconds after it started and `len` seconds
+    /// long. The export writes the same moves (see `animated_events`).
+    pub fn spoken_word(self, since: f64, len: f64) -> SpokenWord {
+        let s = since.max(0.0) as f32;
+        let ramp = |from: f32, to: f32, a: f32, b: f32| {
+            if s <= from {
+                a
+            } else if s >= to {
+                b
+            } else {
+                a + (b - a) * (s - from) / (to - from)
+            }
+        };
+        let still = SpokenWord { size: 1.0, lift: 0.0, solid: 1.0, white: 0.0 };
+        match self {
+            CaptionAnim::None => still,
+            CaptionAnim::Pop => SpokenWord { size: if s < 0.08 { ramp(0.0, 0.08, 1.0, 1.18) } else { ramp(0.08, 0.2, 1.18, 1.08) }, ..still },
+            CaptionAnim::Zoom => SpokenWord { size: if s < 0.1 { ramp(0.0, 0.1, 1.0, 1.4) } else { ramp(0.1, 0.25, 1.4, 1.32) }, ..still },
+            CaptionAnim::Bounce => {
+                let half = (BOUNCE_SECS.min(len.max(0.0)) / 2.0) as f32;
+                if half <= 0.0 {
+                    return still;
+                }
+                let lift = if s < half { ramp(0.0, half, 0.0, BOUNCE_LIFT) } else { ramp(half, 2.0 * half, BOUNCE_LIFT, 0.0) };
+                SpokenWord { lift, ..still }
+            }
+            CaptionAnim::Rise | CaptionAnim::DropIn => {
+                let d = MOVE_IN_SECS.min(len.max(0.0)) as f32;
+                if d <= 0.0 {
+                    return still;
+                }
+                let from = if self == CaptionAnim::Rise { -MOVE_IN_LIFT } else { MOVE_IN_LIFT };
+                SpokenWord { lift: ramp(0.0, d, from, 0.0), solid: ramp(0.0, d, 0.0, 1.0), ..still }
+            }
+            CaptionAnim::Appear => SpokenWord { solid: ramp(0.0, 0.12, 0.0, 1.0), ..still },
+            CaptionAnim::PopIn => SpokenWord { size: if s < 0.09 { ramp(0.0, 0.09, 0.6, 1.1) } else { ramp(0.09, 0.18, 1.1, 1.0) }, solid: ramp(0.0, 0.09, 0.0, 1.0), ..still },
+            CaptionAnim::Flash => SpokenWord { white: ramp(0.0, 0.2, 1.0, 0.0), ..still },
+        }
+    }
 }
 
 impl Default for CaptionOptions {
     fn default() -> Self {
-        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default() }
+        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default() }
     }
 }
 
@@ -429,29 +770,46 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
     let tl = &project.timeline;
     let total = tl.duration().secs();
     let mut out = Vec::new();
-    let mut place = |media: MediaId, source_in: Time, start: Time, end: Time| {
+    let mut place = |media: MediaId, source_in: Time, start: Time, end: Time, clip_cut: usize| {
         let Some(words) = project.transcripts.get(&media) else { return };
         let (a, b) = (start.secs().max(0.0), end.secs().min(total));
         for (index, w) in words.iter().enumerate() {
             let at = start.secs() + (w.start - source_in).secs();
             if at >= a - 1e-6 && at < b {
                 let end = (at + (w.end - w.start).secs().max(0.0)).min(b);
-                out.push(Spoken { text: w.text.clone(), start: at, end, cut: None, media, index });
+                out.push(Spoken { text: w.text.clone(), start: at, end, cut: Some(clip_cut), media, index });
             }
         }
     };
+    // Every clip gets a stretch of its own, numbered as in the list that is
+    // returned: main-track clips first, then every connected clip in order,
+    // so each word's `cut` always points at its own clip's stretch.
     let spans = tl.spans();
-    for s in &spans {
+    let mut stretches: Vec<(f64, f64)> = spans.iter().map(|s| (s.start.secs(), s.end.secs())).collect();
+    for (idx, s) in spans.iter().enumerate() {
         let c = &tl.clips[s.index];
-        place(c.media, c.source_in, s.start, s.end);
+        // Sound that is muted, or detached onto a sound row of its own, is
+        // heard (and captioned) from there, not twice.
+        if c.sound.mute || c.audio_detached {
+            continue;
+        }
+        place(c.media, c.source_in, s.start, s.end, idx);
     }
     for c in &tl.connected {
-        if let Some(start) = tl.connected_start(c) {
-            place(c.media, c.source_in, start, start + c.duration);
+        let idx = stretches.len();
+        match tl.connected_start(c) {
+            Some(start) => {
+                stretches.push((start.secs(), (start + c.duration).secs()));
+                if !c.sound.mute {
+                    place(c.media, c.source_in, start, start + c.duration, idx);
+                }
+            }
+            // Keeps the numbering in step; no word points here.
+            None => stretches.push((0.0, 0.0)),
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
-    (out, spans.iter().map(|s| (s.start.secs(), s.end.secs())).collect())
+    (out, stretches)
 }
 
 /// The caption lines for the project as it is now.
@@ -474,7 +832,9 @@ fn group_words(words: Vec<Spoken>, cuts: &[(f64, f64)], s: &CaptionRules) -> Vec
     let mut groups: Vec<Vec<Spoken>> = Vec::new();
     let mut cur: Vec<Spoken> = Vec::new();
     for mut w in words {
-        w.cut = cuts.iter().position(|c| w.start >= c.0 - 1e-6 && w.start < c.1);
+        if w.cut.is_none() {
+            w.cut = cuts.iter().position(|c| w.start >= c.0 - 1e-6 && w.start < c.1);
+        }
         if let Some(prev) = cur.last() {
             let brk = w.cut != prev.cut
                 || w.start - prev.end >= s.break_pause
@@ -605,6 +965,36 @@ pub fn retext(project: &mut Project, line: &Line, text: &str) -> Result<(), Stri
     Ok(())
 }
 
+// ---- speaking pace -----------------------------------------------------------
+
+/// Pauses longer than this are thinking time, not talking, and don't count.
+const PACE_PAUSE_SECS: f64 = 1.0;
+/// Fewer words than this say too little about how fast someone talks.
+pub const PACE_MIN_WORDS: usize = 40;
+
+/// How fast someone talks, from transcribed recordings: words a minute while
+/// talking, and how many words that was measured on. Pauses longer than a
+/// second are left out. `None` until there are [`PACE_MIN_WORDS`] words.
+pub fn speaking_pace<'a>(takes: impl IntoIterator<Item = &'a [Word]>) -> Option<(f32, usize)> {
+    let (mut words, mut secs) = (0_usize, 0.0_f64);
+    for take in takes {
+        let mut last_end: Option<f64> = None;
+        for w in take {
+            let (start, end) = (w.start.secs(), w.end.secs());
+            if end <= start {
+                continue;
+            }
+            words += 1;
+            secs += end - start;
+            if let Some(gap) = last_end.map(|e| start - e).filter(|g| *g > 0.0 && *g <= PACE_PAUSE_SECS) {
+                secs += gap;
+            }
+            last_end = Some(end);
+        }
+    }
+    (words >= PACE_MIN_WORDS && secs > 1.0).then(|| ((words as f64 / (secs / 60.0)) as f32, words))
+}
+
 // ---- burned-in captions (ASS) ----------------------------------------------
 
 fn ass_colour(c: [u8; 3]) -> String {
@@ -620,8 +1010,12 @@ fn ass_time(t: f64) -> String {
 /// burns into the export. Each word gets its own event so the spoken word
 /// can change colour. Times are shifted back by `from` (for rendering one
 /// frame or a part of the timeline).
-pub fn ass(lines: &[Line], style: CaptionStyle, size: (u32, u32), from: Time) -> String {
-    let look = style.look();
+pub fn ass(lines: &[Line], style: CaptionStyle, anim: CaptionAnim, size: (u32, u32), from: Time) -> String {
+    ass_look(lines, style.look(), style.height_from_bottom(), anim, size, from)
+}
+
+/// [`ass`] for any look (a custom one too), `height` up from the bottom.
+pub fn ass_look(lines: &[Line], look: Look, height: f32, anim: CaptionAnim, size: (u32, u32), from: Time) -> String {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let letter = look.size * w;
     let (border, outline, shadow) = if look.boxed {
@@ -651,8 +1045,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         ass_colour(look.outline),
         fill = ass_colour(look.fill).replace("&H", "&H00"),
     );
-    let pos = format!("{{\\pos({:.0},{:.0})}}", w / 2.0, h * (1.0 - style.height_from_bottom()));
+    let (cx, cy) = (w / 2.0, h * (1.0 - height));
+    let pos = format!("{{\\pos({cx:.0},{cy:.0})}}");
     let shift = from.secs();
+    let (hl, fill) = (ass_colour(look.highlight), ass_colour(look.fill));
     for line in lines {
         // The moments the highlight moves: the line's start, then each word.
         let mut edges = vec![line.start.secs()];
@@ -664,6 +1060,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 continue;
             }
             let on = line.words.iter().rposition(|w| w.start <= pair[0] + 1e-6);
+            if anim != CaptionAnim::None {
+                out += &animated_events(line, on, (a, b), anim, look.boxed, (&hl, &fill), (cx, cy, letter));
+                continue;
+            }
             let text: Vec<String> = line
                 .words
                 .iter()
@@ -684,12 +1084,93 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     out
 }
 
+/// One stretch of an animated caption, from `a` to `b` seconds, with word
+/// `on` being spoken: its Dialogue lines. Every word carries its own tags so
+/// it can be sized, faded or hidden. A bouncing word is drawn by a second,
+/// moving copy of the whole line in which only that word shows, so it lands
+/// exactly where it sits in the line.
+fn animated_events(line: &Line, on: Option<usize>, (a, b): (f64, f64), anim: CaptionAnim, boxed: bool, (hl, fill): (&str, &str), (cx, cy, letter): (f32, f32, f32)) -> String {
+    let words = |extra: &dyn Fn(usize) -> String| -> String {
+        line.words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let word = w.text.replace('{', "(").replace('}', ")");
+                let colour = if Some(i) == on { hl } else { fill };
+                format!("{{\\c{colour}{}}}{word}{{\\c{fill}\\fscx100\\fscy100\\alpha&H00&}}", extra(i))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let unspoken = |i: usize| anim.hides_unspoken() && on.is_none_or(|on| i > on);
+    let hide_unspoken = |i: usize| if unspoken(i) { r"\alpha&HFF&".to_string() } else { String::new() };
+    let event = |layer: u8, from: f64, to: f64, tags: &str, text: &str| {
+        if to <= 0.0 || to <= from {
+            return String::new();
+        }
+        format!("Dialogue: {layer},{},{},Cap,,0,0,0,,{tags}{text}\n", ass_time(from), ass_time(to))
+    };
+    let pos = format!("{{\\pos({cx:.0},{cy:.0})}}");
+    let spoken = |i: usize, tags: &str| if Some(i) == on { tags.to_string() } else { hide_unspoken(i) };
+    let ms = |t: f64| (t * 1000.0).round() as i64;
+    match anim {
+        CaptionAnim::None => event(0, a, b, &pos, &words(&|_| String::new())),
+        CaptionAnim::Pop => event(0, a, b, &pos, &words(&|i| spoken(i, r"\t(0,80,\fscx118\fscy118)\t(80,200,\fscx108\fscy108)"))),
+        CaptionAnim::Zoom => event(0, a, b, &pos, &words(&|i| spoken(i, r"\t(0,100,\fscx140\fscy140)\t(100,250,\fscx132\fscy132)"))),
+        CaptionAnim::Appear => event(0, a, b, &pos, &words(&|i| spoken(i, r"\alpha&HFF&\t(0,120,\alpha&H00&)"))),
+        CaptionAnim::PopIn => event(0, a, b, &pos, &words(&|i| spoken(i, r"\alpha&HFF&\fscx60\fscy60\t(0,90,\alpha&H00&\fscx110\fscy110)\t(90,180,\fscx100\fscy100)"))),
+        CaptionAnim::Flash => event(0, a, b, &pos, &words(&|i| spoken(i, &format!(r"\c&HFFFFFF&\t(0,200,\c{hl})")))),
+        CaptionAnim::Bounce | CaptionAnim::Rise | CaptionAnim::DropIn => {
+            let Some(on) = on else { return event(0, a, b, &pos, &words(&hide_unspoken)) };
+            // The moves, as (from, to, seconds), measured upwards from the
+            // word's place in pixels; whether it fades in on the first one.
+            let (legs, fades): (Vec<(f32, f32, f64)>, bool) = match anim {
+                CaptionAnim::Bounce => {
+                    let half = BOUNCE_SECS.min(b - a) / 2.0;
+                    let up = BOUNCE_LIFT * letter;
+                    (vec![(0.0, up, half), (up, 0.0, half)], false)
+                }
+                _ => {
+                    let d = MOVE_IN_SECS.min(b - a);
+                    let from = MOVE_IN_LIFT * letter * if anim == CaptionAnim::Rise { -1.0 } else { 1.0 };
+                    (vec![(from, 0.0, d)], true)
+                }
+            };
+            let landed = a + legs.iter().map(|l| l.2).sum::<f64>();
+            // While it moves, the line holds its place for the word: hidden
+            // text, but a box stays put under it.
+            let hole = if boxed { r"\1a&HFF&" } else { r"\alpha&HFF&" };
+            let still = words(&|i| if i == on { hole.into() } else { hide_unspoken(i) });
+            let only = |first: bool, secs: f64| {
+                words(&|i| {
+                    if i != on {
+                        r"\alpha&HFF&".into()
+                    } else {
+                        let box_off = if boxed { r"\3a&HFF&" } else { "" };
+                        let fade = if fades && first { format!(r"\alpha&HFF&\t(0,{},\alpha&H00&)", ms(secs)) } else { String::new() };
+                        format!("{fade}{box_off}")
+                    }
+                })
+            };
+            let mut out = event(0, a, landed, &pos, &still);
+            let mut t = a;
+            for (k, &(from, to, secs)) in legs.iter().enumerate() {
+                let tags = format!(r"{{\move({cx:.0},{:.0},{cx:.0},{:.0},0,{})}}", cy - from, cy - to, ms(secs));
+                out += &event(1, t, t + secs, &tags, &only(k == 0, secs));
+                t += secs;
+            }
+            out + &event(0, landed, b, &pos, &words(&hide_unspoken))
+        }
+    }
+}
+
 /// The script to burn into a render of this project: captions (when shown)
 /// and titles, in timeline time. `None` when there is nothing to draw.
 /// `font(name)` gives a title font's file name and line height / letter size.
 pub fn script(project: &Project, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> Option<String> {
     let lines = lines(project);
-    let caps = if project.captions.show && !lines.is_empty() { ass(&lines, project.captions.style, size, Time::ZERO) } else { ass(&[], project.captions.style, size, Time::ZERO) };
+    let (look, height, anim) = (project.captions.look(), project.captions.style.height_from_bottom(), project.captions.anim);
+    let caps = ass_look(if project.captions.show { &lines } else { &[] }, look, height, anim, size, Time::ZERO);
     let tl = &project.timeline;
     let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter(|t| !t.is_caption || project.captions.show).filter_map(|t| Some((tl.title_start(t)?, t))).collect();
     if !caps.contains("Dialogue:") && titles.is_empty() {
@@ -873,6 +1354,41 @@ mod tests {
         assert_eq!(lines[1].end, Time::from_secs(2.05));
     }
 
+    /// A voiceover on its own sound row (A2) used to crash the app: its words
+    /// pointed past the end of the list of clip stretches.
+    #[test]
+    fn a_voiceover_on_a_sound_row_gets_captions_without_crashing() {
+        let mut p = Project::default();
+        let media = |p: &mut Project, name: &str, video: bool| {
+            p.add_media(MediaItem {
+                id: 0,
+                path: name.into(),
+                name: name.into(),
+                duration: Time::from_secs(10.0),
+                width: if video { 1920 } else { 0 },
+                height: if video { 1080 } else { 0 },
+                fps: if video { 30.0 } else { 0.0 },
+                has_video: video,
+                has_audio: !video,
+                vfr: false,
+                still: false,
+                codec: String::new(),
+            })
+        };
+        let (picture, vo) = (media(&mut p, "a.mp4", true), media(&mut p, "vo.wav", false));
+        let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
+        p.transcripts.insert(vo, vec![word("one", 0.5), word("two", 1.0), word("three", 1.5)]);
+        let a = p.timeline.append(picture, "a", Time::ZERO, Time::from_secs(2.0), Time::from_secs(10.0)).unwrap();
+        p.timeline.append(picture, "b", Time::from_secs(2.0), Time::from_secs(2.0), Time::from_secs(10.0)).unwrap();
+        // The voiceover sits on A2, starting 1 s in, across the cut at 2 s.
+        p.timeline.connect(a, Time::from_secs(1.0), vo, "vo", Time::ZERO, Time::from_secs(3.0), -1).unwrap();
+        let lines = lines(&p);
+        let said: Vec<&str> = lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.as_str())).collect();
+        assert_eq!(said, ["one", "two", "three"]);
+        // Its own clip decides where lines break, not the cut underneath it.
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
     #[test]
     fn captions_follow_the_edit() {
         let mut p = Project::default();
@@ -941,7 +1457,7 @@ mod tests {
     #[test]
     fn burned_in_captions_highlight_one_word_at_a_time() {
         let lines = build(say("one two three"), &[], (60, 1), &CaptionRules::default());
-        let script = ass(&lines, CaptionStyle::Outline, (1920, 1080), Time::ZERO);
+        let script = ass(&lines, CaptionStyle::Outline, CaptionAnim::None, (1920, 1080), Time::ZERO);
         assert!(script.contains("PlayResX: 1920"));
         // Section headers and styles must start their line, or libass skips them.
         for head in ["[V4+ Styles]", "[Events]", "Style: Cap,"] {
@@ -954,7 +1470,98 @@ mod tests {
         assert!(events[1].starts_with("Dialogue: 0,0:00:00.30,0:00:00.60,Cap"));
         assert!(events[1].ends_with(r"{\pos(960,918)}one {\c&H4AE1FF&}two{\c&HFFFFFF&} three"));
         // Rendering from 0.5 s on drops what is already over.
-        let later = ass(&lines, CaptionStyle::Outline, (1920, 1080), Time::from_secs(0.5));
+        let later = ass(&lines, CaptionStyle::Outline, CaptionAnim::None, (1920, 1080), Time::from_secs(0.5));
         assert_eq!(later.lines().filter(|l| l.starts_with("Dialogue")).count(), 2);
+    }
+
+    #[test]
+    fn speaking_pace_counts_talking_time_and_leaves_long_pauses_out() {
+        // 60 words of 0.3 s with 0.1 s between them: 23.9 s of talking.
+        let take = |pause_after: usize| -> Vec<Word> {
+            let mut t = 0.0;
+            (0..60)
+                .map(|i| {
+                    let w = Word { text: "w".into(), start: Time::from_secs(t), end: Time::from_secs(t + 0.3) };
+                    t += if i == pause_after { 3.3 } else { 0.4 };
+                    w
+                })
+                .collect()
+        };
+        let (wpm, words) = speaking_pace([take(usize::MAX).as_slice()]).unwrap();
+        assert_eq!(words, 60);
+        assert!((wpm - 150.6).abs() < 0.2, "{wpm}");
+        // A three-second pause to think doesn't make you slower (its usual
+        // short gap goes with it, so the pace is a touch higher).
+        let (with_pause, _) = speaking_pace([take(30).as_slice()]).unwrap();
+        assert!((with_pause - wpm).abs() < 1.0, "{with_pause} vs {wpm}");
+        // Too few words to say anything.
+        assert_eq!(speaking_pace([&take(0)[..20]]), None);
+    }
+
+    #[test]
+    fn animations_shape_the_spoken_word_and_end_where_they_started() {
+        // Every animation ends with the word normal size, on the line, solid.
+        for anim in CaptionAnim::ALL {
+            let w = anim.spoken_word(1.0, 2.0);
+            let settled = match anim {
+                CaptionAnim::Pop => 1.08,
+                CaptionAnim::Zoom => 1.32,
+                _ => 1.0,
+            };
+            assert!((w.size - settled).abs() < 1e-4 && w.lift.abs() < 1e-4 && (w.solid - 1.0).abs() < 1e-4 && w.white.abs() < 1e-4, "{anim:?}");
+        }
+        // A bounce is highest halfway and lands; a short word bounces quicker.
+        assert!((CaptionAnim::Bounce.spoken_word(0.12, 1.0).lift - BOUNCE_LIFT).abs() < 1e-4);
+        assert!(CaptionAnim::Bounce.spoken_word(0.24, 1.0).lift.abs() < 1e-4);
+        assert!((CaptionAnim::Bounce.spoken_word(0.05, 0.1).lift - BOUNCE_LIFT).abs() < 1e-4);
+        // Pop is biggest just after the word starts; Appear starts unseen.
+        assert!((CaptionAnim::Pop.spoken_word(0.08, 1.0).size - 1.18).abs() < 1e-4);
+        assert_eq!(CaptionAnim::Appear.spoken_word(0.0, 1.0).solid, 0.0);
+        // Rise starts below its place, Drop in above; Flash starts white.
+        assert!(CaptionAnim::Rise.spoken_word(0.0, 1.0).lift < 0.0);
+        assert!(CaptionAnim::DropIn.spoken_word(0.0, 1.0).lift > 0.0);
+        assert_eq!(CaptionAnim::Flash.spoken_word(0.0, 1.0).white, 1.0);
+    }
+
+    #[test]
+    fn burned_in_animations_write_their_moves() {
+        let lines = build(say("one two three"), &[], (60, 1), &CaptionRules::default());
+        let events = |anim| {
+            ass(&lines, CaptionStyle::Outline, anim, (1920, 1080), Time::ZERO)
+                .lines()
+                .filter(|l| l.starts_with("Dialogue"))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        // Pop grows the spoken word.
+        assert!(events(CaptionAnim::Pop)[1].contains(r"{\c&H4AE1FF&\t(0,80,\fscx118\fscy118)"));
+        // Appear hides the words not spoken yet.
+        let appear = events(CaptionAnim::Appear);
+        assert!(appear[0].ends_with(r"{\c&HFFFFFF&\alpha&HFF&}three{\c&HFFFFFF&\fscx100\fscy100\alpha&H00&}"));
+        // Bounce: each word holds still, hops up on a second layer, lands.
+        let bounce = events(CaptionAnim::Bounce);
+        assert!(bounce.iter().any(|e| e.starts_with("Dialogue: 1,") && e.contains(r"\move(960,918,960,894,0,120)")));
+        assert!(bounce.iter().any(|e| e.starts_with("Dialogue: 1,") && e.contains(r"\move(960,894,960,918,0,120)")));
+        // Rise comes up from below and fades in; the words after it wait.
+        let rise = events(CaptionAnim::Rise);
+        assert!(rise.iter().any(|e| e.starts_with("Dialogue: 1,") && e.contains(r"\move(960,965,960,918,0,180)") && e.contains(r"\alpha&HFF&\t(0,180,\alpha&H00&)")));
+        // Flash starts the spoken word white.
+        assert!(events(CaptionAnim::Flash)[1].contains(r"\c&HFFFFFF&\t(0,200,\c&H4AE1FF&)"));
+    }
+
+    #[test]
+    fn a_custom_style_is_used_when_picked_and_kept_in_range() {
+        let mut opts = CaptionOptions { style: CaptionStyle::Custom, ..Default::default() };
+        opts.custom = CustomLook { font: 3, size: 1.0, fill: [1, 2, 3], ..Default::default() };
+        let look = opts.look();
+        assert_eq!((look.font, look.fill, look.size), ("Impact", [1, 2, 3], 0.14));
+        // Any other style ignores it.
+        opts.style = CaptionStyle::Box;
+        assert_eq!(opts.look(), CaptionStyle::Box.look());
+        // Every preset has its own name.
+        let mut names: Vec<&str> = CaptionStyle::ALL.iter().map(|s| s.name()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), CaptionStyle::ALL.len());
     }
 }

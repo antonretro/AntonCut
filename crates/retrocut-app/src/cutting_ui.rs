@@ -34,6 +34,8 @@ pub struct State {
     /// The selection, in seconds of the file.
     a: f64,
     b: f64,
+    /// Additional selections held with Shift+drag.
+    extra_ranges: Vec<(f64, f64)>,
     /// Where the current drag on the strip began, in seconds.
     drag_from: Option<f64>,
     name: String,
@@ -49,7 +51,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { media: None, a: 0.0, b: 0.0, drag_from: None, name: String::new(), still: None, asked: None, loading: false, tx, rx }
+        State { media: None, a: 0.0, b: 0.0, extra_ranges: Vec::new(), drag_from: None, name: String::new(), still: None, asked: None, loading: false, tx, rx }
     }
 }
 
@@ -286,19 +288,33 @@ impl App {
                     let s = &mut self.h.cutting;
                     s.media = Some(id);
                     (s.a, s.b) = fit_range(0.0, FIRST_PICK, length);
+                    s.extra_ranges.clear();
                     s.drag_from = None;
                 }
                 Act::Keep => {
                     let s = &self.h.cutting;
                     let Some(media) = s.media else { continue };
-                    match self.project.add_piece(media, Time::from_secs(s.a), Time::from_secs(s.b), &s.name) {
-                        Some(id) => {
-                            self.dirty = true;
-                            let name = self.project.pieces.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
-                            self.status = format!("Kept \"{name}\" on the board.");
-                            self.h.cutting.name.clear();
+                    let mut ranges = s.extra_ranges.clone();
+                    ranges.push((s.a, s.b));
+                    let base_name = s.name.clone();
+                    let mut kept = Vec::new();
+                    for (ra, rb) in ranges {
+                        if let Some(id) = self.project.add_piece(media, Time::from_secs(ra), Time::from_secs(rb), &base_name) {
+                            kept.push(id);
                         }
-                        None => self.status = "That piece has nothing in it: move Out after In.".into(),
+                    }
+                    if kept.is_empty() {
+                        self.status = "That piece has nothing in it: move Out after In.".into();
+                    } else {
+                        self.dirty = true;
+                        if kept.len() == 1 {
+                            let name = self.project.pieces.iter().find(|p| p.id == kept[0]).map(|p| p.name.clone()).unwrap_or_default();
+                            self.status = format!("Kept \"{name}\" on the board.");
+                        } else {
+                            self.status = format!("Kept {} pieces on the board.", kept.len());
+                        }
+                        self.h.cutting.extra_ranges.clear();
+                        self.h.cutting.name.clear();
                     }
                 }
                 Act::Drop(id) => {
@@ -347,8 +363,16 @@ impl App {
         ui.add_space(4.0);
 
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), STRIP_H), Sense::click_and_drag());
+        let shift = ui.input(|i| i.modifiers.shift);
         let s = &mut self.h.cutting;
         if response.drag_started() {
+            if shift {
+                if s.b > s.a + MIN_PIECE {
+                    s.extra_ranges.push((s.a, s.b));
+                }
+            } else {
+                s.extra_ranges.clear();
+            }
             let from = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos());
             s.drag_from = from.map(|pos| secs_at(pos.x, rect.left(), rect.width(), length));
         }
@@ -362,18 +386,30 @@ impl App {
             s.drag_from = None;
         }
         let (a, b) = (s.a, s.b);
+        let extra = s.extra_ranges.clone();
 
         let p = ui.painter_at(rect);
         self.paint_cutting_strip(&p, rect, id, length);
-        let (xa, xb) = (x_at(a, rect.left(), rect.width(), length), x_at(b, rect.left(), rect.width(), length));
         let shade = Color32::from_black_alpha(160);
-        p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(xa, rect.bottom())), 0.0, shade);
-        p.rect_filled(Rect::from_min_max(Pos2::new(xb, rect.top()), rect.max), 0.0, shade);
+        if extra.is_empty() {
+            let (xa, xb) = (x_at(a, rect.left(), rect.width(), length), x_at(b, rect.left(), rect.width(), length));
+            p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(xa, rect.bottom())), 0.0, shade);
+            p.rect_filled(Rect::from_min_max(Pos2::new(xb, rect.top()), rect.max), 0.0, shade);
+        } else {
+            p.rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+            for (ea, eb) in &extra {
+                let (xa, xb) = (x_at(*ea, rect.left(), rect.width(), length), x_at(*eb, rect.left(), rect.width(), length));
+                let band = Rect::from_min_max(Pos2::new(xa, rect.top()), Pos2::new(xb, rect.bottom()));
+                p.rect_filled(band, 0.0, accent().gamma_multiply(0.16));
+                p.rect_stroke(band, 0.0_f32, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
+            }
+        }
+        let (xa, xb) = (x_at(a, rect.left(), rect.width(), length), x_at(b, rect.left(), rect.width(), length));
         let band = Rect::from_min_max(Pos2::new(xa, rect.top()), Pos2::new(xb, rect.bottom()));
         p.rect_filled(band, 0.0, accent().gamma_multiply(0.12));
         p.rect_stroke(band, 0.0_f32, Stroke::new(2.0_f32, accent()), StrokeKind::Inside);
         let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        response.on_hover_text("Drag across the recording to pick the part you want");
+        response.on_hover_text("Drag across the recording to pick the part you want (hold Shift + drag to pick multiple parts)");
 
         ui.add_space(8.0);
         ui.horizontal_top(|ui| {
@@ -411,7 +447,12 @@ impl App {
                 let field = ui.add(egui::TextEdit::singleline(&mut s.name).hint_text("A name for this piece (optional)").desired_width(260.0));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(4.0);
-                if ui.add(egui::Button::new(egui::RichText::new("Keep this piece").color(Color32::BLACK)).fill(accent())).on_hover_text("Adds the picked part to the board below").clicked() || enter {
+                let keep_label = if s.extra_ranges.is_empty() {
+                    "Keep this piece".to_string()
+                } else {
+                    format!("Keep {} pieces", s.extra_ranges.len() + 1)
+                };
+                if ui.add(egui::Button::new(egui::RichText::new(keep_label).color(Color32::BLACK)).fill(accent())).on_hover_text("Adds the picked part(s) to the board below").clicked() || enter {
                     acts.push(Act::Keep);
                 }
                 if ui.button("Wrong footage, remove it").on_hover_text("Takes this whole recording out of the project. The file on your drive is not deleted.").clicked() {

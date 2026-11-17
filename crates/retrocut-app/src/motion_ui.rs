@@ -855,17 +855,20 @@ impl App {
         if let Some(target_bg) = new_bg {
             let new_media_id = self.add_background(target_bg);
             let new_name = target_bg.name();
-            if let Some(c) = self.project.timeline.clips.iter_mut().find(|c| c.id == id) {
-                c.media = new_media_id;
-                c.name = new_name;
-                self.rev += 1;
-                self.dirty = true;
-            } else if let Some(c) = self.project.timeline.connected.iter_mut().find(|c| c.id == id) {
-                c.media = new_media_id;
-                c.name = new_name;
-                self.rev += 1;
-                self.dirty = true;
-            }
+            // Through `edit`, so it is one undo step: without that, the next
+            // Undo went back past it and took the edit before it too.
+            self.edit("Changed the background", |t| {
+                if let Some(c) = t.clips.iter_mut().find(|c| c.id == id) {
+                    c.media = new_media_id;
+                    c.name = new_name.into();
+                } else if let Some(c) = t.connected.iter_mut().find(|c| c.id == id) {
+                    c.media = new_media_id;
+                    c.name = new_name.into();
+                } else {
+                    return Err(retrocut_core::timeline::EditError::NoSuchClip(id));
+                }
+                Ok(())
+            });
         }
     }
 }
@@ -990,6 +993,20 @@ fn motion_transform(ui: &mut egui::Ui, m: &mut Motion, local: Time, on_page: boo
             if ui.add(egui::Slider::new(&mut s, 2.0..=300.0).suffix(" %").logarithmic(true)).changed() {
                 v.scale = s / 100.0;
             }
+        });
+        crate::theme::prop_row(ui, "Stretch", (v.stretch - d.stretch).abs() > 1e-4, |ui| {
+            ui.horizontal(|ui| {
+                let mut st = v.stretch * 100.0;
+                if ui.add(egui::Slider::new(&mut st, 25.0..=400.0).suffix(" %").logarithmic(true))
+                    .on_hover_text("Stretches height relative to width (100% = original shape; <100% = wider, >100% = taller)")
+                    .changed()
+                {
+                    v.stretch = st / 100.0;
+                }
+                if (v.stretch - 1.0).abs() > 1e-4 && ui.small_button("1:1").on_hover_text("Reset stretch to 100%").clicked() {
+                    v.stretch = 1.0;
+                }
+            });
         });
         crate::theme::prop_row(ui, "Turn", v.rotation != d.rotation, |ui| {
             // Quarter turns are what you want nearly every time (a phone

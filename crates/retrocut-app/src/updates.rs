@@ -21,6 +21,24 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.1",
+        &[
+            "Caption animations: Pop, Bounce, Appear, Pop in, Zoom, Rise, Drop in and Flash, in the Captions tab and on the Captions page. They look the same in the exported video.",
+            "Caption styles: 30 to pick from, and a Custom style of your own (font, colours, size, outline or box, shadow), saved with the project.",
+            "The Captions tab beside Media, Titles and Effects: drag a style onto a clip with sound, the timeline or the viewer.",
+            "Captions: pick which audio files to transcribe, and captions on a voiceover row follow that clip, not the cuts under it.",
+            "Take Picker is on the right-click menu. Cutting takes from a voiceover closes the gaps and glues what is left into one block; sound tied to its video is cut with the video, so it stays in sync.",
+            "The Script page times your script at your own speaking pace, learned from your captioned recordings.",
+            "Transitions on a clip with nothing beside it, and on overlay and background rows. A cross dissolve on a see-through picture now fades it out instead of darkening the picture or what is behind it.",
+            "While you drag a file over the timeline, a note says what letting go will do.",
+            "Undo and Redo say what they took back or put back.",
+            "Delete audio only works on every selected clip. Portrait phone footage is no longer stretched, and the Motion panel has a Stretch control.",
+            "Cutting Board: hold Shift and drag to pick several pieces at once.",
+            "The start-up tune is quieter, with Quiet, Normal or Off in Preferences.",
+            "Projects are now saved as .acproj. Old .rcproj projects still open; a copy is saved as .acproj and the original is left as it was.",
+        ],
+    ),
+    (
         "0.3.0",
         &[
             "Blade: press B and the mouse becomes the blade, with a red line where the cut will land. Click a clip to cut it; B again or Esc puts it away. Ctrl+B cuts at the playhead.",

@@ -23,9 +23,9 @@ struct Server {
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
-    ("new_project", "Start an empty project. Give a path to save it straight away (.rcproj).", &["name?:string", "path?:string"]),
-    ("open_project", "Open a .rcproj project file.", &["path:string"]),
-    ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new AntonCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .rcproj.", &["project:string", "timeline?:string", "path?:string"]),
+    ("new_project", "Start an empty project. Give a path to save it straight away (.acproj).", &["name?:string", "path?:string"]),
+    ("open_project", "Open an .acproj or .rcproj project file.", &["path:string"]),
+    ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new AntonCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .acproj.", &["project:string", "timeline?:string", "path?:string"]),
     ("list_resolve_projects", "The DaVinci Resolve projects on this PC, with their timelines when a name filter is given.", &["filter?:string"]),
     ("save_project", "Save the project. A path is needed the first time.", &["path?:string"]),
     ("project_info", "Name, file, formats, backdrop, imported media (with ids) and timeline length.", &[]),
@@ -69,6 +69,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
     ("edit_caption", "Fix the words of one caption line (index from list_captions).", &["index:number", "text:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
+    ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
     ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: \"x264\" (default) or \"nvenc\".", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
@@ -1166,6 +1168,11 @@ impl Server {
                 let body = if vtt { retrocut_core::captions::vtt(&blocks) } else { retrocut_core::captions::srt(&blocks) };
                 std::fs::write(&out, body).map_err(|e| e.to_string())?;
                 text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
+            }
+            "get_script" => text(json!({ "script": self.project.script })),
+            "set_script" => {
+                self.project.script = string(a, "text")?;
+                self.changed(format!("Script updated ({} chars)", self.project.script.len()))
             }
             other => Err(format!("unknown tool {other}")),
         }

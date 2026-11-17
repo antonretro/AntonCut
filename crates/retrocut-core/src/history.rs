@@ -39,6 +39,16 @@ impl<T: Clone> History<T> {
         self.redo.clear();
     }
 
+    /// The name of the step Undo would take back, if there is one.
+    pub fn undo_name(&self) -> Option<&str> {
+        self.undo.last().map(|(_, n)| n.as_str())
+    }
+
+    /// The name of the step Redo would put back, if there is one.
+    pub fn redo_name(&self) -> Option<&str> {
+        self.redo.last().map(|(_, n)| n.as_str())
+    }
+
     pub fn undo(&mut self, current: &mut T) -> bool {
         match self.undo.pop() {
             Some((prev, name)) => {

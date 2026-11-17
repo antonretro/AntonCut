@@ -18,7 +18,7 @@ mod player;
 pub mod quality;
 pub mod record;
 
-pub use plan::{plan, AudioSeg, Blend, Overlay, Plan, VideoSeg, VideoSource};
+pub use plan::{plan, AudioSeg, Blend, Overlay, OverlayBlend, Plan, VideoSeg, VideoSource};
 pub use player::{Frame, Player, Wake};
 
 /// Preview frames are scaled down to fit this size. Small (retro) sources are

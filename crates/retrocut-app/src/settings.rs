@@ -40,6 +40,14 @@ pub struct Settings {
     /// Don't save changes by themselves while working (the last changes are
     /// still saved when the window closes). Named so `false` is the default.
     pub no_autosave: bool,
+    /// How loud the start-up tune is: 0 quiet, 1 as made, 2 off. Quiet is
+    /// the default because the tune at full level startled people.
+    pub startup_sound: u8,
+    /// How fast you talk, in words a minute, measured from your captioned
+    /// recordings (see `captions::speaking_pace`), and how many words it was
+    /// measured on. Times scripts in projects you haven't recorded for yet.
+    pub speaking_pace: Option<f32>,
+    pub pace_words: u32,
     /// The accent colour picked in Preferences; `None` is Anton Retro red.
     pub accent: Option<[u8; 3]>,
     /// The folder the last video was exported to; the Ship page starts there.

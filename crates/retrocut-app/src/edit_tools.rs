@@ -109,6 +109,7 @@ impl App {
 
     pub(crate) fn select_at_playhead(&mut self) {
         if let Some(span) = self.project.timeline.span_at(self.playhead) {
+            self.tracks.multi.clear();
             self.selected = Some(span.id);
             self.status = "Selected clip at playhead".into();
         }
@@ -127,7 +128,13 @@ impl App {
         if let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) {
             self.s.from = Some(first);
             self.selected = Some(last);
-            self.status = format!("Selected {} clip(s) forward", ids.len());
+            // Every clip from the playhead on, on every row, is the selection
+            // (an older box selection used to stay and be what Delete took).
+            let tl = &self.project.timeline;
+            let mut all = ids;
+            all.extend(tl.connected.iter().filter(|c| tl.connected_start(c).is_some_and(|s| s + c.duration > at)).map(|c| c.id));
+            self.status = format!("Selected {} clip(s) forward", all.len());
+            self.tracks.multi = all;
         }
     }
 

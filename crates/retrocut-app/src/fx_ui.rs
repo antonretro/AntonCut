@@ -376,7 +376,7 @@ impl App {
         if self.fx.before.is_some() && !ctx.is_using_pointer() && !ctx.wants_keyboard_input() {
             if let Some(before) = self.fx.before.take() {
                 if before != self.project.timeline {
-                    self.history.record(before);
+                    self.history.record_named(before, "Changed an effect");
                     self.status = "Changed an effect".into();
                 }
             }

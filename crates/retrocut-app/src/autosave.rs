@@ -70,15 +70,21 @@ fn is_inside_versions(project: &Path) -> bool {
     project.parent().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().ends_with(" versions"))
 }
 
-/// `<name> 2026-11-13 14-05.rcproj` for a project named `name`.
-fn is_version_of(file: &str, name: &str) -> bool {
-    let Some(rest) = file.strip_prefix(name).and_then(|r| r.strip_prefix(' ')).and_then(|r| r.strip_suffix(".rcproj")) else { return false };
+/// `<name> 2026-11-13 14-05.acproj` (or legacy `.rcproj`) for a project named `name`.
+fn version_stamp<'a>(file: &'a str, name: &str) -> Option<&'a str> {
+    let tail = file.strip_prefix(name)?.strip_prefix(' ')?;
+    let rest = tail.strip_suffix(".acproj").or_else(|| tail.strip_suffix(".rcproj"))?;
     // "dddd-dd-dd dd-dd"
-    rest.len() == 16 && rest.chars().enumerate().all(|(i, c)| match i {
+    let valid = rest.len() == 16 && rest.chars().enumerate().all(|(i, c)| match i {
         4 | 7 | 13 => c == '-',
         10 => c == ' ',
         _ => c.is_ascii_digit(),
-    })
+    });
+    valid.then_some(rest)
+}
+
+fn is_version_of(file: &str, name: &str) -> bool {
+    version_stamp(file, name).is_some()
 }
 
 /// The versions to delete so only the newest `keep` remain. The time is in
@@ -99,10 +105,7 @@ pub(crate) fn list_versions(project: &Path) -> Vec<(PathBuf, String, u64)> {
         .flatten()
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().into_owned();
-            if !is_version_of(&file, &name) {
-                return None;
-            }
-            let when = file[name.len() + 1..file.len() - ".rcproj".len()].to_string();
+            let when = version_stamp(&file, &name)?.to_string();
             Some((e.path(), when, e.metadata().map_or(0, |m| m.len())))
         })
         .collect();
@@ -125,19 +128,19 @@ fn file_name(project: &str) -> String {
     if clean.is_empty() { "Untitled".into() } else { clean }
 }
 
-/// The first of `name.rcproj`, `name 2.rcproj`, `name 3.rcproj`... that
+/// The first of `name.acproj`, `name 2.acproj`, `name 3.acproj`... that
 /// isn't taken in `dir`.
 fn free_path(dir: &Path, name: &str) -> PathBuf {
     let name = file_name(name);
     (1..)
-        .map(|n| dir.join(if n == 1 { format!("{name}.rcproj") } else { format!("{name} {n}.rcproj") }))
+        .map(|n| dir.join(if n == 1 { format!("{name}.acproj") } else { format!("{name} {n}.acproj") }))
         .find(|p| !p.exists())
         .expect("some number is free")
 }
 
 /// Where the version from before this session's first save is kept.
 fn backup_path(project: &Path) -> PathBuf {
-    project.with_extension("backup.rcproj")
+    project.with_extension("backup.acproj")
 }
 
 /// The folder new projects are saved in.
@@ -191,7 +194,7 @@ pub(crate) fn keep_version_of(path: &Path) {
         return;
     }
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    if std::fs::copy(path, dir.join(format!("{name} {}.rcproj", stamp_now()))).is_err() {
+    if std::fs::copy(path, dir.join(format!("{name} {}.acproj", stamp_now()))).is_err() {
         return;
     }
     let names: Vec<String> = list_versions(path).into_iter().filter_map(|(p, ..)| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
@@ -375,12 +378,12 @@ mod tests {
         assert_eq!(file_name("a/b\\c."), "a b c");
         let dir = std::env::temp_dir().join(format!("antoncut-autosave-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled.rcproj"));
-        std::fs::write(dir.join("Untitled.rcproj"), "x").unwrap();
-        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled 2.rcproj"));
-        std::fs::write(dir.join("Untitled 2.rcproj"), "x").unwrap();
-        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled 3.rcproj"));
-        assert_eq!(backup_path(&dir.join("Top 10.rcproj")), dir.join("Top 10.backup.rcproj"));
+        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled.acproj"));
+        std::fs::write(dir.join("Untitled.acproj"), "x").unwrap();
+        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled 2.acproj"));
+        std::fs::write(dir.join("Untitled 2.acproj"), "x").unwrap();
+        assert_eq!(free_path(&dir, "Untitled"), dir.join("Untitled 3.acproj"));
+        assert_eq!(backup_path(&dir.join("Top 10.acproj")), dir.join("Top 10.backup.acproj"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -403,13 +406,14 @@ mod tests {
         assert_eq!(stamp(secs, 0), "2026-11-13 14-05");
         assert_eq!(stamp(secs, 60), "2026-11-13 15-05");
         assert_eq!(stamp(secs, -15 * 60), "2026-11-12 23-05");
+        assert!(is_version_of("My vid 2026-11-13 14-05.acproj", "My vid"));
         assert!(is_version_of("My vid 2026-11-13 14-05.rcproj", "My vid"));
-        assert!(!is_version_of("My vid 2.rcproj", "My vid"));
-        assert!(!is_version_of("My video 2026-11-13 14-05.rcproj", "My vid"));
+        assert!(!is_version_of("My vid 2.acproj", "My vid"));
+        assert!(!is_version_of("My video 2026-11-13 14-05.acproj", "My vid"));
         assert_eq!(readable("2026-11-13 14-05"), "2026-11-13 14:05");
-        let p = Path::new("C:/p/My vid.rcproj");
+        let p = Path::new("C:/p/My vid.acproj");
         assert_eq!(versions_dir(p), Path::new("C:/p").join("My vid versions"));
-        assert!(is_inside_versions(&versions_dir(p).join("My vid 2026-11-13 14-05.rcproj")));
+        assert!(is_inside_versions(&versions_dir(p).join("My vid 2026-11-13 14-05.acproj")));
         assert!(!is_inside_versions(p));
     }
 

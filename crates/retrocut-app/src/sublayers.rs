@@ -443,7 +443,12 @@ impl App {
     }
 
     pub(crate) fn track_hidden(&self, track: Track) -> bool {
-        matches!(track, Track::Connected(l) if self.project.lane_hidden(l))
+        match track {
+            Track::Connected(l) => self.project.lane_hidden(l),
+            Track::Bg(n) => self.project.lane_hidden(retrocut_core::timeline::bg_lane(n)),
+            Track::Title(_) => self.project.tracks.get(&track.short_name()).is_some_and(|s| s.hidden),
+            _ => false,
+        }
     }
 
     /// Whether a clip sits on a locked track. A main-track clip is locked

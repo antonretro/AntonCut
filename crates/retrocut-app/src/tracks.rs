@@ -933,109 +933,10 @@ impl App {
                     done = true;
                 }
                 let sel_count = self.tracks.multi.len();
-                let in_link = !self.project.timeline.link_peers(id).is_empty()
-                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
                 ui.separator();
-                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
-                    .on_disabled_hover_text("Select 2 or more clips/titles (Box select or Shift+Click) to glue them together")
-                    .clicked()
-                {
-                    let ids = self.tracks.multi.clone();
-                    self.edit("Linked selected clips", |t| {
-                        t.link_selection(&ids);
-                        Ok(())
-                    });
-                    self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
-                    done = true;
-                }
-                if in_link && ui.button("Unlink / Unglue").clicked() {
-                    let mut ids = self.tracks.multi.clone();
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    self.edit("Unlinked clips", |t| {
-                        t.unlink_selection(&ids);
-                        Ok(())
-                    });
-                    done = true;
-                }
+                done |= self.link_and_preset_menu(ui, id);
                 ui.separator();
-                if ui.button("★ Save as Element Preset...").clicked() {
-                    self.open_save_preset_modal(id);
-                    done = true;
-                }
-                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                        self.enter_preset_editor(&pid);
-                        done = true;
-                    }
-                }
-                let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
-                if is_conn_freeze {
-                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
-                        let max_len = Time::from_secs(24.0 * 3600.0);
-                        for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
-                            if ui.button(format!("{secs:.0}s")).clicked() {
-                                self.edit(&format!("Freeze duration {secs:.0}s"), |t| {
-                                    let cur = t.connected.iter().find(|c| c.id == id).map(|c| c.duration).unwrap_or(Time::ZERO);
-                                    t.trim_connected_end(id, Time::from_secs(secs) - cur, max_len)
-                                });
-                                done = true;
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("+1.0s longer").clicked() {
-                            self.edit("Extended freeze (+1s)", |t| t.trim_connected_end(id, Time::from_secs(1.0), max_len));
-                            done = true;
-                        }
-                        if ui.button("-0.5s shorter").clicked() {
-                            self.edit("Shortened freeze (-0.5s)", |t| t.trim_connected_end(id, Time::from_secs(-0.5), max_len));
-                            done = true;
-                        }
-                    });
-                }
-                if ui.button("Delete   Del").clicked() {
-                    self.delete_selected();
-                    done = true;
-                }
-                let sel_count = self.tracks.multi.len();
-                let in_link = !self.project.timeline.link_peers(id).is_empty()
-                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
-                ui.separator();
-                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
-                    .on_disabled_hover_text("Select 2 or more clips (Box select or Shift+Click) to glue them together")
-                    .clicked()
-                {
-                    let ids = self.tracks.multi.clone();
-                    self.edit("Linked selected clips", |t| {
-                        t.link_selection(&ids);
-                        Ok(())
-                    });
-                    self.status = format!("Linked {} clips — moving any of them moves them together", ids.len());
-                    done = true;
-                }
-                if in_link && ui.button("Unlink / Unglue").clicked() {
-                    let mut ids = self.tracks.multi.clone();
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    self.edit("Unlinked clips", |t| {
-                        t.unlink_selection(&ids);
-                        Ok(())
-                    });
-                    done = true;
-                }
-                ui.separator();
-                if ui.button("★ Save as Element Preset...").clicked() {
-                    self.open_save_preset_modal(id);
-                    done = true;
-                }
-                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                        self.enter_preset_editor(&pid);
-                        done = true;
-                    }
-                }
                 if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
                     self.compound_selection();
                     done = true;
@@ -1050,8 +951,15 @@ impl App {
                         self.detach_audio_to_lane(id, -1);
                         done = true;
                     }
-                    if ui.button("Delete audio only (keep video)").on_hover_text("Removes A1 sound from this clip without deleting its video").clicked() {
-                        self.delete_storyline_audio(id);
+                }
+                if can_detach || multi_audio {
+                    let label = if multi_audio {
+                        format!("Delete audio only ({sel_count} selected, keep video)")
+                    } else {
+                        "Delete audio only (keep video)".to_string()
+                    };
+                    if ui.button(label).on_hover_text("Removes sound from the selected clip(s) without deleting their video").clicked() {
+                        self.delete_audio_only(id);
                         done = true;
                     }
                 }
@@ -1079,16 +987,9 @@ impl App {
                         }
                     });
                 }
-                ui.separator();
-                if ui.button("★ Save as Element Preset...").clicked() {
-                    self.open_save_preset_modal(id);
+                if ui.button("Delete   Del").clicked() {
+                    self.delete_selected();
                     done = true;
-                }
-                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                        self.enter_preset_editor(&pid);
-                        done = true;
-                    }
                 }
                 ui.separator();
                 let cut = self.project.timeline.cut_near(at).map(|(clip, _)| clip);
@@ -1190,43 +1091,10 @@ impl App {
                     }
                     done = true;
                 }
-                let in_link = !self.project.timeline.link_peers(id).is_empty()
-                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
                 ui.separator();
-                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
-                    .on_disabled_hover_text("Select 2 or more clips/titles (Box select or Shift+Click) to glue them together")
-                    .clicked()
-                {
-                    let ids = self.tracks.multi.clone();
-                    self.edit("Linked selected clips", |t| {
-                        t.link_selection(&ids);
-                        Ok(())
-                    });
-                    self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
-                    done = true;
-                }
-                if in_link && ui.button("Unlink / Unglue").clicked() {
-                    let mut ids = self.tracks.multi.clone();
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    self.edit("Unlinked clips", |t| {
-                        t.unlink_selection(&ids);
-                        Ok(())
-                    });
-                    done = true;
-                }
+                done |= self.link_and_preset_menu(ui, id);
                 ui.separator();
-                if ui.button("★ Save as Element Preset...").clicked() {
-                    self.open_save_preset_modal(id);
-                    done = true;
-                }
-                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                        self.enter_preset_editor(&pid);
-                        done = true;
-                    }
-                }
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
                     ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
@@ -1266,44 +1134,7 @@ impl App {
                     self.delete_selected();
                     done = true;
                 }
-                let sel_count = self.tracks.multi.len();
-                let in_link = !self.project.timeline.link_peers(id).is_empty()
-                    || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
                 ui.separator();
-                if ui.add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
-                    .on_disabled_hover_text("Select 2 or more clips (Box select or Shift+Click) to glue them together")
-                    .clicked()
-                {
-                    let ids = self.tracks.multi.clone();
-                    self.edit("Linked selected clips", |t| {
-                        t.link_selection(&ids);
-                        Ok(())
-                    });
-                    self.status = format!("Linked {} clips — moving any of them moves them together", ids.len());
-                    done = true;
-                }
-                if in_link && ui.button("Unlink / Unglue").clicked() {
-                    let mut ids = self.tracks.multi.clone();
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                    self.edit("Unlinked clips", |t| {
-                        t.unlink_selection(&ids);
-                        Ok(())
-                    });
-                    done = true;
-                }
-                ui.separator();
-                if ui.button("★ Save as Element Preset...").clicked() {
-                    self.open_save_preset_modal(id);
-                    done = true;
-                }
-                if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                    if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                        self.enter_preset_editor(&pid);
-                        done = true;
-                    }
-                }
                 if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
                     self.compound_selection();
                     done = true;
@@ -1316,12 +1147,19 @@ impl App {
                     .find(|c| c.id == id)
                     .is_some_and(|c| c.lane > 0 && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio));
                 if can_detach_conn {
-                    if ui.button("Unlink / Detach audio   Ctrl+Alt+L").on_hover_text("Separates this video's sound into an independent audio clip so you can move, trim, or delete it on its own").clicked() {
+                    if ui.button("Unlink / Detach audio").on_hover_text("Separates this video's sound into an independent audio clip so you can move, trim, or delete it on its own").clicked() {
                         self.detach_connected_audio(id, None, None);
                         done = true;
                     }
-                    if ui.button("Delete audio only (keep video)").on_hover_text("Removes the audio from this video clip while keeping the video").clicked() {
-                        self.delete_connected_audio(id);
+                }
+                if can_detach_conn || multi_audio {
+                    let label = if multi_audio {
+                        format!("Delete audio only ({sel_count} selected, keep video)")
+                    } else {
+                        "Delete audio only (keep video)".to_string()
+                    };
+                    if ui.button(label).on_hover_text("Removes the audio from the selected video clip(s) while keeping the video").clicked() {
+                        self.delete_audio_only(id);
                         done = true;
                     }
                 }
@@ -1416,6 +1254,49 @@ impl App {
             self.tracks.menu = None;
             ui.close_menu();
         }
+    }
+
+    fn link_and_preset_menu(&mut self, ui: &mut egui::Ui, id: ClipId) -> bool {
+        let mut done = false;
+        let sel_count = self.tracks.multi.len();
+        let in_link = !self.project.timeline.link_peers(id).is_empty()
+            || self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+        if ui
+            .add_enabled(sel_count >= 2, egui::Button::new(format!("🔗 Link / Glue Selected ({sel_count})   Ctrl+Alt+L")))
+            .on_disabled_hover_text("Select 2 or more clips/titles (Box select or Shift+Click) to glue them together")
+            .clicked()
+        {
+            let ids = self.tracks.multi.clone();
+            self.edit("Linked selected clips", |t| {
+                t.link_selection(&ids);
+                Ok(())
+            });
+            self.status = format!("Linked {} items — moving any of them moves them together", ids.len());
+            done = true;
+        }
+        if in_link && ui.button("Unlink / Unglue").clicked() {
+            let mut ids = self.tracks.multi.clone();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            self.edit("Unlinked clips", |t| {
+                t.unlink_selection(&ids);
+                Ok(())
+            });
+            done = true;
+        }
+        ui.separator();
+        if ui.button("★ Save as Element Preset...").clicked() {
+            self.open_save_preset_modal(id);
+            done = true;
+        }
+        if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+            if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
+                self.enter_preset_editor(&pid);
+                done = true;
+            }
+        }
+        done
     }
 }
 

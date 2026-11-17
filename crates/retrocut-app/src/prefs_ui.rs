@@ -257,6 +257,27 @@ impl App {
                 self.x.settings.save();
             }
         });
+        ui.add_space(10.0);
+        heading(ui, "AI Assistant (MCP)");
+        ui.label(egui::RichText::new("Paste into your AI client's mcpServers config so it can edit projects with AntonCut.").color(DIM));
+        if ui.button("Copy MCP config").clicked() {
+            let exe = std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "AntonCut.exe".into());
+            let json = serde_json::json!({
+                "mcpServers": {
+                    "antoncut": {
+                        "command": exe,
+                        "args": ["--mcp"]
+                    }
+                }
+            });
+            if let Ok(text) = serde_json::to_string_pretty(&json) {
+                ui.ctx().copy_text(text);
+                self.status = "Copied MCP config to clipboard".into();
+            }
+        }
     }
 
     fn prefs_saving(&mut self, ui: &mut egui::Ui) {
@@ -267,6 +288,23 @@ impl App {
             self.x.settings.no_autosave = !auto;
             self.x.settings.save();
         }
+        ui.add_space(8.0);
+        heading(ui, "Start-up sound");
+        let names = ["Quiet", "Normal", "Off"];
+        let mut pick = usize::from(self.x.settings.startup_sound.min(2));
+        egui::ComboBox::from_id_salt("startup-sound").selected_text(names[pick]).show_ui(ui, |ui| {
+            for (i, name) in names.iter().enumerate() {
+                ui.selectable_value(&mut pick, i, *name);
+            }
+        });
+        if pick != usize::from(self.x.settings.startup_sound.min(2)) {
+            self.x.settings.startup_sound = pick as u8;
+            self.x.settings.save();
+            // Let them hear the new level straight away.
+            retrocut_playback::audio::play_startup_jingle(self.startup_gain());
+        }
+        ui.add_space(8.0);
+        heading(ui, "Projects folder");
         let folder = crate::autosave::projects_folder().map(|f| f.display().to_string()).unwrap_or_else(|| "Your Documents folder".into());
         ui.label(egui::RichText::new("New projects are saved in").color(DIM));
         ui.label(folder);

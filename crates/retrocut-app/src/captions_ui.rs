@@ -4,7 +4,7 @@
 use crate::{strip, App, accent, BG0, BG1, BG2, DIM, TEXT};
 use eframe::egui::{self, text::LayoutJob, Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, TextFormat, Vec2};
 use retrocut_core::captions::{self, Line};
-use retrocut_core::{CaptionRules, CaptionStyle, MediaId, Time, Word};
+use retrocut_core::{CaptionAnim, CaptionRules, CaptionStyle, MediaId, Time, Word};
 use retrocut_media::transcribe::{transcribe_with_status, Heard};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -19,8 +19,14 @@ enum Msg {
     Done,
 }
 
+/// A caption style picked up from the Captions tab, to drop on a clip,
+/// the timeline or the viewer.
+pub struct StyleDrag(pub CaptionStyle);
+
 #[derive(Default)]
 pub struct State {
+    /// Show the Captions tab instead of the media pool.
+    pub(crate) browsing: bool,
     lines: Vec<Line>,
     /// The timeline revision `lines` was worked out for.
     lines_rev: Option<u64>,
@@ -34,6 +40,10 @@ pub struct State {
     editing: Option<(usize, String)>,
     /// What Take Picker found, while its list is open (see `takes_ui.rs`).
     pub(crate) takes: Option<Vec<retrocut_core::takes::Phrase>>,
+    /// Speech sources currently checked for transcription on the Captions page.
+    selected_sources: std::collections::HashSet<MediaId>,
+    /// Speech sources already seen so newly added files default to checked once.
+    known_sources: std::collections::HashSet<MediaId>,
 }
 
 /// Load the caption fonts from Windows. Without them the app's own font is
@@ -74,8 +84,9 @@ impl App {
     }
 
     /// The caption lines as they are now (call `refresh_captions` first).
+    /// The caption lines, for snapping to; none while captions are off.
     pub(crate) fn caption_lines(&self) -> &[Line] {
-        &self.c.lines
+        if self.project.captions.show { &self.c.lines } else { &[] }
     }
 
     /// Draw the caption for the playhead over the viewer's picture, the same
@@ -86,45 +97,296 @@ impl App {
         }
         let t = self.playhead;
         let Some(line) = self.c.lines.iter().find(|l| t >= l.start && t < l.end) else { return };
-        let look = self.project.captions.style.look();
-        let letter = look.size * canvas.width();
-        let family = if look.font.starts_with("Arial Rounded") { "captions-round" } else { "captions" };
-        // egui sizes a font by its letter size, so no line-height factor here.
-        let caption_family = if self.project.captions.style == captions::CaptionStyle::ThreeDsPhone {
-            crate::fonts::family(look.font)
-        } else {
-            FontFamily::Name(family.into())
-        };
-        let font = FontId::new(letter, caption_family);
+        let style = self.project.captions.style;
+        let look = self.project.captions.look();
+        let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
+        let centre = Pos2::new(canvas.center().x, canvas.bottom() - style.height_from_bottom() * canvas.height());
         let on = line.spoken_at(t);
-        let mut job = LayoutJob::default();
-        for (i, w) in line.words.iter().enumerate() {
-            let colour = if Some(i) == on { rgb(look.highlight) } else { rgb(look.fill) };
-            let text = if i > 0 { format!(" {}", w.text) } else { w.text.clone() };
-            job.append(&text, 0.0, TextFormat { font_id: font.clone(), color: colour, ..Default::default() });
+        // How long the spoken word has been heard, and how long it lasts
+        // (until the next word, as the export counts it).
+        let timing = on.map_or((0.0, 0.0), |i| {
+            let start = line.words[i].start;
+            let next = line.words.get(i + 1).map_or(line.end.secs(), |n| n.start);
+            (t.secs() - start, next - start)
+        });
+        paint_words(&p.with_clip_rect(canvas), look, self.project.captions.anim, &words, on, timing, look.size * canvas.width(), centre, None);
+    }
+
+    /// The Captions tab: every style drawn as it looks, to drag onto a clip,
+    /// the timeline or the viewer, or double-click to use.
+    pub(crate) fn captions_browser(&mut self, ui: &mut egui::Ui) {
+        let mut apply: Option<CaptionStyle> = None;
+        let width = ui.available_width();
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            ui.set_max_width(width - 16.0);
+            ui.add(egui::Label::new(egui::RichText::new("Drag a style onto a clip with sound, the timeline or the viewer. Double-click to use it.").color(DIM).small()).wrap());
+            if self.project.transcripts.is_empty() {
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(egui::RichText::new("No captions yet: drop a style on a clip with sound to make them.").color(DIM).small()).wrap());
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.set_max_width(width - 16.0);
+                ui.label(egui::RichText::new("Animation").color(TEXT).strong());
+                ui.add_space(2.0);
+                // Each tile plays its animation on three words, over and over.
+                let now = ui.input(|i| i.time);
+                const STEP: f64 = 0.45;
+                let cycle = now % (STEP * 4.0);
+                let on = ((cycle / STEP) as usize).min(2);
+                let timing = (cycle - on as f64 * STEP, STEP);
+                const SMALL: f32 = 104.0;
+                let cols = (((width - 16.0 + 8.0) / (SMALL + 8.0)).floor() as usize).max(1);
+                for row in CaptionAnim::ALL.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                        for &anim in row {
+                            let current = anim == self.project.captions.anim;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(SMALL, 64.0), Sense::click());
+                            let thumb = Rect::from_min_size(rect.min, Vec2::new(SMALL, 46.0));
+                            let p = ui.painter();
+                            p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
+                            let look = self.project.captions.look();
+                            paint_words(&p.with_clip_rect(thumb.shrink(2.0)), look, anim, &["Say", "it", "loud"], Some(on), timing, 13.0, thumb.center() + Vec2::new(0.0, 3.0), Some(SMALL - 12.0));
+                            let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
+                            p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+                            p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, anim.name(), FontId::proportional(10.5), TEXT);
+                            if resp.on_hover_text(anim.hint()).clicked() && !current {
+                                self.project.captions.anim = anim;
+                                self.project.captions.show = true;
+                                self.dirty = true;
+                                self.status = format!("Caption animation: {}.", anim.name());
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+                ui.ctx().request_repaint();
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Style").color(TEXT).strong());
+                ui.add_space(2.0);
+                const TILE: f32 = 150.0;
+                let cols = (((width - 16.0 + 8.0) / (TILE + 8.0)).floor() as usize).max(1);
+                for row in CaptionStyle::ALL.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                        for &style in row {
+                            let current = self.project.captions.show && style == self.project.captions.style;
+                            let tile = ui.dnd_drag_source(egui::Id::new(("caption-style", style.name())), StyleDrag(style), |ui| {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE, 74.0), Sense::click_and_drag());
+                                let thumb = Rect::from_min_size(rect.min, Vec2::new(TILE, 56.0));
+                                let p = ui.painter();
+                                p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
+                                paint_words(&p.with_clip_rect(thumb.shrink(2.0)), style.look(), CaptionAnim::None, &["Your", "captions", "here"], Some(1), (1.0, 1.0), 15.0, thumb.center(), Some(TILE - 16.0));
+                                let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
+                                p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+                                let label = if current { format!("{}  (in use)", style.name()) } else { style.name().to_string() };
+                                p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(10.5), TEXT);
+                                resp
+                            });
+                            if tile.inner.double_clicked() {
+                                apply = Some(style);
+                            }
+                            tile.response.on_hover_text(format!("{}\nDrag onto a clip with sound, the timeline or the viewer, or double-click", style.name()));
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+                ui.add_space(8.0);
+                self.custom_caption_editor(ui, &mut apply);
+            });
+        });
+        if let Some(style) = apply {
+            self.use_caption_style(style, None);
         }
-        let p = p.with_clip_rect(canvas);
-        let galley = p.layout_job(job);
-        let centre = Pos2::new(canvas.center().x, canvas.bottom() - self.project.captions.style.height_from_bottom() * canvas.height());
-        let pos = centre - galley.size() / 2.0;
-        let edge = letter * look.outline_size;
-        if look.boxed {
-            p.rect_filled(Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(edge * 1.4, edge * 0.4)), letter * 0.25, rgb(look.outline));
-        } else {
+    }
+
+    /// The Custom style: a tile to drag like the others, and everything about
+    /// it to change. Changing anything switches the captions to it.
+    fn custom_caption_editor(&mut self, ui: &mut egui::Ui, apply: &mut Option<CaptionStyle>) {
+        use retrocut_core::captions::{CustomLook, CUSTOM_FONTS};
+        ui.label(egui::RichText::new("Custom").color(TEXT).strong());
+        ui.add(egui::Label::new(egui::RichText::new("Make your own. It is saved with this project.").color(DIM).small()).wrap());
+        ui.add_space(4.0);
+        let current = self.project.captions.show && self.project.captions.style == CaptionStyle::Custom;
+        let look = self.project.captions.custom.look();
+        let tile = ui.dnd_drag_source(egui::Id::new("caption-style-custom"), StyleDrag(CaptionStyle::Custom), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(220.0, 64.0), Sense::click_and_drag());
+            let p = ui.painter();
+            p.rect_filled(rect, 3.0, Color32::from_rgb(48, 54, 66));
+            paint_words(&p.with_clip_rect(rect.shrink(2.0)), look, CaptionAnim::None, &["Your", "own", "style"], Some(1), (1.0, 1.0), 18.0, rect.center(), Some(204.0));
+            let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
+            p.rect_stroke(rect, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+            resp
+        });
+        if tile.inner.double_clicked() {
+            *apply = Some(CaptionStyle::Custom);
+        }
+        tile.response.on_hover_text("Your own style\nDrag onto a clip with sound, the timeline or the viewer, or double-click");
+        ui.add_space(4.0);
+        let mut c: CustomLook = self.project.captions.custom;
+        egui::Grid::new("custom-caption").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("Font");
+            egui::ComboBox::from_id_salt("custom-caption-font").selected_text(CUSTOM_FONTS[c.font.min(CUSTOM_FONTS.len() - 1)]).show_ui(ui, |ui| {
+                for (i, name) in CUSTOM_FONTS.iter().enumerate() {
+                    ui.selectable_value(&mut c.font, i, *name);
+                }
+            });
+            ui.end_row();
+            ui.label("Size");
+            let mut size = c.size * 100.0;
+            if ui.add(egui::Slider::new(&mut size, 3.0..=12.0).suffix("% wide").max_decimals(1)).changed() {
+                c.size = size / 100.0;
+            }
+            ui.end_row();
+            ui.label("Text");
+            ui.color_edit_button_srgb(&mut c.fill);
+            ui.end_row();
+            ui.label("Spoken word");
+            ui.color_edit_button_srgb(&mut c.highlight);
+            ui.end_row();
+            ui.label(if c.boxed { "Box colour" } else { "Outline colour" });
+            ui.color_edit_button_srgb(&mut c.outline);
+            ui.end_row();
+            ui.label(if c.boxed { "Box padding" } else { "Outline" });
+            ui.add(egui::Slider::new(&mut c.outline_size, 0.0..=0.35).show_value(false));
+            ui.end_row();
+            ui.label("");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.boxed, "Box behind");
+                ui.checkbox(&mut c.shadow, "Shadow");
+            });
+            ui.end_row();
+        });
+        let from_current = self.project.captions.style != CaptionStyle::Custom
+            && ui.button("Start from the style in use").on_hover_text("Copy the colours, size and outline of the style in use into Custom").clicked();
+        if from_current {
+            let l = self.project.captions.look();
+            c = CustomLook {
+                font: CUSTOM_FONTS.iter().position(|f| *f == l.font).unwrap_or(0),
+                size: l.size,
+                fill: l.fill,
+                outline: l.outline,
+                outline_size: l.outline_size,
+                highlight: l.highlight,
+                shadow: l.shadow,
+                boxed: l.boxed,
+            };
+        }
+        if c != self.project.captions.custom {
+            self.project.captions.custom = c;
+            self.project.captions.style = CaptionStyle::Custom;
+            self.project.captions.show = true;
+            self.dirty = true;
+            self.status = "Captions: your own style.".into();
+        }
+    }
+
+    /// Use `style` for the captions and show them. Dropped on a clip with
+    /// sound that has no captions yet, it opens Create Captions for it.
+    pub(crate) fn use_caption_style(&mut self, style: CaptionStyle, clip: Option<retrocut_core::ClipId>) {
+        if self.project.captions.style != style || !self.project.captions.show {
+            self.project.captions.style = style;
+            self.project.captions.show = true;
+            self.dirty = true;
+        }
+        let tl = &self.project.timeline;
+        let media = clip
+            .and_then(|clip| tl.clip(clip).map(|c| c.media).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media)))
+            .and_then(|id| self.project.media(id))
+            .filter(|m| m.has_audio)
+            .map(|m| m.id);
+        match media {
+            Some(id) if !self.project.transcripts.contains_key(&id) => {
+                self.c.clip_dialog = Some(id);
+                self.c.note = None;
+                self.status = format!("{} style picked. Press Generate to make this clip's captions.", style.name());
+            }
+            _ if self.project.transcripts.is_empty() => {
+                self.status = format!("Captions style: {}. There are no captions yet: drop it on a clip with sound to make them.", style.name());
+            }
+            _ => self.status = format!("Captions style: {}.", style.name()),
+        }
+    }
+}
+
+/// Draw `words` in a caption style, centred on `centre`, with word `on` in
+/// the spoken colour and moved by `anim`: `since` seconds after the word
+/// started, `len` seconds long (see `CaptionAnim::spoken_word`, which the
+/// export follows too). `letter` is the letter size in points; with `fit`,
+/// the line shrinks until it is no wider than that.
+#[allow(clippy::too_many_arguments)]
+fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words: &[&str], on: Option<usize>, (since, len): (f64, f64), letter: f32, centre: Pos2, fit: Option<f32>) {
+    // The style's own font where Windows has it, so the preview matches the
+    // export; the caption font otherwise. egui sizes a font by its letter
+    // size, so no line-height factor here.
+    let caption_family = if look.font.starts_with("Arial Rounded") { FontFamily::Name("captions-round".into()) } else { crate::fonts::family(look.font) };
+    let w = if on.is_some() { anim.spoken_word(since, len) } else { captions::CaptionAnim::None.spoken_word(0.0, 0.0) };
+    let (grow, lift, solid) = (w.size, w.lift, w.solid);
+    // Flash: the spoken word starts white and turns its colour.
+    let spoken_colour = rgb(look.highlight).lerp_to_gamma(Color32::WHITE, w.white);
+    let unspoken = |i: usize| anim.hides_unspoken() && on.is_none_or(|on| i > on);
+    // The line with each word in `colour(i)`; the spoken word at its grown size.
+    let layout = |letter: f32, grown: bool, colour: &dyn Fn(usize) -> Color32| {
+        let mut job = LayoutJob::default();
+        for (i, w) in words.iter().enumerate() {
+            let size = if grown && Some(i) == on { letter * grow } else { letter };
+            let text = if i > 0 { format!(" {w}") } else { w.to_string() };
+            job.append(&text, 0.0, TextFormat { font_id: FontId::new(size, caption_family.clone()), color: colour(i), ..Default::default() });
+        }
+        p.layout_job(job)
+    };
+    let mut letter = letter;
+    if let Some(max) = fit {
+        // Room for the outline or box on both sides too.
+        let room = max - 2.0 * letter * look.outline_size * if look.boxed { 1.4 } else { 1.0 };
+        let width = layout(letter, false, &|_| Color32::WHITE).size().x;
+        if width > room && room > 0.0 {
+            letter *= room / width;
+        }
+    }
+    let size = layout(letter, true, &|_| Color32::WHITE).size();
+    let pos = centre - size / 2.0;
+    let edge = letter * look.outline_size;
+    if look.boxed {
+        p.rect_filled(Rect::from_min_size(pos, size).expand2(Vec2::new(edge * 1.4, edge * 0.4)), letter * 0.25, rgb(look.outline));
+    }
+    // A moving word is drawn on its own, moved, over the line drawn without
+    // it; the two layouts match, so it lands in its place.
+    let bouncing = lift != 0.0 && on.is_some();
+    let passes: &[(bool, f32)] = if bouncing { &[(false, 0.0), (true, -lift * letter)] } else { &[(false, 0.0)] };
+    for &(alone, dy) in passes {
+        let shows = |i: usize| !unspoken(i) && (!bouncing || (Some(i) == on) == alone);
+        let tint = |i: usize, c: Color32| {
+            if !shows(i) {
+                Color32::TRANSPARENT
+            } else if Some(i) == on {
+                c.gamma_multiply(solid)
+            } else {
+                c
+            }
+        };
+        let at = pos + Vec2::new(0.0, dy);
+        if !look.boxed {
             if look.shadow {
-                p.galley_with_override_text_color(pos + Vec2::splat(edge + letter * 0.04), galley.clone(), Color32::from_black_alpha(128));
+                let shadow = layout(letter, true, &|i| tint(i, Color32::from_black_alpha(128)));
+                p.galley(at + Vec2::splat(edge + letter * 0.04), shadow, Color32::WHITE);
             }
             // The outline: the text stamped in a ring around itself.
+            let outline = layout(letter, true, &|i| tint(i, rgb(look.outline)));
             for ring in [edge, edge * 0.5] {
                 for k in 0..20 {
                     let a = k as f32 / 20.0 * std::f32::consts::TAU;
-                    p.galley_with_override_text_color(pos + Vec2::new(a.cos(), a.sin()) * ring, galley.clone(), rgb(look.outline));
+                    p.galley(at + Vec2::new(a.cos(), a.sin()) * ring, outline.clone(), Color32::WHITE);
                 }
             }
         }
-        p.galley(pos, galley, Color32::WHITE);
+        let text = layout(letter, true, &|i| tint(i, if Some(i) == on { spoken_colour } else { rgb(look.fill) }));
+        p.galley(at, text, Color32::WHITE);
     }
+}
 
+impl App {
     /// The media on the timeline that has sound, and whether it has been
     /// listened to yet.
     fn speech_sources(&self) -> Vec<(MediaId, PathBuf, String, bool)> {
@@ -144,6 +406,16 @@ impl App {
         self.transcribe_sources(ctx, jobs);
     }
 
+    fn start_transcribe_selected(&mut self, ctx: &egui::Context, again: bool) {
+        let selected = self.c.selected_sources.clone();
+        let jobs: Vec<_> = self
+            .speech_sources()
+            .into_iter()
+            .filter(|s| selected.contains(&s.0) && (again || !s.3))
+            .collect();
+        self.transcribe_sources(ctx, jobs);
+    }
+
     pub(crate) fn caption_clip_menu(&mut self, ui: &mut egui::Ui, clip: retrocut_core::ClipId) -> bool {
         let tl = &self.project.timeline;
         let Some(media) = tl.clip(clip).map(|c| c.media)
@@ -151,9 +423,16 @@ impl App {
             .and_then(|id| self.project.media(id)).filter(|media| media.has_audio)
         else { return false };
         let id = media.id;
-        if self.project.transcripts.contains_key(&id) && ui.button("Edit Captions").clicked() {
-            self.page = crate::Page::Captions;
-            return true;
+        if self.project.transcripts.contains_key(&id) {
+            if ui.button("Edit Captions").clicked() {
+                self.page = crate::Page::Captions;
+                return true;
+            }
+            if ui.button("Take Picker (Find retakes)…").on_hover_text("Finds repeated lines and stumbles in this voice so you can cut them out").clicked() {
+                self.find_takes();
+                self.page = crate::Page::Captions;
+                return true;
+            }
         }
         if ui.add_enabled(self.c.rx.is_none(), egui::Button::new("Create Captions…")).clicked() {
             self.c.clip_dialog = Some(id);
@@ -343,7 +622,19 @@ impl App {
 
     fn caption_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let sources = self.speech_sources();
-        let waiting = sources.iter().filter(|s| !s.3).count();
+        for (id, _, _, _) in &sources {
+            if self.c.known_sources.insert(*id) {
+                self.c.selected_sources.insert(*id);
+            }
+        }
+        // The files that were ticked may have left the timeline; then
+        // there would be nothing to tick (the list hides with one file), so
+        // start again from all of them.
+        if !sources.is_empty() && !sources.iter().any(|s| self.c.selected_sources.contains(&s.0)) {
+            self.c.selected_sources.extend(sources.iter().map(|s| s.0));
+        }
+        let chosen: Vec<_> = sources.iter().filter(|s| self.c.selected_sources.contains(&s.0)).collect();
+        let waiting = chosen.iter().filter(|s| !s.3).count();
         let running = self.c.rx.is_some();
         let mut changed = false;
 
@@ -359,16 +650,55 @@ impl App {
                 self.c.cancel.store(true, Relaxed);
             }
         } else {
+            if sources.len() > 1 {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Audio files to transcribe:").small().color(DIM));
+                    if ui.small_button("All").clicked() {
+                        for (id, _, _, _) in &sources {
+                            self.c.selected_sources.insert(*id);
+                        }
+                    }
+                    if ui.small_button("None").clicked() {
+                        self.c.selected_sources.clear();
+                    }
+                });
+                egui::ScrollArea::vertical().id_salt("caption-source-picker").max_height(110.0).show(ui, |ui| {
+                    for (id, _, name, done) in &sources {
+                        ui.horizontal(|ui| {
+                            let mut checked = self.c.selected_sources.contains(id);
+                            let label = if *done { format!("{name} (done)") } else { name.clone() };
+                            if ui.checkbox(&mut checked, label).changed() {
+                                if checked {
+                                    self.c.selected_sources.insert(*id);
+                                } else {
+                                    self.c.selected_sources.remove(id);
+                                }
+                            }
+                            if ui.small_button("Only").on_hover_text("Select only this file").clicked() {
+                                self.c.selected_sources.clear();
+                                self.c.selected_sources.insert(*id);
+                            }
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+            }
             ui.horizontal(|ui| {
-                let label = if waiting > 0 || sources.is_empty() { "Make captions" } else { "Transcribe again" };
+                let label = if waiting > 0 || chosen.is_empty() { "Make captions" } else { "Transcribe again" };
                 let button = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(130.0, 28.0));
-                if ui.add_enabled(!sources.is_empty(), button).on_disabled_hover_text("Put a clip with sound on the timeline first").clicked() {
-                    self.start_transcribe(ctx, waiting == 0);
+                let tip = if sources.is_empty() {
+                    "Put a clip with sound on the timeline first"
+                } else {
+                    "Check at least one audio file above"
+                };
+                if ui.add_enabled(!chosen.is_empty(), button).on_disabled_hover_text(tip).clicked() {
+                    self.start_transcribe_selected(ctx, waiting == 0);
                 }
-                ui.label(egui::RichText::new(match (sources.len(), waiting) {
-                    (0, _) => "Nothing with sound on the timeline".to_string(),
-                    (n, 0) => format!("{n} file(s) transcribed"),
-                    (n, w) => format!("{w} of {n} file(s) to listen to"),
+                ui.label(egui::RichText::new(match (sources.len(), chosen.len(), waiting) {
+                    (0, _, _) => "Nothing with sound on the timeline".to_string(),
+                    (_, 0, _) => "No file selected".to_string(),
+                    (_, n, 0) => format!("{n} selected file(s) transcribed"),
+                    (_, n, w) => format!("{w} of {n} selected file(s) to listen to"),
                 }).color(DIM));
             });
         }
@@ -389,6 +719,16 @@ impl App {
             });
             if style != self.project.captions.style {
                 self.project.captions.style = style;
+                changed = true;
+            }
+            let mut anim = self.project.captions.anim;
+            egui::ComboBox::from_id_salt("caption-anim").selected_text(anim.name()).width(80.0).show_ui(ui, |ui| {
+                for a in CaptionAnim::ALL {
+                    ui.selectable_value(&mut anim, a, a.name()).on_hover_text(a.hint());
+                }
+            }).response.on_hover_text("How the words move as they are spoken");
+            if anim != self.project.captions.anim {
+                self.project.captions.anim = anim;
                 changed = true;
             }
         });
