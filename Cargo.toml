@@ -34,3 +34,14 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# For trying a build out: about as fast to run as a release, much quicker to
+# build (the app compiles in parallel pieces, keeps what didn't change, and
+# skips whole-program optimisation). `cargo build --profile quick`.
+# Releases for people keep the full `release` profile above.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false

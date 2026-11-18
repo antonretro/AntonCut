@@ -322,6 +322,15 @@ impl App {
                     });
                 });
                 ui.add_space(12.0);
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("🎙 Make my voice sound good").strong()).min_size(egui::vec2(220.0, 28.0)))
+                    .on_hover_text("Cleans up and levels every voice (captioned sound, or the clips selected), and lowers music under it.
+One undo step; every setting stays on this page to change.")
+                    .clicked()
+                {
+                    crate::voice_ui::ask(ui.ctx());
+                }
+                ui.add_space(12.0);
                 ui.label(egui::RichText::new("Ducking").color(TEXT).strong());
                 ui.add(egui::Label::new(egui::RichText::new("Clips set to \"Lower under voices\" (on the right) dip by this much while other sound plays.").color(DIM).small()).wrap());
                 ui.add(egui::Slider::new(&mut mix.duck_db, 3.0..=30.0).custom_formatter(|v, _| format!("-{v:.0} dB")));

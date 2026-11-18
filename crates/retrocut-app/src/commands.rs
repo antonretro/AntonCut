@@ -379,7 +379,10 @@ impl App {
     pub(crate) fn run_command(&mut self, cmd: Cmd, ctx: &egui::Context) {
         match cmd {
             Cmd::Go(page) => self.page = page,
-            Cmd::NewProject => self.new_project(),
+            Cmd::NewProject => {
+                self.page = crate::Page::Home;
+                self.status = "New project: pick a format on the left.".into();
+            }
             Cmd::Open => self.open_dialog(),
             Cmd::OpenResolve => self.open_resolve_dialog(),
             Cmd::Save => self.save(false),

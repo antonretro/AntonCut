@@ -68,6 +68,82 @@ impl Scene {
     }
 }
 
+/// Five colours that recolour a look (see [`THEMES`]).
+pub type Colours = [[u8; 3]; 5];
+
+/// Colour schemes any look can use instead of its own.
+pub const THEMES: [(&str, Colours); 10] = [
+    ("Sunset", [[255, 94, 58], [255, 170, 60], [255, 64, 129], [120, 40, 160], [255, 210, 120]]),
+    ("Ocean", [[0, 200, 220], [40, 110, 255], [120, 230, 255], [20, 60, 140], [90, 255, 200]]),
+    ("Neon", [[255, 40, 200], [0, 240, 255], [170, 60, 255], [40, 20, 120], [255, 255, 90]]),
+    ("Forest", [[60, 200, 110], [170, 230, 90], [20, 140, 120], [20, 70, 50], [240, 220, 120]]),
+    ("Candy", [[255, 130, 190], [150, 200, 255], [255, 200, 230], [180, 120, 255], [255, 240, 150]]),
+    ("Anton Red", [[230, 0, 18], [255, 90, 60], [255, 255, 255], [90, 0, 10], [255, 170, 60]]),
+    ("Gold", [[255, 200, 60], [255, 150, 30], [255, 240, 180], [120, 70, 10], [255, 230, 120]]),
+    ("Ice", [[200, 240, 255], [120, 190, 255], [240, 250, 255], [40, 80, 140], [160, 220, 255]]),
+    ("Lava", [[255, 60, 20], [255, 140, 0], [255, 220, 80], [80, 10, 0], [200, 30, 60]]),
+    ("Mono", [[240, 240, 245], [160, 165, 175], [90, 95, 110], [30, 32, 40], [200, 200, 210]]),
+];
+
+/// The name of a scheme, or "Custom" for colours of your own.
+pub fn theme_name(c: &Colours) -> &'static str {
+    THEMES.iter().find(|t| t.1 == *c).map_or("Custom", |t| t.0)
+}
+
+/// Colours as text for a path: five hex colours joined by dots.
+pub fn colours_slug(c: &Colours) -> String {
+    c.iter().map(|x| format!("{:02x}{:02x}{:02x}", x[0], x[1], x[2])).collect::<Vec<_>>().join(".")
+}
+
+pub fn parse_colours(s: &str) -> Option<Colours> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let mut out = [[0u8; 3]; 5];
+    for (o, p) in out.iter_mut().zip(parts) {
+        if p.len() != 6 || !p.is_ascii() {
+            return None;
+        }
+        for k in 0..3 {
+            o[k] = u8::from_str_radix(&p[k * 2..k * 2 + 2], 16).ok()?;
+        }
+    }
+    Some(out)
+}
+
+/// The colours a look is drawn with: its own, or a scheme's.
+#[derive(Clone, Copy)]
+struct Pal {
+    flow: [[f32; 3]; 4],
+    five: [[f32; 3]; 5],
+    inner: [f32; 3],
+    dots: ([f32; 3], [f32; 3]),
+}
+
+impl Pal {
+    fn new(scene: Scene, colours: Option<Colours>) -> Pal {
+        let Some(c) = colours else {
+            let flow = match scene {
+                Scene::Glass => GLASS,
+                Scene::Prism => PRISM_BACK,
+                _ => AURORA,
+            };
+            let five = if scene == Scene::Ribbons { RIBBONS } else { ORBS };
+            return Pal { flow, five, inner: [255.0, 120.0, 90.0], dots: ([255.0, 80.0, 120.0], [90.0, 160.0, 255.0]) };
+        };
+        let f = |x: [u8; 3]| x.map(f32::from);
+        let five = c.map(f);
+        // The fourth colour, darkened, is the gradient's shadows; Prism's
+        // backdrop is the whole scheme kept dim behind the shape.
+        let mut flow = [five[0], five[1], five[2], five[3].map(|v| v * 0.22)];
+        if scene == Scene::Prism {
+            flow = flow.map(|x| x.map(|v| v * 0.3));
+        }
+        Pal { flow, five, inner: five[4], dots: (five[0], five[2]) }
+    }
+}
+
 const AURORA: [[f32; 3]; 4] = [[255.0, 80.0, 60.0], [255.0, 170.0, 60.0], [110.0, 60.0, 255.0], [20.0, 10.0, 60.0]];
 const GLASS: [[f32; 3]; 4] = [[0.0, 220.0, 200.0], [40.0, 110.0, 255.0], [240.0, 240.0, 255.0], [10.0, 20.0, 70.0]];
 const PRISM_BACK: [[f32; 3]; 4] = [[40.0, 10.0, 90.0], [10.0, 40.0, 110.0], [120.0, 20.0, 80.0], [8.0, 8.0, 30.0]];
@@ -346,6 +422,7 @@ fn icosahedron() -> ([[f32; 3]; 12], Vec<(usize, usize)>) {
 /// frames.
 pub struct Renderer {
     scene: Scene,
+    pal: Pal,
     g: Geo,
     out: Vec<u8>,
     drawn_at: Option<f64>,
@@ -357,16 +434,21 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(scene: Scene, size: (u32, u32)) -> Self {
+        Self::with_colours(scene, None, size)
+    }
+
+    /// A look in a colour scheme of its own (`None` = its usual colours).
+    pub fn with_colours(scene: Scene, colours: Option<Colours>, size: (u32, u32)) -> Self {
         let (w, h) = (size.0.clamp(2, 16384) as usize, size.1.clamp(2, 16384) as usize);
-        Renderer { scene, g: Geo::new(w, h), out: vec![0; w * h * 3], drawn_at: None, plane: Vec::new(), still: None }
+        Renderer { scene, pal: Pal::new(scene, colours), g: Geo::new(w, h), out: vec![0; w * h * 3], drawn_at: None, plane: Vec::new(), still: None }
     }
 
     /// The picture at `t` seconds, as RGB bytes, top row first.
     pub fn frame(&mut self, t: f64) -> &[u8] {
         if self.drawn_at != Some(t) {
             match self.scene {
-                Scene::Aurora => self.gradient(t, &AURORA),
-                Scene::Glass => self.gradient(t + 9.0, &GLASS),
+                Scene::Aurora => self.gradient(t, &self.pal.flow.clone()),
+                Scene::Glass => self.gradient(t + 9.0, &self.pal.flow.clone()),
                 Scene::Orbs => self.orbs(t),
                 Scene::Ribbons => self.ribbons(t),
                 Scene::Prism => self.prism(t),
@@ -390,7 +472,7 @@ impl Renderer {
         let g = self.g;
         let (slow, quick) = (phase(t, 2), phase(t, 3));
         // (depth, middle x, middle y, radius, colour), farthest first.
-        let mut balls: Vec<(f32, f32, f32, f32, [f32; 3])> = ORBS
+        let mut balls: Vec<(f32, f32, f32, f32, [f32; 3])> = self.pal.five
             .iter()
             .enumerate()
             .map(|(n, &c)| {
@@ -450,12 +532,13 @@ impl Renderer {
                     .collect()
             })
             .collect();
+        let bands = self.pal.five;
         par_rows(&mut self.out, g.w * 3, |py, row| {
             let y = g.y(py as f32 + 0.5);
             let sky = (1.0 - (y / g.ey + 1.0) / 2.4).clamp(0.0, 1.0);
             for px in 0..g.w {
                 let mut c = [6.0 + sky * 10.0, 8.0 + sky * 20.0, 22.0 + sky * 60.0];
-                for (k, col) in RIBBONS.iter().enumerate() {
+                for (k, col) in bands.iter().enumerate() {
                     let dy = y - edges[k][px];
                     if dy > 0.0 {
                         let below = (dy * 90.0).min(1.0);
@@ -480,7 +563,7 @@ impl Renderer {
         let g = self.g;
         let (w, h) = (g.w, g.h);
         if self.still.is_none() {
-            self.still = Some(flow(&g, 3.0, &PRISM_BACK, 0.55));
+            self.still = Some(flow(&g, 3.0, &self.pal.flow, 0.55));
         }
         let mut lines = std::mem::take(&mut self.plane);
         lines.clear();
@@ -491,7 +574,7 @@ impl Renderer {
         let turn_y = |p: [f32; 3]| [ca * p[0] + sa * p[2], p[1], -sa * p[0] + ca * p[2]];
         let turn_x = |p: [f32; 3]| [p[0], cb * p[1] - sb * p[2], sb * p[1] + cb * p[2]];
         // A white shape, and a smaller orange one inside turning its own way.
-        for (scale, col, width) in [(1.0f32, [255.0f32, 255.0, 255.0], 3.0f32), (0.55, [255.0, 120.0, 90.0], 2.0)] {
+        for (scale, col, width) in [(1.0f32, [255.0f32, 255.0, 255.0], 3.0f32), (0.55, self.pal.inner, 2.0)] {
             let at = corners.map(|v| {
                 let v = v.map(|c| c * scale);
                 let p = if scale == 1.0 { turn_y(turn_x(v)) } else { turn_x(turn_y(v)) };
@@ -593,13 +676,14 @@ impl Renderer {
         glow.blur((7.0 * g.k / f as f32).max(0.5));
         // Brightness as on the 540-row design: a dot's middle, and the glow
         // of one dot spread over the design's pixels.
+        let (left, right) = self.pal.dots;
         let dot_gain = 2.4 / (std::f32::consts::TAU * 1.1 * 1.1);
         let glow_gain = 5.0 * (g.k / f as f32).powi(2);
         par_rows(&mut self.out, w * 3, |y, row| {
             let haze = (1.0 - (g.y(y as f32 + 0.5) / g.ey + 0.25).abs() * 2.5).clamp(0.0, 1.0).powi(2);
             for x in 0..w {
                 let hue = x as f32 / w as f32;
-                let col = [255.0 - 165.0 * hue, 80.0 + 80.0 * hue, 120.0 + 135.0 * hue];
+                let col: [f32; 3] = std::array::from_fn(|c| left[c] + (right[c] - left[c]) * hue);
                 let (dot, soft) = (dots[y * w + x] * dot_gain, glow.at(x, y, 0) * glow_gain);
                 let base = [8.0 + haze * 60.0, 7.0 + haze * 20.0, 16.0 + haze * 70.0];
                 put(row, x, y, std::array::from_fn(|c| base[c] + dot * (col[c] * 0.6 + 110.0) + soft * col[c]));
@@ -611,14 +695,23 @@ impl Renderer {
 
 /// One frame of `scene` at `t` seconds, as RGB bytes.
 pub fn render(scene: Scene, size: (u32, u32), t: f64) -> Vec<u8> {
-    let mut r = Renderer::new(scene, size);
+    render_with(scene, None, size, t)
+}
+
+/// One frame in a colour scheme of its own.
+pub fn render_with(scene: Scene, colours: Option<Colours>, size: (u32, u32), t: f64) -> Vec<u8> {
+    let mut r = Renderer::with_colours(scene, colours, size);
     r.frame(t);
     r.out
 }
 
 /// One frame as RGBA bytes, for thumbnails.
 pub fn render_rgba(scene: Scene, size: (u32, u32), t: f64) -> Vec<u8> {
-    render(scene, size, t).chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+    render_rgba_with(scene, None, size, t)
+}
+
+pub fn render_rgba_with(scene: Scene, colours: Option<Colours>, size: (u32, u32), t: f64) -> Vec<u8> {
+    render_with(scene, colours, size, t).chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect()
 }
 
 // ---- handing frames to ffmpeg ----------------------------------------------
@@ -626,6 +719,7 @@ pub fn render_rgba(scene: Scene, size: (u32, u32), t: f64) -> Vec<u8> {
 #[derive(Clone, Copy)]
 struct Job {
     scene: Scene,
+    colours: Option<Colours>,
     size: (u32, u32),
     fps: (u32, u32),
     frames: u64,
@@ -648,10 +742,16 @@ impl Job {
 /// for ffmpeg to start, and serves it again if it is restarted with the same
 /// arguments. `None` when no socket can be opened.
 pub fn stream_args(scene: Scene, size: (u32, u32), fps: (u32, u32), len: f64, offset: f64, speed: f64) -> Option<Vec<OsString>> {
+    stream_args_with(scene, None, size, fps, len, offset, speed)
+}
+
+/// [`stream_args`] in a colour scheme of its own.
+pub fn stream_args_with(scene: Scene, colours: Option<Colours>, size: (u32, u32), fps: (u32, u32), len: f64, offset: f64, speed: f64) -> Option<Vec<OsString>> {
     let fps = (fps.0.max(1), fps.1.max(1));
     let len = len.max(0.001);
     let job = Job {
         scene,
+        colours,
         size,
         fps,
         frames: (len * fps.0 as f64 / fps.1 as f64).ceil() as u64 + 2,
@@ -710,7 +810,7 @@ fn serve(listener: TcpListener, job: Job) {
 fn send(mut stream: TcpStream, job: Job) {
     stream.set_nonblocking(false).ok();
     stream.set_write_timeout(Some(Duration::from_secs(600))).ok();
-    let mut renderer = Renderer::new(job.scene, job.size);
+    let mut renderer = Renderer::with_colours(job.scene, job.colours, job.size);
     for n in 0..job.frames {
         // ffmpeg closing the socket (a seek, or the end) stops the drawing.
         if stream.write_all(renderer.frame(job.time(n))).is_err() {

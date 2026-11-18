@@ -31,6 +31,8 @@ pub struct State {
     /// The colour in the picker, and colours picked so far.
     custom: [u8; 3],
     picked: Vec<[u8; 3]>,
+    /// The colour scheme the abstract looks are shown and added in.
+    scheme: Option<retrocut_media::scenes::Colours>,
     pub(crate) previews: HashMap<PathBuf, egui::TextureHandle>,
     asked: HashSet<PathBuf>,
     rx: Receiver<Preview>,
@@ -45,6 +47,7 @@ impl Default for State {
             size: background::DEFAULT_SIZE,
             custom: [0x1d, 0x2a, 0x44],
             picked: Vec::new(),
+            scheme: None,
             previews: HashMap::new(),
             asked: HashSet::new(),
             rx,
@@ -81,10 +84,10 @@ pub fn from_kind(kind: &str, colour: Option<&str>, size: Option<u32>) -> Option<
     };
     let kind = kind.to_lowercase().replace([' ', '_'], "-");
     if let Some(scene) = Scene::parse(&kind) {
-        return Some(Background::Scene(scene));
+        return Some(Background::Scene(scene, None));
     }
     match kind.as_str() {
-        "dots" | "dot-wave" => Some(Background::Scene(Scene::Dotwave)),
+        "dots" | "dot-wave" => Some(Background::Scene(Scene::Dotwave, None)),
         "crumpled-paper" | "paper" => Some(Background::CrumpledPaper { moving: true }),
         "anton-retro" | "retro" | "pattern" => Some(Background::AntonRetro { size: size.unwrap_or(background::DEFAULT_SIZE).clamp(400, 3000) }),
         "black" => Some(Background::Color([0, 0, 0])),
@@ -153,7 +156,10 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("Abstract").color(TEXT).strong());
                 ui.add_space(2.0);
-                let scenes = Scene::ALL.map(Background::Scene);
+                self.scheme_picker(ui);
+                ui.add_space(4.0);
+                let scheme = self.bg.scheme;
+                let scenes = Scene::ALL.map(|s| Background::Scene(s, scheme));
                 for bg in scenes {
                     self.ask_preview(bg, ui.ctx());
                 }
@@ -262,6 +268,54 @@ impl App {
         }
     }
 
+    /// The colour schemes for the abstract looks: their own colours, ten
+    /// ready-made schemes, or five colours of your own.
+    fn scheme_picker(&mut self, ui: &mut egui::Ui) {
+        use retrocut_media::scenes::THEMES;
+        let swatch = |ui: &mut egui::Ui, colours: Option<&[[u8; 3]; 5]>, on: bool, tip: &str| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::click());
+            let p = ui.painter();
+            match colours {
+                Some(c) => {
+                    for (i, x) in c.iter().enumerate() {
+                        let w = rect.width() / 5.0;
+                        p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + w * i as f32, rect.top()), Vec2::new(w, rect.height())), 0.0, Color32::from_rgb(x[0], x[1], x[2]));
+                    }
+                }
+                None => {
+                    p.rect_filled(rect, 3.0, BG2);
+                    p.text(rect.center(), Align2::CENTER_CENTER, "Own", FontId::proportional(10.0), TEXT);
+                }
+            }
+            p.rect_stroke(rect, 3.0, Stroke::new(if on { 2.0_f32 } else { 1.0 }, if on { accent() } else if resp.hovered() { TEXT } else { Color32::from_gray(70) }), StrokeKind::Inside);
+            resp.on_hover_text(tip).clicked()
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+            ui.label(egui::RichText::new("Colours").color(DIM).small());
+            if swatch(ui, None, self.bg.scheme.is_none(), "Each look's own colours") {
+                self.bg.scheme = None;
+            }
+            for (name, c) in THEMES {
+                if swatch(ui, Some(&c), self.bg.scheme == Some(c), name) {
+                    self.bg.scheme = Some(c);
+                }
+            }
+        });
+        // Your own: start from the scheme in use and change any colour.
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Your own").color(DIM).small());
+            let mut c = self.bg.scheme.unwrap_or(THEMES[0].1);
+            let mut changed = false;
+            for x in c.iter_mut() {
+                changed |= ui.color_edit_button_srgb(x).changed();
+            }
+            if changed {
+                self.bg.scheme = Some(c);
+            }
+        });
+    }
+
     /// One row of background tiles.
     fn background_row(&mut self, ui: &mut egui::Ui, row: &[Background], add: &mut Option<Background>, drag: &mut Option<(Background, egui::Response)>) {
         ui.horizontal(|ui| {
@@ -282,7 +336,7 @@ impl App {
                     | Background::Starburst { .. }
                     | Background::Grid
                     | Background::Checker
-                    | Background::Scene(_) => {
+                    | Background::Scene(..) => {
                         p.rect_filled(thumb, 3.0, BG2);
                         if let Some(tex) = self.bg.previews.get(&bg.path()) {
                             p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -336,14 +390,14 @@ mod tests {
     #[test]
     fn the_abstract_looks_are_reachable_by_name() {
         for (kind, scene) in [("aurora", Scene::Aurora), ("Glass", Scene::Glass), ("orbs", Scene::Orbs), ("RIBBONS", Scene::Ribbons), ("prism", Scene::Prism), ("dotwave", Scene::Dotwave), ("dot wave", Scene::Dotwave)] {
-            assert_eq!(from_kind(kind, None, None), Some(Background::Scene(scene)), "{kind}");
+            assert_eq!(from_kind(kind, None, None), Some(Background::Scene(scene, None)), "{kind}");
         }
         // Each is a library item like any other background, in any format.
         for scene in Scene::ALL {
-            let m = media_item(Background::Scene(scene), (1080, 1350), 30.0);
+            let m = media_item(Background::Scene(scene, None), (1080, 1350), 30.0);
             assert_eq!(m.name, scene.label());
-            assert_eq!(background::parse(&m.path), Some(Background::Scene(scene)));
-            assert!(Background::Scene(scene).animated());
+            assert_eq!(background::parse(&m.path), Some(Background::Scene(scene, None)));
+            assert!(Background::Scene(scene, None).animated());
         }
     }
 }

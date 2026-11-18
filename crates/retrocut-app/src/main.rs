@@ -8,6 +8,11 @@
 mod autosave;
 mod backgrounds_ui;
 mod blocks_ui;
+mod proxy_ui;
+mod my_elements_ui;
+mod ready_ui;
+mod voice_ui;
+mod voice_editor_ui;
 mod learn_ui;
 mod presets_ui;
 mod captions_ui;
@@ -119,6 +124,62 @@ impl Page {
     }
 }
 
+/// The six places along the bottom bar, in the order a video is made. Each
+/// holds one or more pages; a place with several shows them as tabs along
+/// its top (see `space_tabs`). Home is the house at the bar's right.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Space {
+    Plan,
+    Media,
+    Edit,
+    Color,
+    Audio,
+    Export,
+}
+
+impl Space {
+    const ALL: [Space; 6] = [Space::Plan, Space::Media, Space::Edit, Space::Color, Space::Audio, Space::Export];
+
+    fn name(self) -> &'static str {
+        match self {
+            Space::Plan => "Plan",
+            Space::Media => "Media",
+            Space::Edit => "Edit",
+            Space::Color => "Color",
+            Space::Audio => "Audio",
+            Space::Export => "Export",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Space::Plan => Icon::Group,
+            Space::Media => Icon::Pool,
+            Space::Edit => Icon::Edit,
+            Space::Color => Icon::Look,
+            Space::Audio => Icon::Sound,
+            Space::Export => Icon::Ship,
+        }
+    }
+
+    /// Its pages, with the names their tabs show.
+    fn pages(self) -> &'static [(Page, &'static str)] {
+        match self {
+            Space::Plan => &[(Page::Ideas, "Ideas"), (Page::Script, "Script")],
+            Space::Media => &[(Page::Library, "Library"), (Page::Cutting, "Cutting Board")],
+            Space::Edit => &[(Page::Edit, "Timeline"), (Page::Captions, "Captions"), (Page::Motion, "Motion")],
+            Space::Color => &[(Page::Look, "Color")],
+            Space::Audio => &[(Page::Sound, "Audio")],
+            Space::Export => &[(Page::Check, "Check"), (Page::Ship, "Export")],
+        }
+    }
+
+    /// The place a page belongs to; Home belongs to none.
+    fn of(page: Page) -> Option<Space> {
+        Space::ALL.into_iter().find(|s| s.pages().iter().any(|(p, _)| *p == page))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum PreviewQuality {
     #[default]
@@ -197,6 +258,8 @@ struct App {
     show_pool: bool,
     /// Inspector panel shown on the Edit page.
     show_inspector: bool,
+    /// What the right-hand panel shows: 0 the Inspector, 1 Scopes.
+    right_tab: u8,
     /// Timeline panel shown on the Edit page.
     show_timeline: bool,
     /// Bottom page switcher bar (Cut / Edit / Color / Audio / Deliver).
@@ -236,6 +299,14 @@ struct App {
     presets: presets_ui::State,
     /// Saved blocks of clips (see `blocks_ui.rs`).
     blocks: blocks_ui::State,
+    /// Whether ffmpeg and captions are installed (see `ready_ui.rs`).
+    ready: ready_ui::State,
+    /// Editing copies made in the background (see `proxy_ui.rs`).
+    proxies: proxy_ui::State,
+    /// "Make my voice sound good" while it measures (see `voice_ui.rs`).
+    voice: voice_ui::State,
+    /// Your own reusable files (see `my_elements_ui.rs`).
+    my_elements: my_elements_ui::State,
     /// Interactive Learn & Documentation Hub + Retro Buddy (see `learn_ui.rs`).
     learn: learn_ui::State,
     preview_quality: PreviewQuality,
@@ -415,7 +486,9 @@ impl App {
             auto_timeline: false,
             auto_play: false,
             show_pool: true,
-            show_inspector: false,
+            // The right-hand panel is always there, as in a pro editor.
+            show_inspector: true,
+            right_tab: 0,
             show_timeline: true,
             lib_filter: String::new(),
             lib_grid: true,
@@ -426,7 +499,7 @@ impl App {
             epoch_live,
             asset_tx,
             asset_rx,
-            x: pages::State::with_settings(settings::Settings { no_autosave: true, onboarded: true, ..Default::default() }),
+            x: pages::State::with_settings(settings::Settings { no_autosave: true, onboarded: true, seen_version: updates::VERSION.to_string(), no_update_check: true, ..Default::default() }),
             download: Default::default(),
             c: Default::default(),
             s: Default::default(),
@@ -436,6 +509,10 @@ impl App {
             bg: Default::default(),
         presets: Default::default(),
         blocks: Default::default(),
+        ready: Default::default(),
+        proxies: Default::default(),
+        voice: Default::default(),
+        my_elements: Default::default(),
         learn: Default::default(),
         preview_quality: PreviewQuality::Fast,
         viewer_scale: ViewerScale::Fit,
@@ -514,6 +591,7 @@ impl App {
         let inspect = flag("--inspect");
         let select_first = flag("--select-first");
         let colour_tab = flag("--colour-tab");
+        let voice_editor = flag("--voice-editor");
         // Dev flags: open the command search, the History or the
         // Versions window at start, to picture them.
         if flag("--commands") {
@@ -561,6 +639,10 @@ impl App {
         // the Inspector on a clip.
         if select_first {
             self.selected = self.project.timeline.clips.first().map(|c| c.id);
+        }
+        // Dev flag: open the Voice Editor on the first recording with words.
+        if voice_editor {
+            self.open_voice_editor(None);
         }
         // Dev flag: start the Inspector on a video clip's Colour tab.
         if colour_tab {
@@ -1568,6 +1650,9 @@ impl App {
     /// Ask the background worker for a file's thumbnails and waveform.
     fn queue_assets(&self, id: MediaId) {
         let Some(m) = self.project.media(id) else { return };
+        if !self.x.settings.no_auto_proxies {
+            self.proxies.ask(m);
+        }
         self.asset_tx
             .send(AssetJob {
                 epoch: self.epoch,
@@ -1800,7 +1885,7 @@ impl App {
     /// Once per UI frame: follow playback, or refresh the paused frame, and
     /// put any new frame on screen.
     fn tick(&mut self, ctx: &egui::Context) {
-        let scopes_active = self.page == Page::Look;
+        let scopes_active = self.page == Page::Look || (self.page == Page::Edit && self.show_inspector && self.right_tab == 1);
         if scopes_active != self.viewer_scopes_active {
             self.viewer_scopes_active = scopes_active;
             self.shown = None;
@@ -2180,6 +2265,68 @@ impl App {
         }
     }
 
+    /// The Timeline menu: edits that aren't needed every minute, so the
+    /// toolbar under the viewer stays short.
+    fn timeline_menu_bar(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Timeline", |ui| {
+            let lib = self.lib_selected;
+            if ui.add_enabled(lib.is_some(), egui::Button::new("Add the picked media at the end")).clicked() {
+                self.append_media(lib.unwrap_or_default());
+                ui.close_menu();
+            }
+            if ui.add_enabled(lib.is_some(), egui::Button::new("Add the picked media at the playhead")).clicked() {
+                self.connect_media(lib.unwrap_or_default());
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Freeze frame at the playhead   F").clicked() {
+                self.freeze_frame_at_playhead(2.0);
+                ui.close_menu();
+            }
+            if ui.button("Add marker   M").clicked() {
+                self.add_marker_at_playhead();
+                ui.close_menu();
+            }
+            if ui.button(commands::with_keys("Add a cross dissolve", commands::Cmd::CrossDissolve)).clicked() {
+                self.add_default_transition();
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Group into a section   G").clicked() {
+                self.group_selection();
+                ui.close_menu();
+            }
+            if ui.button("Compound clip   Alt+G").clicked() {
+                self.compound_selection();
+                ui.close_menu();
+            }
+            ui.separator();
+            let has_end = self.project.timeline.export_end.is_some();
+            if ui.button(if has_end { "Clear the export end" } else { "Set the export end at the playhead" }).on_hover_text("Clips past this line are kept as scratch and left out of the export").clicked() {
+                let ph = self.playhead;
+                self.edit(if has_end { "Cleared the export end" } else { "Set the export end" }, |t| {
+                    t.export_end = if has_end { None } else { Some(ph) };
+                    Ok(())
+                });
+                ui.close_menu();
+            }
+            if ui.button("Lift the main track up a row").on_hover_text("Moves V1 up to V2 (and V2 to V3...) so a background can go underneath").clicked() {
+                let bg_media = self.add_background(retrocut_media::background::Background::Color([0, 0, 0]));
+                self.edit("Lifted video layers up (V1 → V2)", |t| t.shift_video_up(bg_media).map(|_| ()));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("Move the clip earlier   Alt+←").clicked() {
+                self.nudge(-1);
+                ui.close_menu();
+            }
+            if ui.button("Move the clip later   Alt+→").clicked() {
+                self.nudge(1);
+                ui.close_menu();
+            }
+        });
+    }
+
     fn open_dialog(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("AntonCut project", &["acproj", "rcproj"]).pick_file() {
             self.open(p);
@@ -2190,8 +2337,9 @@ impl App {
 
     fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.menu_button("File", |ui| {
-            if ui.button("New project").clicked() {
-                self.new_project();
+            if ui.button("New project…").on_hover_text("Pick a format and name on Home").clicked() {
+                self.page = Page::Home;
+                self.status = "New project: pick a format on the left.".into();
                 ui.close_menu();
             }
             if ui.button(commands::with_keys("Open…", commands::Cmd::Open)).clicked() {
@@ -2386,7 +2534,15 @@ impl App {
         egui::TopBottomPanel::top("top").frame(frame).show(ctx, |ui| {
             let bar = ui.max_rect();
             ui.horizontal(|ui| {
+                // Flat menus and buttons, like a pro editor's menu bar: no box
+                // until the pointer is over one. Buttons with their own colour
+                // (Record) keep it.
+                let w = &mut ui.style_mut().visuals.widgets;
+                w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                w.inactive.bg_fill = Color32::TRANSPARENT;
+                w.inactive.bg_stroke = Stroke::NONE;
                 self.file_menu(ui, ctx);
+                self.timeline_menu_bar(ui);
                 self.help_menu(ui);
                 if ui.button("📘 Documentation").on_hover_text("How to use AntonCut: guides for every part of the editor (F1)").clicked() {
                     self.learn.open = true;
@@ -2456,6 +2612,36 @@ impl App {
         });
     }
 
+    /// The pages of the place on screen, as tabs along its top, when it has
+    /// more than one (Plan: Ideas and Script; Edit: Timeline, Captions and
+    /// Motion...).
+    fn space_tabs(&mut self, ctx: &egui::Context) {
+        if self.viewer_fullscreen {
+            return;
+        }
+        let Some(space) = Space::of(self.page) else { return };
+        if space.pages().len() < 2 {
+            return;
+        }
+        egui::TopBottomPanel::top("space-tabs").exact_height(30.0).frame(egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(10, 0))).show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (page, name) in space.pages() {
+                    let on = self.page == *page;
+                    let text = egui::RichText::new(*name).size(12.5).color(if on { Color32::WHITE } else { DIM });
+                    let resp = ui.add(egui::Button::new(text).fill(if on { accent().linear_multiply(0.2) } else { Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(4.0).min_size(Vec2::new(0.0, 22.0)));
+                    if on {
+                        let r = resp.rect;
+                        ui.painter().rect_filled(Rect::from_min_size(Pos2::new(r.left() + 6.0, r.bottom() + 1.0), Vec2::new(r.width() - 12.0, 2.0)), 1.0, accent());
+                    }
+                    if resp.clicked() {
+                        self.page = *page;
+                    }
+                }
+            });
+        });
+    }
+
     /// Page switcher along the bottom, centred, with the status on the left.
     fn bottom_bar(&mut self, ctx: &egui::Context) {
         let pages = egui::TopBottomPanel::bottom("pages").exact_height(48.0).frame(egui::Frame::new().fill(BG2)).show(ctx, |ui| {
@@ -2464,10 +2650,9 @@ impl App {
             let p = ui.painter().clone();
             p.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0_f32, LINE));
 
-            // Keep all 12 page tabs cleanly visible without clipping or overlapping status text.
-            let count = Page::ALL.len() as f32;
-            let max_tabs_w = (bar.width() - 24.0).max(360.0);
-            let tab = (max_tabs_w / count).clamp(48.0, 88.0);
+            // Six places, centred; the status on the left, Home on the right.
+            let count = Space::ALL.len() as f32;
+            let tab = ((bar.width() - 320.0) / count).clamp(64.0, 108.0);
             let total_tabs_w = tab * count;
             let x0 = (bar.center().x - total_tabs_w * 0.5).max(bar.left() + 8.0);
 
@@ -2481,31 +2666,43 @@ impl App {
                     DIM,
                 );
             }
-            if bar.right() - (x0 + total_tabs_w) > 150.0 {
-                if let Some(ms) = self.first_frame_ms {
-                    p.text(
-                        bar.right_center() - Vec2::new(12.0, 0.0),
-                        Align2::RIGHT_CENTER,
-                        format!("AntonCut  ·  {ms} ms"),
-                        FontId::proportional(11.0),
-                        Color32::from_gray(90),
-                    );
-                }
+            // Home, at the far right.
+            let home = Rect::from_center_size(Pos2::new(bar.right() - 26.0, bar.center().y), Vec2::new(36.0, 36.0));
+            let home_resp = ui.interact(home, ui.id().with("home-button"), Sense::click());
+            let home_on = self.page == Page::Home;
+            if home_resp.hovered() || home_on {
+                p.rect_filled(home, 4.0, if home_on { accent().linear_multiply(0.18) } else { theme::HOVER });
+            }
+            paint_icon(&p, Icon::Home, Rect::from_center_size(home.center(), Vec2::splat(16.0)), if home_on { accent() } else { TEXT });
+            if home_resp.on_hover_text("Home: your projects").clicked() {
+                self.page = Page::Home;
+            }
+            if let Some(ms) = self.first_frame_ms.filter(|_| bar.right() - (x0 + total_tabs_w) > 190.0) {
+                p.text(
+                    home.left_center() - Vec2::new(10.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    format!("opened in {ms} ms"),
+                    FontId::proportional(11.0),
+                    Color32::from_gray(90),
+                );
             }
 
-            let active_idx = Page::ALL.iter().position(|(p, _, _)| *p == self.page).unwrap_or(0) as f32;
-            let anim_idx = ctx.animate_value_with_time(ui.id().with("page_slide_idx"), active_idx, 0.18);
-            let slide_tile = Rect::from_min_size(
-                Pos2::new(x0 + anim_idx * tab, bar.top()),
-                Vec2::new(tab, bar.height()),
-            ).shrink2(Vec2::new(3.0, 0.0));
-            p.rect_filled(slide_tile, 3.0, accent().linear_multiply(0.11));
-            p.rect_filled(Rect::from_min_size(slide_tile.min, Vec2::new(slide_tile.width(), 2.5)), 1.0, accent());
+            let here = Space::of(self.page);
+            // Each place remembers the page last used in it.
+            if let Some(space) = here {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(("space-last", space.name())), self.page));
+            }
+            if let Some(active_idx) = here.and_then(|h| Space::ALL.iter().position(|s| *s == h)) {
+                let anim_idx = ctx.animate_value_with_time(ui.id().with("page_slide_idx"), active_idx as f32, 0.18);
+                let slide_tile = Rect::from_min_size(Pos2::new(x0 + anim_idx * tab, bar.top()), Vec2::new(tab, bar.height())).shrink2(Vec2::new(3.0, 0.0));
+                p.rect_filled(slide_tile, 3.0, accent().linear_multiply(0.11));
+                p.rect_filled(Rect::from_min_size(Pos2::new(slide_tile.left() + 8.0, slide_tile.bottom() - 3.0), Vec2::new(slide_tile.width() - 16.0, 2.5)), 1.0, accent());
+            }
 
-            for (i, (page, name, _)) in Page::ALL.into_iter().enumerate() {
+            for (i, space) in Space::ALL.into_iter().enumerate() {
                 let rect = Rect::from_min_size(Pos2::new(x0 + i as f32 * tab, bar.top()), Vec2::new(tab, bar.height()));
-                let resp = ui.interact(rect, ui.id().with(("page", i)), Sense::click());
-                let on = self.page == page;
+                let resp = ui.interact(rect, ui.id().with(("space", i)), Sense::click());
+                let on = here == Some(space);
                 let active_t = ctx.animate_bool_with_time(ui.id().with(("page_on", i)), on, 0.16);
                 let hover_t = ctx.animate_bool_with_time(ui.id().with(("page_hov", i)), resp.hovered() && !on, 0.14);
                 if hover_t > 0.01 {
@@ -2515,19 +2712,14 @@ impl App {
                 let colour = base_col.lerp_to_gamma(Color32::WHITE, active_t);
                 let icon_col = base_col.lerp_to_gamma(accent(), active_t);
                 let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
-                paint_icon(&p, page.icon(), icon, icon_col);
-                let short_name = if tab < 72.0 && name == "Cutting Board" { "Cut" } else { name };
-                p.with_clip_rect(rect.shrink2(Vec2::new(2.0, 0.0))).text(
-                    rect.center() + Vec2::new(0.0, 12.0),
-                    Align2::CENTER_CENTER,
-                    short_name,
-                    FontId::proportional(10.5),
-                    colour,
-                );
-                if resp.clicked() {
-                    self.page = page;
+                paint_icon(&p, space.icon(), icon, icon_col);
+                p.text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, space.name(), FontId::proportional(11.0), colour);
+                if resp.clicked() && !on {
+                    let last = ctx.data(|d| d.get_temp::<Page>(egui::Id::new(("space-last", space.name()))));
+                    self.page = last.unwrap_or(space.pages()[0].0);
                 }
-                resp.on_hover_text(name);
+                let inside: Vec<&str> = space.pages().iter().map(|(_, n)| *n).collect();
+                resp.on_hover_text(inside.join(" · "));
             }
         });
         self.h.areas.insert("pages", pages.response.rect);
@@ -2546,7 +2738,8 @@ impl App {
             let card_h = thumb_h + 20.0;
 
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // Blocks of several clips to use again.
+                // Your own files, then blocks of several clips, to use again.
+                self.my_elements_section(ui, ctx);
                 self.blocks_section(ui);
                 // Saved Element Presets (user-created reusable configured clips)
                 ui.horizontal(|ui| {
@@ -2626,166 +2819,6 @@ impl App {
                 }
                 ui.add_space(10.0);
 
-                ui.label(egui::RichText::new("Channel & Overlays").color(TEXT).strong());
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
-                    // 1. Subscribe / Like / Bell (Green Screen)
-                    {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let p = ui.painter();
-                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
-                        p.rect_filled(thumb, 4.0, Color32::from_rgb(28, 86, 48));
-                        let pill = Rect::from_center_size(thumb.center(), Vec2::new(card_w * 0.62, 22.0));
-                        p.rect_filled(pill, 4.0, Color32::from_rgb(212, 36, 36));
-                        p.text(pill.center(), Align2::CENTER_CENTER, "▶ SUBSCRIBE", FontId::proportional(9.5), Color32::WHITE);
-                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
-                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "Subscribe (Green)", FontId::proportional(10.5), TEXT);
-                        if resp.on_hover_text("Click to add green-screen Subscribe animation onto V2 at playhead").clicked() {
-                            let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
-                            if let Some(id) = self.project.media.iter().find(|m| m.path == path).map(|m| m.id) {
-                                self.connect_media_at(id, self.playhead, 1);
-                            } else if path.is_file() {
-                                self.import(vec![path], ctx);
-                            } else {
-                                self.pick_files(ctx);
-                            }
-                        }
-                    }
-                    // 2. Subscribe Title Card
-                    {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let p = ui.painter();
-                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
-                        p.rect_filled(thumb, 4.0, Color32::from_rgb(34, 38, 52));
-                        if let Some((text, look)) = retrocut_core::titles::preset("subscribe") {
-                            let big = retrocut_core::TitleLook { size: (look.size * 2.2).min(0.28), ..look };
-                            titles_ui::draw_title(p, thumb.shrink(2.0), text, &big, 30.0, 60.0);
-                        }
-                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
-                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "Subscribe Title", FontId::proportional(10.5), TEXT);
-                        if resp.on_hover_text("Click to add the Subscribe title at playhead").clicked() {
-                            let at = self.playhead;
-                            self.add_title_at("subscribe", at);
-                        }
-                    }
-                    // 3. FX Adjustment Layer
-                    {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let p = ui.painter();
-                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
-                        p.rect_filled(thumb, 4.0, fx_ui::FX_LAYER.linear_multiply(0.32));
-                        p.text(thumb.center(), Align2::CENTER_CENTER, "FX", FontId::proportional(18.0), fx_ui::FX_LAYER.linear_multiply(1.4));
-                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
-                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, "FX Layer", FontId::proportional(10.5), TEXT);
-                        if resp.on_hover_text("Click to add an FX Adjustment Layer on V2 at playhead").clicked() {
-                            let at = self.playhead;
-                            let id = self.add_fx_layer_media();
-                            self.connect_media_at(id, at, 1);
-                        }
-                    }
-                });
-
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Crumpled Paper Stills (1–8)").color(TEXT).strong());
-                ui.add_space(4.0);
-                let mut papers: Vec<retrocut_media::background::Background> = vec![retrocut_media::background::Background::CrumpledPaper { moving: true }];
-                for n in 1..=8u8 {
-                    papers.push(retrocut_media::background::Background::CrumpledPaperFrame(n));
-                }
-                for &bg in &papers {
-                    self.ask_preview(bg, ctx);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
-                    for bg in papers {
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                        let p = ui.painter();
-                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, thumb_h));
-                        p.rect_filled(thumb, 4.0, BG2);
-                        if let Some(tex) = self.bg.previews.get(&bg.path()) {
-                            p.image(tex.id(), thumb.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                        }
-                        if bg.animated() {
-                            p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(4.0, 4.0), Vec2::new(34.0, 14.0)), 2.0, Color32::from_black_alpha(170));
-                            p.text(thumb.left_top() + Vec2::new(21.0, 11.0), Align2::CENTER_CENTER, "ANIM", FontId::proportional(8.5), Color32::WHITE);
-                        }
-                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
-                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, bg.name(), FontId::proportional(10.5), TEXT);
-                        if resp.on_hover_text("Click to add onto the timeline at playhead").clicked() {
-                            let id = self.add_background(bg);
-                            self.connect_media_at(id, self.playhead, 1);
-                        }
-                    }
-                });
-
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new("Retro SFX & Startup Chime").color(TEXT).strong());
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(spacing);
-                    for &(kind, label) in retrocut_playback::audio::RETRO_SFX {
-                        let sfx_h = 48.0;
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sfx_h), Sense::click());
-                        let p = ui.painter();
-                        let thumb = Rect::from_min_size(rect.min, Vec2::new(card_w, 28.0));
-                        p.rect_filled(thumb, 4.0, CLIP_AUDIO.linear_multiply(0.28));
-                        // Decorative mini waveform bars
-                        let bars = 12;
-                        let bw = (thumb.width() - 16.0) / bars as f32;
-                        for i in 0..bars {
-                            let frac = ((i as f32 * 1.7 + kind.len() as f32).sin().abs() * 0.65 + 0.25).min(0.95);
-                            let bh = thumb.height() * 0.65 * frac;
-                            let bx = thumb.left() + 8.0 + i as f32 * bw;
-                            p.rect_filled(Rect::from_center_size(Pos2::new(bx + bw * 0.35, thumb.center().y), Vec2::new((bw * 0.55).max(2.0), bh)), 1.0, CLIP_AUDIO.linear_multiply(1.3));
-                        }
-                        p.rect_stroke(thumb, 4.0, Stroke::new(if resp.hovered() { 1.5_f32 } else { 1.0_f32 }, if resp.hovered() { accent() } else { LINE }), StrokeKind::Inside);
-                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, label, FontId::proportional(10.5), TEXT);
-                        if resp.on_hover_text("Click to add SFX to A2 at playhead").clicked() {
-                            let wav_path = std::env::temp_dir().join("antoncut_sfx").join(format!("{kind}.wav"));
-                            if let Some(id) = self.project.media.iter().find(|m| m.path == wav_path).map(|m| m.id) {
-                                if !wav_path.exists() {
-                                    let _ = retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path);
-                                }
-                                self.lib_selected = Some(id);
-                                self.connect_media_at(id, self.playhead, -1);
-                            } else if retrocut_playback::audio::write_retro_sfx_wav(kind, &wav_path).is_ok() {
-                                let samples = retrocut_playback::audio::synth_retro_sfx(kind, 48_000);
-                                let secs = (samples.len() / 2) as f64 / 48_000.0;
-                                let id = self.project.add_media(MediaItem {
-                                    id: 0,
-                                    path: wav_path,
-                                    name: label.to_string(),
-                                    duration: Time::from_secs(secs),
-                                    width: 0,
-                                    height: 0,
-                                    fps: 0.0,
-                                    has_video: false,
-                                    has_audio: true,
-                                    vfr: false,
-                                    still: false,
-                                    codec: "pcm_s16le".into(),
-                                });
-                                self.queue_assets(id);
-                                self.lib_selected = Some(id);
-                                self.dirty = true;
-                                self.connect_media_at(id, self.playhead, -1);
-                            }
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button("🎵 Import Startup Song (.wav)").clicked() {
-                        let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
-                        if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
-                            self.import(vec![wav], ctx);
-                        }
-                    }
-                    if ui.button("▶ Replay Splash").clicked() {
-                        self.replay_startup_splash();
-                    }
-                });
             });
         });
     }
@@ -2799,26 +2832,14 @@ impl App {
             self.pick_files(ctx);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.menu_button("Elements", |ui| {
-                if ui.button("Import subscribe animation").clicked() {
-                    let path = PathBuf::from("E:/05 Channel Assets/Anton Craft Elements/YouTube like subscribe bell icon buttons green screen  End Screen.mp4");
-                    if path.is_file() {
-                        self.import(vec![path], ctx);
-                    } else {
-                        self.pick_files(ctx);
+            ui.menu_button("🎵 + Music ▾", |ui| {
+                for (name, file, bytes) in my_elements_ui::BUILT_IN_MUSIC {
+                    if ui.button(*name).on_hover_text("Put it on a sound row at the playhead").clicked() {
+                        if let Some(path) = my_elements_ui::built_in_file(file, bytes) {
+                            self.add_file_at_playhead(name, path, ctx);
+                        }
+                        ui.close_menu();
                     }
-                    ui.close_menu();
-                }
-                if ui.button("Import Y2K / XP Startup Song (.wav)").clicked() {
-                    let wav = retrocut_media::background::cache_dir().join("AntonCut-Y2K-Startup-Chime.wav");
-                    if retrocut_playback::audio::write_startup_jingle_wav(&wav).is_ok() {
-                        self.import(vec![wav], ctx);
-                    }
-                    ui.close_menu();
-                }
-                if ui.button("Replay Startup Splash Screen").clicked() {
-                    self.replay_startup_splash();
-                    ui.close_menu();
                 }
             });
             ui.menu_button("🔊 + Retro SFX ▾", |ui| {
@@ -3540,6 +3561,11 @@ impl App {
             self.frame_dt_ema = self.frame_dt_ema * 0.85 + dt * 0.15;
         }
         self.collect_imports();
+        self.collect_proxies();
+        self.collect_voice(ctx);
+        self.voice_editor_window(ctx);
+        self.collect_my_elements(ctx);
+        self.refresh_captions();
         self.collect_footage_download(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
@@ -3601,6 +3627,7 @@ impl App {
         self.resolve_windows(ctx);
         self.caption_clip_window(ctx);
         self.capture_windows(ctx);
+        self.space_tabs(ctx);
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {
@@ -3632,17 +3659,12 @@ impl App {
                 ctx.style_mut(|s| {
                     s.spacing.scroll = egui::style::ScrollStyle::solid();
                 });
-                if !self.viewer_fullscreen && self.show_inspector && self.inspector_wanted() {
+                if !self.viewer_fullscreen && self.show_inspector {
                     egui::SidePanel::right("inspector")
                         .frame(flat(BG1))
                         .default_width(340.0)
-                        .width_range(160.0..=560.0)
-                        .show(ctx, |ui| {
-                        if self.player.is_playing() {
-                            ui.disable();
-                        }
-                        self.inspector(ui);
-                    });
+                        .width_range(220.0..=560.0)
+                        .show(ctx, |ui| self.right_panel(ui));
                 }
                 if !self.viewer_fullscreen && self.s.show {
                     egui::SidePanel::right("sections")
@@ -3664,22 +3686,38 @@ impl App {
                 self.h.areas.insert("viewer", viewer.response.rect);
             }
             Page::Look => {
-                egui::SidePanel::right("look")
+                // Laid out like a colour page in a pro editor: the grading
+                // tools across the bottom, a slim timeline above them, and the
+                // viewer with its scope side by side on top.
+                egui::TopBottomPanel::bottom("grading")
                     .frame(flat(BG1))
-                    .default_width(360.0)
-                    .width_range(330.0..=520.0)
+                    .resizable(true)
+                    .default_height(330.0)
+                    .min_height(240.0)
                     .show(ctx, |ui| {
                         if self.player.is_playing() {
                             ui.disable();
                         }
-                        self.look_inspector(ui);
+                        self.grading_panel(ui);
                     });
                 egui::TopBottomPanel::bottom("timeline")
                     .frame(flat(BG0))
                     .resizable(true)
-                    .default_height(240.0)
-                    .min_height(180.0)
+                    .default_height(170.0)
+                    .min_height(120.0)
                     .show(ctx, |ui| self.timeline(ui));
+                egui::SidePanel::right("look-scope")
+                    .frame(flat(BG1))
+                    .default_width(420.0)
+                    .width_range(260.0..=640.0)
+                    .show(ctx, |ui| {
+                        egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+                            ui.label(egui::RichText::new("RGB Parade").color(TEXT).strong());
+                            ui.add_space(6.0);
+                            let h = (ui.available_height() - 40.0).clamp(120.0, 420.0);
+                            Self::paint_rgb_parade_sized(ui, self.lk.scope.as_ref(), h);
+                        });
+                    });
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Motion => {

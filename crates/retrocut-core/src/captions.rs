@@ -172,6 +172,10 @@ impl CaptionStyle {
                 outline_size: 0.07,
                 highlight: [255, 225, 74],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::Box => Look {
@@ -182,6 +186,10 @@ impl CaptionStyle {
                 outline_size: 0.3,
                 highlight: [224, 33, 138],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::Rounded => Look {
@@ -192,6 +200,10 @@ impl CaptionStyle {
                 outline_size: 0.08,
                 highlight: [255, 225, 74],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::AntonRed => Look {
@@ -202,6 +214,10 @@ impl CaptionStyle {
                 outline_size: 0.28,
                 highlight: [255, 225, 74],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::Hormozi => Look {
@@ -212,6 +228,10 @@ impl CaptionStyle {
                 outline_size: 0.10,
                 highlight: [34, 255, 102],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::PixelRPG => Look {
@@ -222,6 +242,10 @@ impl CaptionStyle {
                 outline_size: 0.34,
                 highlight: [255, 215, 64],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::CinemaYellow => Look {
@@ -232,6 +256,10 @@ impl CaptionStyle {
                 outline_size: 0.065,
                 highlight: [255, 255, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::NeonCyber => Look {
@@ -242,6 +270,10 @@ impl CaptionStyle {
                 outline_size: 0.09,
                 highlight: [255, 46, 178],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::Sunset => Look {
@@ -252,6 +284,10 @@ impl CaptionStyle {
                 outline_size: 0.09,
                 highlight: [255, 225, 74],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::MintPop => Look {
@@ -262,6 +298,10 @@ impl CaptionStyle {
                 outline_size: 0.08,
                 highlight: [180, 255, 220],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::SkyBox => Look {
@@ -272,6 +312,10 @@ impl CaptionStyle {
                 outline_size: 0.3,
                 highlight: [255, 225, 74],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::GoldBar => Look {
@@ -282,6 +326,10 @@ impl CaptionStyle {
                 outline_size: 0.28,
                 highlight: [200, 0, 20],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::Minimal => Look {
@@ -292,6 +340,10 @@ impl CaptionStyle {
                 outline_size: 0.04,
                 highlight: [120, 200, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::RoyalPurple => Look {
@@ -302,6 +354,10 @@ impl CaptionStyle {
                 outline_size: 0.09,
                 highlight: [255, 225, 74],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::GameBoy => Look {
@@ -312,6 +368,10 @@ impl CaptionStyle {
                 outline_size: 0.34,
                 highlight: [48, 98, 48],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::Arcade => Look {
@@ -322,6 +382,10 @@ impl CaptionStyle {
                 outline_size: 0.12,
                 highlight: [255, 60, 60],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::Ice => Look {
@@ -332,6 +396,10 @@ impl CaptionStyle {
                 outline_size: 0.08,
                 highlight: [90, 220, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::Bubblegum => Look {
@@ -342,6 +410,10 @@ impl CaptionStyle {
                 outline_size: 0.3,
                 highlight: [255, 225, 74],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::ImpactClassic => Look {
@@ -352,6 +424,10 @@ impl CaptionStyle {
                 outline_size: 0.08,
                 highlight: [255, 225, 74],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::BoldRed => Look {
@@ -362,6 +438,10 @@ impl CaptionStyle {
                 outline_size: 0.09,
                 highlight: [230, 0, 18],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::ComicYellow => Look {
@@ -372,6 +452,10 @@ impl CaptionStyle {
                 outline_size: 0.1,
                 highlight: [255, 255, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::CleanShadow => Look {
@@ -382,6 +466,10 @@ impl CaptionStyle {
                 outline_size: 0.02,
                 highlight: [90, 200, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::PurpleBox => Look {
@@ -392,6 +480,10 @@ impl CaptionStyle {
                 outline_size: 0.28,
                 highlight: [255, 225, 74],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::Fire => Look {
@@ -402,6 +494,10 @@ impl CaptionStyle {
                 outline_size: 0.09,
                 highlight: [255, 255, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::MintBox => Look {
@@ -412,6 +508,10 @@ impl CaptionStyle {
                 outline_size: 0.28,
                 highlight: [200, 0, 90],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::RetroPink => Look {
@@ -422,6 +522,10 @@ impl CaptionStyle {
                 outline_size: 0.14,
                 highlight: [255, 240, 120],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::Newsroom => Look {
@@ -432,6 +536,10 @@ impl CaptionStyle {
                 outline_size: 0.3,
                 highlight: [255, 200, 40],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
             CaptionStyle::LimePunch => Look {
@@ -442,6 +550,10 @@ impl CaptionStyle {
                 outline_size: 0.1,
                 highlight: [255, 255, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             // Set per project; this is only what a new custom style starts as.
@@ -454,6 +566,10 @@ impl CaptionStyle {
                 outline_size: 0.036,
                 highlight: [255, 255, 255],
                 shadow: true,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: false,
             },
             CaptionStyle::DarkPill => Look {
@@ -464,6 +580,10 @@ impl CaptionStyle {
                 outline_size: 0.28,
                 highlight: [255, 138, 42],
                 shadow: false,
+                shadow_depth: 0.04,
+                shadow_dark: 0.5,
+                shadow_colour: [0, 0, 0],
+                shadow_angle: 45.0,
                 boxed: true,
             },
         }
@@ -482,6 +602,13 @@ pub struct Look {
     /// Colour of the word being spoken.
     pub highlight: [u8; 3],
     pub shadow: bool,
+    /// How far the shadow falls, as a share of the letter size.
+    pub shadow_depth: f32,
+    /// How dark the shadow is, 0 (none) to 1 (solid).
+    pub shadow_dark: f32,
+    pub shadow_colour: [u8; 3],
+    /// Which way the shadow falls, degrees: 0 right, 90 down.
+    pub shadow_angle: f32,
     pub boxed: bool,
 }
 
@@ -536,6 +663,10 @@ impl CustomLook {
             outline_size: self.outline_size.clamp(0.0, 0.4),
             highlight: self.highlight,
             shadow: self.shadow,
+            shadow_depth: 0.04,
+            shadow_dark: 0.5,
+            shadow_colour: [0, 0, 0],
+            shadow_angle: 45.0,
             boxed: self.boxed,
         }
     }
@@ -582,12 +713,88 @@ pub struct CaptionOptions {
     /// The look used when `style` is [`CaptionStyle::Custom`].
     #[serde(default)]
     pub custom: CustomLook,
+    /// Every caption's size, times the style's own (1 = as designed).
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// How far the captions sit above (+) or below (-) the style's place,
+    /// as a share of the frame height.
+    #[serde(default)]
+    pub raise: f32,
+    /// Shadow distance, times the usual (0 = no shadow). `None` keeps the
+    /// style's own (its shadow on or off at the usual distance).
+    #[serde(default)]
+    pub shadow_size: Option<f32>,
+    /// How dark the shadow is, 0 to 1.
+    #[serde(default = "half")]
+    pub shadow_dark: f32,
+    /// The shadow's colour, if not black.
+    #[serde(default)]
+    pub shadow_colour: Option<[u8; 3]>,
+    /// Which way the shadow falls, degrees (45 = down and right).
+    #[serde(default = "down_right")]
+    pub shadow_angle: f32,
+    /// Outline colour (box colour for boxed styles), if not the style's.
+    #[serde(default)]
+    pub outline_colour: Option<[u8; 3]>,
+    /// Outline thickness (box padding for boxed styles) as a share of the
+    /// letter size, if not the style's.
+    #[serde(default)]
+    pub outline_size: Option<f32>,
+    /// Size the captions to the frame by themselves: a full line fills
+    /// most of the width, in any format and style.
+    #[serde(default)]
+    pub auto_size: bool,
+}
+
+fn down_right() -> f32 {
+    45.0
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl CaptionOptions {
     /// The look the captions are drawn with: the style's, or your own.
     pub fn look(&self) -> Look {
-        if self.style == CaptionStyle::Custom { self.custom.look() } else { self.style.look() }
+        let mut look = if self.style == CaptionStyle::Custom { self.custom.look() } else { self.style.look() };
+        if let Some(c) = self.outline_colour {
+            look.outline = c;
+        }
+        if let Some(s) = self.outline_size {
+            look.outline_size = s.clamp(0.0, 0.5);
+        }
+        look.shadow_colour = self.shadow_colour.unwrap_or([0, 0, 0]);
+        look.shadow_angle = self.shadow_angle;
+        if self.auto_size {
+            look.size *= self.auto_scale(&look);
+        } else {
+            look.size *= self.scale.clamp(0.4, 2.0);
+        }
+        if let Some(s) = self.shadow_size {
+            look.shadow = s > 0.01;
+            look.shadow_depth = 0.04 * s.clamp(0.0, 4.0);
+        }
+        look.shadow_dark = self.shadow_dark.clamp(0.0, 1.0);
+        look
+    }
+
+    /// The size that makes a full line (the rules' longest) fill about 82 %
+    /// of the frame's width in this look, times the style's own size.
+    pub fn auto_scale(&self, look: &Look) -> f32 {
+        let letters = self.rules.max_chars.clamp(8, 60) as f32;
+        let ends = 2.0 * look.outline_size * if look.boxed { 1.4 } else { 1.0 };
+        let want = 0.82 / (letters * width_per_letter(look.font) + ends);
+        (want / look.size.max(0.001)).clamp(0.5, 1.8)
+    }
+
+    /// How far up the frame the captions sit, with your raise.
+    pub fn height_from_bottom(&self) -> f32 {
+        (self.style.height_from_bottom() + self.raise).clamp(0.04, 0.92)
     }
 }
 
@@ -727,7 +934,7 @@ impl CaptionAnim {
 
 impl Default for CaptionOptions {
     fn default() -> Self {
-        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default() }
+        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default(), scale: 1.0, raise: 0.0, shadow_size: None, shadow_dark: 0.5, shadow_colour: None, shadow_angle: 45.0, outline_colour: None, outline_size: None, auto_size: false }
     }
 }
 
@@ -775,9 +982,18 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         let (a, b) = (start.secs().max(0.0), end.secs().min(total));
         for (index, w) in words.iter().enumerate() {
             let at = start.secs() + (w.start - source_in).secs();
-            if at >= a - 1e-6 && at < b {
-                let end = (at + (w.end - w.start).secs().max(0.0)).min(b);
-                out.push(Spoken { text: w.text.clone(), start: at, end, cut: Some(clip_cut), media, index });
+            let to = at + (w.end - w.start).secs().max(0.0);
+            // Speech-to-text times are rough: a word heard at the start of a
+            // clip is often said to begin a little before it ("and" just
+            // before the cut), and a word before a pause is often stretched
+            // over the silence ("runs" lasting 1.8 s). So a word shows when
+            // a real part of it is inside the clip, not only when its start is.
+            let overlap = to.min(b) - at.max(a);
+            let enough = (0.6 * (to - at).min(0.3)).max(0.02);
+            let inside = if to - at < 1e-6 { at >= a - 1e-6 && at < b } else { overlap >= enough };
+            if inside {
+                let shown = at.max(a);
+                out.push(Spoken { text: w.text.clone(), start: shown, end: to.min(b).max(shown), cut: Some(clip_cut), media, index });
             }
         }
     };
@@ -809,14 +1025,73 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    sentence_case(&mut out);
     (out, stretches)
+}
+
+/// Cuts move words next to new neighbours, so a word said mid-sentence can
+/// end up starting one ("…in the future. so download"). The first word of the
+/// video and every word after a full stop, question or exclamation mark
+/// starts with a capital.
+fn sentence_case(words: &mut [Spoken]) {
+    let mut starts = true;
+    for w in words.iter_mut() {
+        if starts {
+            let mut chars = w.text.chars();
+            if let Some(first) = chars.next() {
+                if first.is_lowercase() {
+                    w.text = first.to_uppercase().chain(chars).collect();
+                }
+            }
+        }
+        let t = w.text.trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}']);
+        if !t.is_empty() {
+            starts = t.ends_with(['.', '!', '?']);
+        }
+    }
 }
 
 /// The caption lines for the project as it is now.
 pub fn lines(project: &Project) -> Vec<Line> {
     let (words, cuts) = spoken(project);
     let f = project.format();
-    build(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &project.captions.rules)
+    // A line never holds more letters than fit across the frame in this style.
+    let mut rules = project.captions.rules.clone();
+    rules.max_chars = rules.max_chars.min(chars_that_fit(&project.captions.look(), project.captions.anim));
+    build(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &rules)
+}
+
+/// How many letters of a caption line fit across the frame in this look,
+/// roughly: letter size and the font's width (a pixel font's letters are as
+/// wide as they are tall; Impact's are narrow), less the box or outline at
+/// both ends and room for an animation that grows the spoken word. Lines are
+/// drawn on one row, so a line wider than this ran off both sides.
+/// About how wide one letter of a font is, as a share of the letter size.
+pub fn width_per_letter(font: &str) -> f32 {
+    match font {
+        "Press Start 2P" => 1.0,
+        "Arial Black" => 0.68,
+        "Poppins Black" => 0.64,
+        "Arial Rounded MT Bold" => 0.58,
+        "Open Sans" | "Open Sans SemiCondensed ExtraBold" => 0.55,
+        "Impact" => 0.46,
+        _ => 0.62,
+    }
+}
+
+pub fn chars_that_fit(look: &Look, anim: CaptionAnim) -> usize {
+    let width_per_letter = width_per_letter(look.font);
+    let ends = 2.0 * look.size * look.outline_size * if look.boxed { 1.4 } else { 1.0 };
+    let room = (0.9 - ends).max(0.2);
+    // A grown word takes the space of a few more letters.
+    let grow = match anim {
+        CaptionAnim::Zoom => 1.4,
+        CaptionAnim::Pop => 1.18,
+        CaptionAnim::PopIn => 1.1,
+        _ => 1.0,
+    };
+    let fit = room / (look.size * width_per_letter) - 6.0 * (grow - 1.0);
+    (fit.floor() as usize).max(8)
 }
 
 fn ends_with(text: &str, set: &str) -> bool {
@@ -949,7 +1224,9 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
 pub fn retext(project: &mut Project, line: &Line, text: &str) -> Result<(), String> {
     let (Some(first), Some(last)) = (line.words.first(), line.words.last()) else { return Err("that line is empty".into()) };
     let (lo, hi) = (first.index, last.index);
-    let one_run = line.words.iter().enumerate().all(|(i, w)| w.media == first.media && w.index == lo + i);
+    // One recording, in order. Words hidden inside the line (too short to
+    // show at a cut) are part of what is being retyped.
+    let one_run = line.words.iter().all(|w| w.media == first.media) && line.words.windows(2).all(|p| p[0].index < p[1].index);
     let words = project.transcripts.get_mut(&first.media).filter(|w| one_run && hi < w.len()).ok_or("that line can't be edited in one go")?;
     let new: Vec<&str> = text.split_whitespace().collect();
     if new.len() == hi - lo + 1 {
@@ -1021,8 +1298,10 @@ pub fn ass_look(lines: &[Line], look: Look, height: f32, anim: CaptionAnim, size
     let (border, outline, shadow) = if look.boxed {
         (3, letter * look.outline_size, 0.0)
     } else {
-        (1, letter * look.outline_size, if look.shadow { letter * 0.04 } else { 0.0 })
+        (1, letter * look.outline_size, if look.shadow { letter * look.shadow_depth } else { 0.0 })
     };
+    let back = ((1.0 - look.shadow_dark.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    let [sr, sg, sb] = look.shadow_colour;
     let mut out = format!(
         "[Script Info]
 ScriptType: v4.00+
@@ -1033,7 +1312,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{},{:.1},{fill},{fill},{},&H80000000&,-1,0,0,0,100,100,0,0,{border},{outline:.1},{shadow:.1},5,0,0,0,1
+Style: Cap,{},{:.1},{fill},{fill},{},&H{back:02X}{sb:02X}{sg:02X}{sr:02X}&,-1,0,0,0,100,100,0,0,{border},{outline:.1},{shadow:.1},5,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1080,6 +1359,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             out += &format!("Dialogue: 0,{},{},Cap,,0,0,0,,{pos}{}
 ", ass_time(a), ass_time(b), text.join(" "));
         }
+    }
+    // The shadow falls the chosen way: the same distance, turned.
+    if shadow > 0.0 && (look.shadow_angle - 45.0).abs() > 0.01 {
+        let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
+        let d = shadow * std::f32::consts::SQRT_2;
+        out = out.replace(",Cap,,0,0,0,,", &format!(",Cap,,0,0,0,,{{\\xshad{:.1}\\yshad{:.1}}}", d * ca, d * sa));
     }
     out
 }
@@ -1169,7 +1454,7 @@ fn animated_events(line: &Line, on: Option<usize>, (a, b): (f64, f64), anim: Cap
 /// `font(name)` gives a title font's file name and line height / letter size.
 pub fn script(project: &Project, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> Option<String> {
     let lines = lines(project);
-    let (look, height, anim) = (project.captions.look(), project.captions.style.height_from_bottom(), project.captions.anim);
+    let (look, height, anim) = (project.captions.look(), project.captions.height_from_bottom(), project.captions.anim);
     let caps = ass_look(if project.captions.show { &lines } else { &[] }, look, height, anim, size, Time::ZERO);
     let tl = &project.timeline;
     let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter(|t| !t.is_caption || project.captions.show).filter_map(|t| Some((tl.title_start(t)?, t))).collect();
@@ -1384,7 +1669,7 @@ mod tests {
         p.timeline.connect(a, Time::from_secs(1.0), vo, "vo", Time::ZERO, Time::from_secs(3.0), -1).unwrap();
         let lines = lines(&p);
         let said: Vec<&str> = lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.as_str())).collect();
-        assert_eq!(said, ["one", "two", "three"]);
+        assert_eq!(said, ["One", "two", "three"]);
         // Its own clip decides where lines break, not the cut underneath it.
         assert_eq!(lines.len(), 1, "{lines:?}");
     }
@@ -1411,11 +1696,49 @@ mod tests {
         // Use only 3.5 s to 7 s of the file.
         p.timeline.append(id, "vo", Time::from_secs(3.5), Time::from_secs(3.5), Time::from_secs(10.0)).unwrap();
         let (words, cuts) = spoken(&p);
-        assert_eq!(words.iter().map(|w| (w.text.as_str(), w.start)).collect::<Vec<_>>(), [("four", 0.5), ("six", 2.5)]);
+        assert_eq!(words.iter().map(|w| (w.text.as_str(), w.start)).collect::<Vec<_>>(), [("Four", 0.5), ("six", 2.5)]);
         assert_eq!(cuts, [(0.0, 3.5)]);
         assert_eq!(words[0].index, 2);
         // 1.7 s apart, so each word is its own line.
         assert_eq!(lines(&p).len(), 2);
+    }
+
+    #[test]
+    fn a_word_after_a_full_stop_starts_with_a_capital() {
+        let mut w = say("in the future. so download it! and try");
+        sentence_case(&mut w);
+        let t: Vec<&str> = w.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(t, ["In", "the", "future.", "So", "download", "it!", "And", "try"]);
+    }
+
+    #[test]
+    fn words_at_the_edge_of_a_cut_still_show() {
+        // Whisper says "and" starts 0.24 s before the clip does, and stretches
+        // "runs" over the silence before the next clip; both are heard.
+        let mut p = Project::default();
+        let id = p.add_media(MediaItem {
+            id: 0,
+            path: "vo.wav".into(),
+            name: "vo.wav".into(),
+            duration: Time::from_secs(60.0),
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: true,
+            vfr: false,
+            still: false,
+            codec: String::new(),
+        });
+        let w = |t: &str, s: f64, e: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(e) };
+        p.transcripts.insert(id, vec![w("and", 46.28, 46.78), w("not", 46.78, 47.0), w("that", 47.2, 47.48), w("it", 47.62, 48.12), w("runs", 48.12, 49.88), w("in", 49.88, 50.06), w("rust", 50.06, 50.4)]);
+        p.timeline.append(id, "vo", Time::from_secs(46.52), Time::from_secs(47.55 - 46.52), Time::from_secs(60.0)).unwrap();
+        p.timeline.append(id, "vo", Time::from_secs(49.49), Time::from_secs(50.5 - 49.49), Time::from_secs(60.0)).unwrap();
+        let (words, _) = spoken(&p);
+        let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(said, ["And", "not", "that", "runs", "in", "rust"]);
+        // A word is never shown before the clip it is heard in starts.
+        assert!(words.iter().all(|w| w.start >= 0.0 && w.end >= w.start));
     }
 
     #[test]
@@ -1547,6 +1870,23 @@ mod tests {
         assert!(rise.iter().any(|e| e.starts_with("Dialogue: 1,") && e.contains(r"\move(960,965,960,918,0,180)") && e.contains(r"\alpha&HFF&\t(0,180,\alpha&H00&)")));
         // Flash starts the spoken word white.
         assert!(events(CaptionAnim::Flash)[1].contains(r"\c&HFFFFFF&\t(0,200,\c&H4AE1FF&)"));
+    }
+
+    #[test]
+    fn big_styles_get_shorter_lines_so_they_stay_on_the_frame() {
+        // Big and heavy: fewer letters than the usual 22.
+        let heavy = chars_that_fit(&CaptionStyle::Hormozi.look(), CaptionAnim::None);
+        assert!(heavy < 22, "{heavy}");
+        // Growing the spoken word takes a little more room still.
+        assert!(chars_that_fit(&CaptionStyle::Hormozi.look(), CaptionAnim::Zoom) < heavy);
+        // A small plain style keeps the usual limit.
+        assert!(chars_that_fit(&CaptionStyle::Box.look(), CaptionAnim::None) >= 22);
+        // Lines built for the heavy style hold no more letters than fit.
+        let mut p = Project::default();
+        p.captions.style = CaptionStyle::Hormozi;
+        let cap = chars_that_fit(&p.captions.look(), p.captions.anim);
+        let lines = build(say("today we're making sorry about that one quick thing for you all"), &[], (60, 1), &CaptionRules { max_chars: cap, ..CaptionRules::default() });
+        assert!(lines.iter().all(|l| l.text().chars().count() <= cap + 2), "{lines:?}");
     }
 
     #[test]

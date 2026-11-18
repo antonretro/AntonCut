@@ -111,6 +111,16 @@ pub struct TitleLook {
     /// Outline width (or box padding) as a fraction of the letter size.
     pub outline_size: f32,
     pub shadow: bool,
+    /// Shadow distance, times the usual.
+    pub shadow_size: f32,
+    /// How dark the shadow is, 0 to 1.
+    pub shadow_dark: f32,
+    /// The shadow's colour.
+    pub shadow_colour: [u8; 3],
+    /// Which way the shadow falls, degrees: 0 right, 90 down.
+    pub shadow_angle: f32,
+    /// How soft the shadow is, as a share of the letter size (0 = sharp).
+    pub shadow_blur: f32,
     /// Text on a solid box (in `outline`'s colour) instead of an outline.
     pub boxed: bool,
     /// Where the anchor point sits, as fractions of the frame (0..1).
@@ -196,6 +206,15 @@ pub fn spoken_word(look: &TitleLook, local: f64) -> Option<usize> {
     look.word_starts.iter().rposition(|s| (*s as f64) <= local + 1e-6)
 }
 
+impl TitleLook {
+    /// Where the shadow falls from the text, as shares of the letter size.
+    pub fn shadow_offset(&self) -> (f32, f32) {
+        let d = 0.05 * std::f32::consts::SQRT_2 * self.shadow_size.clamp(0.0, 4.0);
+        let a = self.shadow_angle.to_radians();
+        (d * a.cos(), d * a.sin())
+    }
+}
+
 impl Default for TitleLook {
     fn default() -> Self {
         TitleLook {
@@ -206,6 +225,11 @@ impl Default for TitleLook {
             outline: [0, 0, 0],
             outline_size: 0.08,
             shadow: true,
+            shadow_size: 1.0,
+            shadow_dark: 0.5,
+            shadow_colour: [0, 0, 0],
+            shadow_angle: 45.0,
+            shadow_blur: 0.0,
             boxed: false,
             pos: [0.5, 0.5],
             anchor: 5,
@@ -576,16 +600,32 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let ms = (l.anim_secs.max(0.0) * 1000.0).round() as i64;
         let out_ms = if l.fade_out { 300.min((t.duration.secs() * 1000.0 / 3.0) as i64) } else { 0 };
         let pad = letter * l.outline_size;
-        let shadow = if l.shadow && !l.boxed { letter * 0.05 } else { 0.0 };
-        let base = format!("\\an{}\\fn{}\\fs{:.1}\\c{}\\3c{}\\bord{:.1}\\shad{:.1}", l.anchor.clamp(1, 9), font_name, fs, colour(l.fill), colour(l.outline), pad, shadow);
+        let (sx, sy) = l.shadow_offset();
+        let (sx, sy) = if l.shadow && !l.boxed { (sx * letter, sy * letter) } else { (0.0, 0.0) };
+        // A soft shadow is its own event under the title (the renderer would
+        // otherwise soften the outline too); a sharp one is the renderer's.
+        let soft = l.shadow && !l.boxed && l.shadow_blur > 0.001;
+        let (nx, ny) = if soft { (0.0, 0.0) } else { (sx, sy) };
+        let head = format!("\\an{}\\fn{}\\fs{:.1}", l.anchor.clamp(1, 9), font_name, fs);
+        let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\xshad{nx:.1}\\yshad{ny:.1}\\4c{}\\4a{}", colour(l.fill), colour(l.outline), pad, colour(l.shadow_colour), alpha(l.shadow_dark));
+        let shadow_base = format!(
+            "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\shad0\\blur{1:.1}\\1a{2}\\3a{2}",
+            colour(l.shadow_colour),
+            l.shadow_blur * letter,
+            alpha(l.shadow_dark)
+        );
+        let plain = Title { look: TitleLook { highlight: None, ..l.clone() }, ..(*t).clone() };
+        let shadow_body = |from: i64, len: i64| ass_body(&plain, fs, from, len).replace("\\alpha&H00&", &format!("\\alpha{}", alpha(l.shadow_dark)));
         let style = if l.boxed { "TitleBox" } else { "Title" };
         if l.keys.is_empty() {
-            let mut tags = base;
-            match l.anim {
-                Anim::SlideUp => tags += &format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
-                Anim::SlideLeft => tags += &format!("\\move({:.0},{y:.0},{x:.0},{y:.0},0,{ms})", x - letter * 2.5),
-                _ => tags += &format!("\\pos({x:.0},{y:.0})"),
-            }
+            let place = |x: f32, y: f32| match l.anim {
+                Anim::SlideUp => format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
+                Anim::SlideLeft => format!("\\move({:.0},{y:.0},{x:.0},{y:.0},0,{ms})", x - letter * 2.5),
+                _ => format!("\\pos({x:.0},{y:.0})"),
+            };
+            let mut tags = base + &place(x, y);
+            let mut stags = shadow_base.clone() + &place(x + sx, y + sy);
+            let before = tags.len();
             match l.anim {
                 Anim::Fade | Anim::SlideUp | Anim::SlideLeft => tags += &format!("\\fad({ms},{out_ms})"),
                 Anim::Pop => {
@@ -610,6 +650,10 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 _ => tags += &format!("\\fad(0,{out_ms})"),
             }
             let len = ((b - a) * 1000.0).round() as i64;
+            if soft {
+                stags += &tags[before..];
+                out += &format!("Dialogue: 0,{},{},Title,,0,0,0,,{{{stags}}}{}\n", ass_time(a), ass_time(b), shadow_body(0, len));
+            }
             let body = ass_body(t, fs, 0, len);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a), ass_time(b));
             continue;
@@ -628,12 +672,22 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 continue;
             }
             // The shadow is half see-through to start with (the style's back colour).
-            let fade = |o: f32| format!("\\1a{0}\\3a{0}\\4a{1}", alpha(o), alpha(o * 0.5));
+            let fade = |o: f32| format!("\\1a{0}\\3a{0}\\4a{1}", alpha(o), alpha(o * l.shadow_dark));
             let mut tags = base.clone();
             tags += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w, p0[1] * h, p1[0] * w, p1[1] * h);
             tags += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, fade(k0.opacity));
             if k1.zoom != k0.zoom || k1.opacity != k0.opacity {
                 tags += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, fade(k1.opacity));
+            }
+            if soft {
+                let sfade = |o: f32| format!("\\1a{0}\\3a{0}", alpha(o * l.shadow_dark));
+                let mut st = shadow_base.clone();
+                st += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w + sx, p0[1] * h + sy, p1[0] * w + sx, p1[1] * h + sy);
+                st += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, sfade(k0.opacity));
+                if k1.zoom != k0.zoom || k1.opacity != k0.opacity {
+                    st += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, sfade(k1.opacity));
+                }
+                out += &format!("Dialogue: 0,{},{},Title,,0,0,0,,{{{st}}}{}\n", ass_time(a + s0), ass_time(a + s1), shadow_body((s0 * 1000.0).round() as i64, len));
             }
             let body = ass_body(t, fs, (s0 * 1000.0).round() as i64, len);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a + s0), ass_time(a + s1));

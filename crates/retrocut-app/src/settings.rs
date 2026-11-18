@@ -43,6 +43,9 @@ pub struct Settings {
     /// The start-up tune: 0 off (the default), 1 quiet, 2 as made. Off by
     /// default: a sound every time a work app opens wears thin.
     pub startup_sound: u8,
+    /// Don't make editing copies (proxies) by themselves. Named so `false`,
+    /// making them, is the default.
+    pub no_auto_proxies: bool,
     /// How fast you talk, in words a minute, measured from your captioned
     /// recordings (see `captions::speaking_pace`), and how many words it was
     /// measured on. Times scripts in projects you haven't recorded for yet.

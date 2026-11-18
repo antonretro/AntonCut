@@ -53,6 +53,22 @@ pub struct Dial {
 
 const TINT_DIALS: [Dial; 1] = [Dial { key: "hue", label: "Colour", min: 0.0, max: 1.0, usual: 0.07, suffix: "", hint: "Which colour, round the colour wheel" }];
 const STOPMOTION_DIALS: [Dial; 1] = [Dial { key: "rate", label: "Rate", min: 4.0, max: 16.0, usual: 8.0, suffix: " fps", hint: "How many pictures a second it steps through" }];
+const SHINE_DIALS: [Dial; 4] = [
+    Dial { key: "every", label: "Every", min: 0.5, max: 10.0, usual: 2.5, suffix: " s", hint: "How often the shine sweeps across" },
+    Dial { key: "sweep", label: "Speed", min: 0.2, max: 3.0, usual: 0.7, suffix: " s", hint: "How long one sweep takes (shorter is faster)" },
+    Dial { key: "width", label: "Width", min: 0.02, max: 0.3, usual: 0.07, suffix: "", hint: "How wide the streak of light is" },
+    Dial { key: "angle", label: "Angle", min: 0.0, max: 1.0, usual: 0.5, suffix: "", hint: "How slanted the streak is (0 straight up, 1 steep)" },
+];
+const SWING_DIALS: [Dial; 2] = [
+    Dial { key: "angle", label: "Turn", min: 5.0, max: 60.0, usual: 30.0, suffix: "°", hint: "How far it turns each way" },
+    Dial { key: "every", label: "Every", min: 1.0, max: 12.0, usual: 4.0, suffix: " s", hint: "How long one swing there and back takes" },
+];
+const GLASS_DIALS: [Dial; 1] = [
+    Dial { key: "speed", label: "Flow", min: 0.0, max: 3.0, usual: 1.0, suffix: "", hint: "How fast the glass ripples (0 = still)" },
+];
+const REDRAW_DIALS: [Dial; 1] = [
+    Dial { key: "rate", label: "Redraws", min: 2.0, max: 15.0, usual: 6.0, suffix: " a second", hint: "How many times a second it is drawn again" },
+];
 const SHADOW_DIALS: [Dial; 3] = [
     Dial { key: "softness", label: "Softness", min: 0.0, max: 1.0, usual: 1.0, suffix: "", hint: "How blurred the shadow's edge is" },
     Dial { key: "distance", label: "Distance", min: 0.0, max: 10.0, usual: 0.0, suffix: "%", hint: "How far the shadow falls, as a share of the frame's shorter side" },
@@ -65,6 +81,10 @@ pub fn dials(kind: &str) -> &'static [Dial] {
         "tint" => &TINT_DIALS,
         "stopmotion" => &STOPMOTION_DIALS,
         "shadow" => &SHADOW_DIALS,
+        "shine" => &SHINE_DIALS,
+        "swing3d" => &SWING_DIALS,
+        "liquid_glass" => &GLASS_DIALS,
+        "redraw" => &REDRAW_DIALS,
         _ => &[],
     }
 }
@@ -157,6 +177,10 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("sticker_border", "Sticker border", "Distort", "Crisp white cutout border around an overlay or picture"),
     ("shadow", "Drop shadow", "Distort", "A soft shadow under a logo or picture placed over other clips"),
     ("pulse", "Beat pulse", "Distort", "Rhythmic zoom pulse in time with the beat"),
+    ("shine", "Shine", "Light", "A streak of white light sweeps across, like a shiny logo or card. See-through parts stay see-through"),
+    ("liquid_glass", "Liquid glass", "Light", "Turns a picture into rippling glass with a bright rim and sheen"),
+    ("swing3d", "3D swing", "Distort", "The picture turns in 3D, swinging gently from side to side"),
+    ("redraw", "Redrawn (stop motion)", "Distort", "Warps at random points a few times a second, as if drawn again for every frame"),
     ("glitch", "Glitch", "Glitch", "Jumping colour split and torn rows"),
     ("aberration", "Colour fringe", "Glitch", "Red and blue edges, like a cheap lens"),
     ("float", "Gentle float", "Distort", "Make a picture hover gently"),
@@ -185,7 +209,7 @@ pub fn is_layer(path: &std::path::Path) -> bool {
 }
 
 /// The groups, in the order they are shown.
-pub const GROUPS: [&str; 6] = ["Blur & sharpen", "Retro", "Colour", "Distort", "Glitch", "Clean-up"];
+pub const GROUPS: [&str; 7] = ["Blur & sharpen", "Light", "Retro", "Colour", "Distort", "Glitch", "Clean-up"];
 
 /// An effect's name, or "" for one this version doesn't know.
 pub fn name(kind: &str) -> &'static str {
@@ -430,6 +454,65 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             }
         }
         "sharpen" => format!("unsharp=5:5:{}:5:5:0", n(a * 2.0)),
+        "swing3d" => {
+            // Each output point is traced back onto the picture turned round
+            // its upright middle line and seen in perspective; the picture is
+            // drawn a little smaller so the near side stays on the canvas,
+            // and the side turned towards the light is a touch brighter.
+            let turn = e.dial("angle").to_radians() * a.max(0.05) * 2.0;
+            let p = format!(
+                "st(0,{turn}*sin(2*PI*(T+{st})/{ev}));st(1,(X-W/2)/0.82);st(2,(Y-H/2)/0.82);st(3,W*1.6);                 st(4,ld(1)*ld(3)/(ld(3)*cos(ld(0))-ld(1)*sin(ld(0))));st(5,ld(2)*(ld(3)+ld(4)*sin(ld(0)))/ld(3));                 st(6,between(ld(4),-W/2,W/2-1)*between(ld(5),-H/2,H/2-1));st(7,clip(1+0.5*ld(4)/W*sin(ld(0)),0.6,1.3))",
+                turn = n(turn.min(1.2)),
+                st = n(start.max(0.0) as f32),
+                ev = n(e.dial("every").max(0.5))
+            );
+            let ch = |c: &str| format!("{p};ld(6)*min(255,ld(7)*{c}(ld(4)+W/2,ld(5)+H/2))");
+            format!("format=rgba,geq=r='{}':g='{}':b='{}':a='{p};if(ld(6),alpha(ld(4)+W/2,ld(5)+H/2),0)'", ch("r"), ch("g"), ch("b"))
+        }
+        "liquid_glass" => {
+            // Rippled (refracted) colour, lifted and washed paler like glass,
+            // a bright rim along the picture's top-left edges and a soft sheen
+            // from the top-left corner.
+            let k = n(a * wf.min(hf) / 45.0);
+            let sp = e.dial("speed");
+            let p = format!(
+                "st(0,clip(X+{k}*sin(Y/H*11+(T+{st})*{s1}),0,W-1));st(1,clip(Y+{k}*cos(X/W*9+(T+{st})*{s2}),0,H-1));                 st(2,clip(alpha(X,Y)-alpha(clip(X+3,0,W-1),clip(Y+3,0,H-1)),0,255)/255);st(3,clip(1.2-(X/W+Y/H),0,1))",
+                st = n(start.max(0.0) as f32),
+                s1 = n(2.2 * sp),
+                s2 = n(1.7 * sp)
+            );
+            let ch = |c: &str, lift: u32| format!("{p};min(255,{c}(ld(0),ld(1))*0.8+{lift}+ld(2)*230+ld(3)*70)");
+            format!("format=rgba,geq=r='{}':g='{}':b='{}':a='{p};alpha(ld(0),ld(1))*0.92'", ch("r", 45), ch("g", 50), ch("b", 60))
+        }
+        "redraw" => {
+            // A smooth warp made of a few waves whose places are picked at
+            // random (from the step number) every redraw, so random parts
+            // bulge and shrink in steps, like a picture drawn again each time.
+            let amp = n((a * wf.min(hf) * 0.012).max(1.0));
+            let rnd = |k: f32| format!("mod(abs(sin(ld(9)*12.9898+{})*43758.5453),1)", n(k));
+            let p = format!(
+                "st(9,floor((T+{st})*{rate}));                 st(0,clip(X+{amp}*(0.6*sin(Y/H*{f1}+6.28*{r1})+0.4*sin(X/W*{f2}+6.28*{r2})),0,W-1));                 st(1,clip(Y+{amp}*(0.6*cos(X/W*{f3}+6.28*{r3})+0.4*cos(Y/H*{f4}+6.28*{r4})),0,H-1))",
+                st = n(start.max(0.0) as f32),
+                rate = n(e.dial("rate")),
+                f1 = 11.0, f2 = 15.0, f3 = 13.0, f4 = 9.0,
+                r1 = rnd(1.0), r2 = rnd(2.7), r3 = rnd(4.1), r4 = rnd(5.3)
+            );
+            let ch = |c: &str| format!("{p};{c}(ld(0),ld(1))");
+            format!("format=rgba,geq=r='{}':g='{}':b='{}':a='{}'", ch("r"), ch("g"), ch("b"), ch("alpha"))
+        }
+        "shine" => {
+            // A soft band of light along a slanted line, moving from off the
+            // left to off the right, then waiting until the next sweep. Added
+            // to the colour only, so see-through parts stay see-through.
+            let every = e.dial("every").max(0.2);
+            let sweep = e.dial("sweep").clamp(0.1, every);
+            let slant = e.dial("angle").clamp(0.0, 1.0);
+            let wd = e.dial("width").max(0.005);
+            let along = format!("((X/W+Y/H*{sl})/(1+{sl}))", sl = n(slant));
+            let at = format!("(-{wd2}+(1+2*{wd2})*min(1,mod(T+{st},{ev})/{sw}))", wd2 = n(wd * 2.0), st = n(start.max(0.0) as f32), ev = n(every), sw = n(sweep));
+            let light = format!("{}*exp(-pow(({along}-{at})/{},2))", n(a * 330.0), n(wd));
+            format!("format=rgba,geq=r='min(255,r(X,Y)+{light})':g='min(255,g(X,Y)+{light})':b='min(255,b(X,Y)+{light})':a='alpha(X,Y)'")
+        }
         "glow" => {
             // The blurred copy is made at a quarter of the size: much quicker,
             // and a glow is soft anyway.

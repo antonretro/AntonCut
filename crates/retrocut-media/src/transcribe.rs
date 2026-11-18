@@ -84,11 +84,87 @@ pub fn transcribe_with_status(
     mut on_progress: impl FnMut(f32) -> bool,
     mut on_status: impl FnMut(&str),
 ) -> Result<Vec<Heard>, String> {
-    match run(path, "auto", &mut on_progress, &mut on_status) {
+    let heard = match run(path, "auto", &mut on_progress, &mut on_status) {
         // A broken graphics-card setup can end the helper without a word of
         // explanation, so try once more on the processor alone.
         Err(why) if why.starts_with(CRASH) => run(path, "cpu", &mut on_progress, &mut on_status),
         other => other,
+    }?;
+    Ok(align(path, heard, &mut on_status))
+}
+
+/// The Python set up for precise word timing (PyTorch and torchaudio):
+/// `RETROCUT_ALIGN_PYTHON`, else `antoncut-alignenv` in the user's folder.
+fn aligner() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("RETROCUT_ALIGN_PYTHON") {
+        return Some(p.into());
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let p = std::path::PathBuf::from(home).join("antoncut-align").join("venv").join("Scripts").join("python.exe");
+    p.exists().then_some(p)
+}
+
+const ALIGN: &str = include_str!("align.py");
+
+/// Whisper finds the words but places them only roughly (often 0.1-0.5 s out,
+/// and it stretches words over pauses). When the aligner is set up, every
+/// word is pinned to where it is really spoken (the WhisperX method), on the
+/// graphics card. Words it can't place surely keep Whisper's times, and if
+/// anything goes wrong the words come back as Whisper heard them.
+fn align(path: &Path, heard: Vec<Heard>, on_status: &mut dyn FnMut(&str)) -> Vec<Heard> {
+    let Some(python) = aligner() else { return heard };
+    if heard.is_empty() {
+        return heard;
+    }
+    on_status("Pinning every word to its exact timing…");
+    let script = std::env::temp_dir().join(format!("retrocut-align-{}.py", std::process::id()));
+    if std::fs::write(&script, ALIGN).is_err() {
+        return heard;
+    }
+    let job = serde_json::json!({
+        "audio": path.to_string_lossy(),
+        "words": heard.iter().map(|(t, s, e)| serde_json::json!({"text": t, "start": s, "end": e})).collect::<Vec<_>>(),
+    });
+    // A full path: started as it is (`command` would look the name up).
+    let mut cmd = std::process::Command::new(&python);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.arg("-X").arg("utf8").arg(&script).arg(crate::tool_path("ffmpeg"));
+    // The model is kept beside the aligner, downloaded on first use.
+    if let Some(root) = python.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        cmd.env("TORCH_HOME", root.join("torchhome"));
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let out = cmd.spawn().ok().and_then(|mut child| {
+        use std::io::Write;
+        child.stdin.take()?.write_all(job.to_string().as_bytes()).ok()?;
+        child.wait_with_output().ok()
+    });
+    std::fs::remove_file(&script).ok();
+    let words = out
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| v["words"].as_array().cloned());
+    match words {
+        Some(w) if w.len() == heard.len() => {
+            let placed = w.iter().filter(|x| x["aligned"].as_bool() == Some(true)).count();
+            on_status(&format!("Exact timing found for {placed} of {} words.", w.len()));
+            heard
+                .iter()
+                .zip(&w)
+                .map(|((t, s, e), x)| {
+                    let (ns, ne) = (x["start"].as_f64().unwrap_or(*s), x["end"].as_f64().unwrap_or(*e));
+                    (t.clone(), ns, ne.max(ns))
+                })
+                .collect()
+        }
+        _ => {
+            on_status("Exact word timing wasn't available; using Whisper's timings.");
+            heard
+        }
     }
 }
 
@@ -105,6 +181,16 @@ fn run(
     let model = std::env::var("RETROCUT_WHISPER_MODEL").unwrap_or_else(|_| "large-v3-turbo".into());
     let mut cmd = crate::command("python");
     cmd.arg("-X").arg("utf8").arg(&script).arg(path).arg(model).arg(device).arg(crate::tool_path("ffmpeg"));
+    // Whisper on the graphics card needs NVIDIA's cuBLAS, which PyTorch (set
+    // up for the aligner) brings: put its folder on the helper's PATH.
+    if let Some(lib) = aligner().and_then(|p| Some(p.parent()?.parent()?.join("Lib").join("site-packages").join("torch").join("lib"))).filter(|d| d.exists()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![lib];
+        dirs.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            cmd.env("PATH", joined);
+        }
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|_| SETUP.to_string())?;
     let mut stderr = child.stderr.take().expect("stderr is piped");

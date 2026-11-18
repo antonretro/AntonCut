@@ -1008,13 +1008,16 @@ impl App {
                             let block = Rect::from_min_max(Pos2::new(x_of(line.start), top + 3.0), Pos2::new(x_of(line.end), top + h - 3.0)).shrink2(Vec2::new(0.5, 0.0));
                             let now = self.playhead >= line.start && self.playhead < line.end;
                             p.rect_filled(block, 3.0, if now { CAPTION_FILL.linear_multiply(1.5) } else { CAPTION_FILL });
-                            p.with_clip_rect(block.shrink2(Vec2::new(3.0, 0.0)).intersect(rows_view)).text(
-                                block.left_center() + Vec2::new(5.0, 0.0),
-                                Align2::LEFT_CENTER,
-                                line.text(),
-                                FontId::proportional(10.0),
-                                Color32::WHITE,
-                            );
+                            // Whole words only: as many as fit, then "…", so a
+                            // block never shows half a word ("be even fa").
+                            let room = block.width() - 8.0;
+                            let font = FontId::proportional(10.0);
+                            let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
+                            let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
+                            let shown = (0..=words.len()).rev().map(|k| if k == words.len() { words.join(" ") } else { format!("{}…", words[..k].join(" ")) }).find(|t| fits(t)).filter(|t| t != "…");
+                            if let Some(shown) = shown {
+                                p.with_clip_rect(block.intersect(rows_view)).text(block.left_center() + Vec2::new(5.0, 0.0), Align2::LEFT_CENTER, shown, font, Color32::WHITE);
+                            }
                             hits.push((block, Hit::Caption(n)));
                         }
                     }

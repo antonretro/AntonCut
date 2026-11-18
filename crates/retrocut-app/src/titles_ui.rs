@@ -81,16 +81,23 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
             if look.boxed {
                 p.rect_filled(Rect::from_min_size(pos, full.size()).expand(pad), pad * 0.4, rgb(look.outline, alpha));
             } else {
+                let ring = crate::captions_ui::outline_offsets(pad);
                 if look.shadow {
-                    p.galley_with_override_text_color(pos + Vec2::splat(pad + letter * 0.05), seen.clone(), rgb([0, 0, 0], alpha * 0.5));
-                }
-                if pad > 0.3 {
-                    for ring in [pad, pad * 0.5] {
-                        for k in 0..16 {
-                            let ang = k as f32 / 16.0 * std::f32::consts::TAU;
-                            p.galley_with_override_text_color(pos + Vec2::new(ang.cos(), ang.sin()) * ring, seen.clone(), rgb(look.outline, alpha));
+                    // The text and its outline, in the shadow colour, off to
+                    // one side; softened by stamping it round a small circle.
+                    let (sx, sy) = look.shadow_offset();
+                    let at = pos + Vec2::new(sx, sy) * letter;
+                    let soft = crate::captions_ui::outline_offsets(look.shadow_blur * letter);
+                    let spots: Vec<Vec2> = if soft.is_empty() { vec![Vec2::ZERO] } else { soft };
+                    let each = (alpha * look.shadow_dark / (spots.len() as f32).sqrt().max(1.0)).min(1.0);
+                    for s in &spots {
+                        for o in ring.iter().chain(std::iter::once(&Vec2::ZERO)) {
+                            p.galley_with_override_text_color(at + *s + *o, seen.clone(), rgb(look.shadow_colour, each));
                         }
                     }
+                }
+                for o in &ring {
+                    p.galley_with_override_text_color(pos + *o, seen.clone(), rgb(look.outline, alpha));
                 }
             }
             p.galley_with_override_text_color(pos, seen.clone(), rgb(look.fill, alpha));
@@ -508,6 +515,13 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
         ui.checkbox(&mut look.boxed, "Box");
         ui.checkbox(&mut look.shadow, "Shadow");
     });
+    if look.shadow && !look.boxed {
+        crate::theme::prop_row(ui, "Shadow colour", true, |ui| ui.color_edit_button_srgb(&mut look.shadow_colour));
+        crate::theme::prop_row(ui, "Distance", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_size, 0.0..=4.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How far the shadow falls"));
+        crate::theme::prop_row(ui, "Angle", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_angle, 0.0..=360.0).suffix("°").step_by(1.0)).on_hover_text("Which way it falls: 0° right, 90° down, 180° left, 270° up"));
+        crate::theme::prop_row(ui, "Softness", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_blur, 0.0..=0.3).custom_formatter(|v, _| format!("{:.0} %", v / 0.3 * 100.0))).on_hover_text("0 % is a sharp shadow; higher is softer"));
+        crate::theme::prop_row(ui, "Opacity", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_dark, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How dark the shadow is"));
+    }
     let name = if look.boxed { "Box padding" } else { "Outline" };
     crate::theme::prop_row(ui, name, true, |ui| ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
 }

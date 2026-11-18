@@ -41,7 +41,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
     ("list_title_presets", "Ready-made title looks (basic, big, lower third, Top 10 number, boxed, chapter card, subscribe, retro pixel, typewriter) and the fonts installed for titles.", &[]),
     ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
-    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "animation?:string", "duration?:number", "at?:number"]),
+    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
     ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
@@ -72,7 +72,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("get_script", "Read the project's script text from the Script tab.", &[]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
     ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
-    ("export", "Render the timeline to an .mp4 in the active format. encoder: \"x264\" (default) or \"nvenc\".", &["path:string", "encoder?:string"]),
+    ("export", "Render the timeline to an .mp4 in the active format. encoder: the fastest this PC has by default (the graphics card's), or \"x264\" for the processor's.", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
 ];
 
@@ -623,7 +623,11 @@ impl Server {
                     captions: retrocut_core::captions::script(&self.project, (f.width, f.height), &crate::fonts::ass_info),
                     overlay_from: Time::ZERO,
                     out: out.clone(),
-                    encoder: if a["encoder"].as_str() == Some("nvenc") { Encoder::Nvenc } else { Encoder::X264 },
+                    encoder: match a["encoder"].as_str() {
+                        Some("x264") => Encoder::X264,
+                        Some("nvenc") => Encoder::Nvenc,
+                        _ => retrocut_playback::hw::system_profile().fastest_h264(),
+                    },
                 };
                 let report = export(&job, |_, _| true)?;
                 self.last_export = Some((report.path.clone(), self.project.clone()));
@@ -736,8 +740,29 @@ impl Server {
                         if let Some((anchor, pos)) = place {
                             (x.look.anchor, x.look.pos) = (anchor, pos);
                         }
+                        // Free placement: x and y are fractions of the frame (0..1),
+                        // anchor the point of the text put there (numpad 1..9).
+                        if let Some(v) = a["x"].as_f64() {
+                            x.look.pos[0] = (v as f32).clamp(-0.5, 1.5);
+                        }
+                        if let Some(v) = a["y"].as_f64() {
+                            x.look.pos[1] = (v as f32).clamp(-0.5, 1.5);
+                        }
+                        if let Some(n) = a["anchor"].as_u64().filter(|n| (1..=9).contains(n)) {
+                            x.look.anchor = n as u8;
+                        }
+                        if let Some(b) = a["shadow"].as_bool() {
+                            x.look.shadow = b;
+                            if !b {
+                                x.look.outline_size = 0.0;
+                            }
+                        }
                         if let Some(an) = anim {
                             x.look.anim = an;
+                        }
+                        // How long the in animation takes (a quick fade or pop is 0.15-0.25 s).
+                        if let Some(v) = a["anim_secs"].as_f64() {
+                            x.look.anim_secs = (v as f32).clamp(0.0, 3.0);
                         }
                         if let Some(d) = a["duration"].as_f64() {
                             x.duration = Time::from_secs(d);

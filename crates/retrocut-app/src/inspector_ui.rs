@@ -196,6 +196,64 @@ impl App {
         }
     }
 
+    /// The right-hand panel on the Edit page: a switcher along its top
+    /// (Inspector, Scopes, Color, Mixer), then what it shows.
+    pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(crate::BG2).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let tabs: [(u8, &str, &str); 4] = [
+                    (0, "Inspector", "The selected clip's properties"),
+                    (1, "Scopes", "The RGB parade of the picture in the viewer"),
+                    (2, "Color", "Grade the selected clip on the Color page"),
+                    (3, "Mixer", "Levels, ducking and loudness on the Audio page"),
+                ];
+                for (k, name, hint) in tabs {
+                    let on = k == self.right_tab;
+                    let text = egui::RichText::new(name).size(12.0).color(if on { egui::Color32::WHITE } else { crate::DIM });
+                    let b = egui::Button::new(text).fill(if on { egui::Color32::from_rgb(52, 54, 64) } else { egui::Color32::TRANSPARENT }).corner_radius(4.0);
+                    if ui.add(b).on_hover_text(hint).clicked() {
+                        match k {
+                            2 => self.page = crate::Page::Look,
+                            3 => self.page = crate::Page::Sound,
+                            _ => self.right_tab = k,
+                        }
+                    }
+                }
+            });
+        });
+        if self.right_tab == 1 {
+            egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
+                ui.label(egui::RichText::new("RGB Parade").color(crate::TEXT).strong());
+                ui.add_space(6.0);
+                let h = (ui.available_width() * 0.62).clamp(140.0, 320.0);
+                Self::paint_rgb_parade_sized(ui, self.lk.scope.as_ref(), h);
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Red, green and blue of the picture in the viewer, left to right across the frame. Higher is brighter.").small().color(crate::DIM));
+            });
+            return;
+        }
+        if self.inspector_wanted() {
+            if self.player.is_playing() {
+                ui.disable();
+            }
+            self.inspector(ui);
+        } else {
+            egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
+                ui.label(egui::RichText::new("Nothing selected").color(crate::TEXT).strong());
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Click a clip, title or transition on the timeline to see and change its properties here.").color(crate::DIM));
+                if !self.project.transcripts.is_empty() {
+                    ui.add_space(14.0);
+                    ui.label(egui::RichText::new("Captions").color(crate::TEXT).strong());
+                    ui.label(egui::RichText::new(format!("Style: {}. Changes here apply to every caption.", self.project.captions.style.name())).small().color(crate::DIM));
+                    ui.add_space(4.0);
+                    self.caption_size_controls(ui);
+                }
+            });
+        }
+    }
+
     pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(sel) = self.inspected() else {
             ui.add_space(64.0);

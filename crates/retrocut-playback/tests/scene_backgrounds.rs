@@ -95,7 +95,7 @@ fn abstract_backgrounds_match_in_viewer_and_export_in_every_format() {
         (Scene::Prism, (192, 240)),
     ];
     for (scene, size) in cases {
-        let bg = Background::Scene(scene);
+        let bg = Background::Scene(scene, None);
         let mut p = Project::default();
         p.set_fps(30, 1);
         p.formats[p.active_format].width = size.0;

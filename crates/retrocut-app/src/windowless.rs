@@ -485,6 +485,45 @@ mod tests {
     }
 
     #[test]
+    fn dragging_one_selected_clips_edge_leaves_its_neighbour_alone() {
+        let (mut w, _, _) = editor();
+        let before = main_track(&w);
+        let (first, second) = (before[0].0, before[1].0);
+        w.app.selected = Some(first);
+        w.frames(2);
+        let spots = w.timeline().expect("timeline drawn");
+        // Grab the first clip's end, just inside it, and pull it 1 s left.
+        let from = spots.at(Track::V1, 8.0).expect("V1 row") - egui::vec2(2.0, 0.0);
+        w.drag(from, from - egui::vec2(spots.pps, 0.0));
+        let after = main_track(&w);
+        assert!((after[0].2 - 7.0).abs() < 0.1, "the selected clip got shorter: {after:?}");
+        assert_eq!(after[1].0, second);
+        assert!((after[1].2 - 8.0).abs() < 1e-6, "the clip next to it must keep its length: {after:?}");
+    }
+
+    #[test]
+    fn with_both_clips_selected_the_cut_between_them_moves() {
+        let (mut w, _, _) = editor();
+        // Spare footage either side of the cut, so it has room to move:
+        // the first clip ends 2 s early, the second starts 2 s in.
+        let ids: Vec<u64> = main_track(&w).iter().map(|c| c.0).collect();
+        w.app.project.timeline.trim_end(ids[0], Time::from_secs(-2.0)).unwrap();
+        w.app.project.timeline.trim_start(ids[1], Time::from_secs(2.0)).unwrap();
+        w.frames(2);
+        let before = main_track(&w);
+        assert!((before[0].2 - 6.0).abs() < 1e-6 && (before[1].2 - 6.0).abs() < 1e-6, "{before:?}");
+        // As a Shift+click on the second clip after clicking the first does.
+        w.app.selected = Some(before[1].0);
+        w.app.s.from = Some(before[0].0);
+        w.frames(2);
+        let spots = w.timeline().expect("timeline drawn");
+        let from = spots.at(Track::V1, 6.0).expect("V1 row") - egui::vec2(2.0, 0.0);
+        w.drag(from, from - egui::vec2(spots.pps, 0.0));
+        let after = main_track(&w);
+        assert!((after[0].2 - 5.0).abs() < 0.1 && (after[1].2 - 7.0).abs() < 0.1, "both change: {after:?}");
+    }
+
+    #[test]
     fn a_page_can_be_saved_as_a_picture() {
         let (mut w, _, _) = editor();
         let out = std::env::temp_dir().join("antoncut-windowless-test.png");

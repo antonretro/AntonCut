@@ -63,113 +63,60 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let lib = self.lib_selected;
-                if icon_btn(ui, Icon::Append, "Add the selected media to the end of the timeline", lib.is_some(), false) {
-                    self.append_media(lib.unwrap());
+                // The tools first, as one group; then the few actions used
+                // all the time. The rest live in the Timeline menu.
+                let tools: [(edit_tools::EditTool, &str, &str); 6] = [
+                    (edit_tools::EditTool::Select, "Select", "Select (A): click or drag clips; drag in empty space (or Shift+drag) to select several"),
+                    (edit_tools::EditTool::BoxSelect, "Box", "Box select: drag a box across any rows to select several clips"),
+                    (edit_tools::EditTool::Trim, "Trim", "Trim (T): drag edges to ripple, cuts to roll, Alt+drag to slip, Shift+Alt+drag to slide"),
+                    (edit_tools::EditTool::Blade, "Blade", "Blade (B): click any clip to cut it under the pointer"),
+                    (edit_tools::EditTool::Range, "Range", "Range (R): drag a range, then Delete cuts that slice from every row"),
+                    (edit_tools::EditTool::Position, "Pos", "Position (P): drag main-track clips without the others closing up (it can cover what it lands on)"),
+                ];
+                for (tool, name, tip) in tools {
+                    if tool_text(ui, name, self.tool == tool).on_hover_text(tip).clicked() {
+                        self.tool = tool;
+                    }
                 }
-                if icon_btn(ui, Icon::Connect, "Connect the selected media at the playhead (video above, audio below)", lib.is_some(), false) {
-                    self.connect_media(lib.unwrap());
+                tool_gap(ui);
+                if icon_btn(ui, Icon::Blade, "Cut at the playhead (Ctrl+B)", true, false) {
+                    self.split();
                 }
-                if icon_btn(ui, Icon::Link, "Link the selected sound to the selected clip: it trims and splits with the picture. On a connected clip: link or unlink it (Ctrl+Alt+L)", self.selected.is_some(), false) {
+                let sel = self.selected.is_some() || !self.tracks.multi.is_empty();
+                if icon_btn(ui, Icon::Trash, "Delete the selection (Del). Later clips close the space", sel, false) {
+                    self.delete_selected();
+                }
+                if icon_btn(ui, Icon::Link, "Link the selected sound to the selected clip: it trims and splits with the picture. On a connected clip: link or unlink it", self.selected.is_some(), false) {
                     let on_connected = self.selected.is_some_and(|id| self.project.timeline.connected.iter().any(|c| c.id == id));
                     if on_connected { self.toggle_link() } else { self.link_sound() }
                 }
-                if icon_btn(ui, Icon::Group, "Group the selected clips into a section (G). Shift+click to select several", self.selected.is_some(), false) {
-                    self.group_selection();
-                }
                 let cuts = self.project.timeline.clips.len() > 1;
-                if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T): at both ends of the selected clip, or on the cut nearest the playhead. More in the Transitions tab", cuts, false) {
+                if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T) at the selected clip's ends or the cut nearest the playhead", cuts, false) {
                     self.add_default_transition();
                 }
                 tool_gap(ui);
-                if icon_btn(ui, Icon::Blade, "Split at the playhead (Ctrl+B)", true, false) {
-                    self.split();
-                }
-                if tool_text(ui, "❄ Freeze (F)", false)
-                    .on_hover_text("Freeze the frame at the playhead for 2 seconds (F) — splits the clip and inserts a 2s still hold you can trim to any length")
-                    .clicked()
-                {
-                    self.freeze_frame_at_playhead(2.0);
-                }
-                let sel = self.selected.is_some();
-                if icon_btn(ui, Icon::Trash, "Delete the selected clip (Del). Later clips close the space", sel, false) {
-                    self.delete_selected();
-                }
-                if icon_btn(ui, Icon::Left, "Move the clip earlier (Alt+Left)", sel, false) {
-                    self.nudge(-1);
-                }
-                if icon_btn(ui, Icon::Right, "Move the clip later (Alt+Right)", sel, false) {
-                    self.nudge(1);
-                }
-                tool_gap(ui);
-                if tool_text(ui, "Select", self.tool == edit_tools::EditTool::Select)
-                    .on_hover_text("Select (A): Click or drag clips, or drag in empty space (or Shift+drag anywhere) to box-select multiple clips")
-                    .clicked()
-                {
-                    self.tool = edit_tools::EditTool::Select;
-                }
-                if tool_text(ui, "Box", self.tool == edit_tools::EditTool::BoxSelect)
-                    .on_hover_text("Box Select: Drag a selection box anywhere across V1, V2+, A1, and A2+ to select multiple clips at once")
-                    .clicked()
-                {
-                    self.tool = edit_tools::EditTool::BoxSelect;
-                    self.status = "Box Select mode — drag a rectangle anywhere across the timeline to select multiple clips".into();
-                }
-                if tool_text(ui, "Trim", self.tool == edit_tools::EditTool::Trim).on_hover_text("Trim (T): Drag edges to Ripple, cuts to Roll, Alt+drag to Slip, Shift+Alt+drag to Slide").clicked() {
-                    self.tool = edit_tools::EditTool::Trim;
-                }
-                if tool_text(ui, "Blade", self.tool == edit_tools::EditTool::Blade).on_hover_text("Blade (B): Click any clip to split it right under the pointer").clicked() {
-                    self.tool = edit_tools::EditTool::Blade;
-                }
-                if tool_text(ui, "Range", self.tool == edit_tools::EditTool::Range).on_hover_text("Range (R): Drag a range on the timeline, then press Delete to ripple-cut that slice").clicked() {
-                    self.tool = edit_tools::EditTool::Range;
-                }
-                if tool_text(ui, "Pos", self.tool == edit_tools::EditTool::Position).on_hover_text("Position tool (P): drag storyline clips without rippling, leaving Gap Clips behind").clicked() {
-                    self.tool = edit_tools::EditTool::Position;
-                }
-                if tool_text(ui, "Compound", false).on_hover_text("Compound clip (Alt+G): fold the selected main-track clips into one box, or open one.\nTo label a part of the video instead, use Group (G).").clicked() {
-                    self.compound_selection();
-                }
-                if tool_text(ui, "Marker", false).on_hover_text("Marker (M): Add a marker / YouTube chapter at the playhead").clicked() {
-                    self.add_marker_at_playhead();
-                }
-                let has_end = self.project.timeline.export_end.is_some();
-                if tool_text(ui, "End", has_end)
-                    .on_hover_text("Set Export End Line at the playhead (click again near it to clear): clips past this line stay as scratchpad and are omitted from export")
-                    .clicked()
-                {
-                    let cur = self.project.timeline.export_end;
-                    let ph = self.playhead;
-                    let clear = cur.is_some_and(|e| (e.secs() - ph.secs()).abs() < 0.15) || ui.input(|i| i.modifiers.shift);
-                    self.edit(if clear { "Cleared Export End Line" } else { "Set Export End Line" }, |t| {
-                        t.export_end = if clear { None } else { Some(ph) };
-                        Ok(())
-                    });
-                }
-                if tool_text(ui, "Script", false).on_hover_text("Go to the Script & Voice page: write or open your script and record the voiceover").clicked() {
-                    self.page = Page::Script;
-                }
-                if tool_text(ui, "Properties", self.show_inspector).on_hover_text("Show or hide Properties for the selected clip").clicked() {
-                    self.show_inspector = !self.show_inspector;
-                }
-                if tool_text(ui, "Lift V1 ↑", false)
-                    .on_hover_text("Move all V1 clips up to V2 (and V2 → V3…) so you can place a Background underneath on V1")
-                    .clicked()
-                {
-                    let bg_media = self.add_background(retrocut_media::background::Background::Color([0, 0, 0]));
-                    self.edit("Lifted video layers up (V1 → V2)", |t| t.shift_video_up(bg_media).map(|_| ()));
-                }
-                tool_gap(ui);
-                if icon_btn(ui, Icon::Undo, "Undo (Ctrl+Z)", self.history.can_undo(), false) {
+                if icon_btn(ui, Icon::Undo, &format!("Undo (Ctrl+Z): {}", self.history.undo_name().unwrap_or("nothing")), self.history.can_undo(), false) {
                     self.undo();
                 }
-                if icon_btn(ui, Icon::Redo, "Redo (Ctrl+Y)", self.history.can_redo(), false) {
+                if icon_btn(ui, Icon::Redo, &format!("Redo (Ctrl+Y): {}", self.history.redo_name().unwrap_or("nothing")), self.history.can_redo(), false) {
                     self.redo();
                 }
                 // On the Edit page the Inspector shows the transition instead.
                 if self.page != Page::Edit {
                     self.transition_controls(ui);
                 }
+                // What's selected, the video's format and its length, as in a pro
+                // editor's timeline bar; drawn left of the zoom controls.
+                let picked = if self.tracks.multi.is_empty() { usize::from(self.selected.is_some() || self.ti.selected.is_some()) } else { self.tracks.multi.len() };
+                let f = self.project.format();
+                let fps = f.fps_num as f32 / f.fps_den.max(1) as f32;
+                let info = format!(
+                    "{picked} selected   |   {}×{}  {} fps   |   {}",
+                    f.width,
+                    f.height,
+                    if fps.fract().abs() < 0.01 { format!("{fps:.0}") } else { format!("{fps:.2}") },
+                    self.project.timeline.duration().timecode()
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icon_btn(ui, Icon::Plus, "Zoom in (Ctrl +, or Ctrl + mouse wheel over the timeline)", true, false) {
                         self.zoom_timeline(1.4, None);
@@ -184,6 +131,10 @@ impl App {
                     }
                     if icon_btn(ui, Icon::Minus, "Zoom out (Ctrl −)", true, false) {
                         self.zoom_timeline(1.0 / 1.4, None);
+                    }
+                    if ui.available_width() >= 330.0 {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(&info).size(11.5).color(DIM));
                     }
                     if ui.available_width() >= 76.0 {
                         ui.add_space(4.0);
@@ -557,6 +508,12 @@ impl App {
                         // to shorten a clip would otherwise miss its edge.
                         if let Some(pos) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).filter(over_rows) {
                             if storyline(&pos) {
+                                // A cut between two clips only moves both (Roll) when both
+                                // are selected, or with the Trim tool; otherwise dragging an
+                                // edge changes just the clip grabbed, so a clip that isn't
+                                // selected is never changed by surprise.
+                                let picked = self.selection();
+                                let roll_with = |a: ClipId, b: ClipId| self.tool == edit_tools::EditTool::Trim || (picked.contains(&a) && picked.contains(&b));
                                 for s in &spans_now {
                                     let lx = x_of(s.start);
                                     let rx = x_of(s.end);
@@ -568,13 +525,15 @@ impl App {
                                     // just the clip you grabbed. The outer ends of the first and last
                                     // clip always ripple.
                                     let kind = if near_left {
-                                        if s.index > 0 && !shift {
-                                            Some((edit_tools::TrimKind::Roll, self.project.timeline.clips[s.index - 1].id))
+                                        let before = s.index.checked_sub(1).map(|i| self.project.timeline.clips[i].id);
+                                        if let Some(before) = before.filter(|b| !shift && roll_with(*b, s.id)) {
+                                            Some((edit_tools::TrimKind::Roll, before))
                                         } else {
                                             Some((edit_tools::TrimKind::RippleStart, s.id))
                                         }
                                     } else if near_right {
-                                        if s.index + 1 < spans_now.len() && !shift {
+                                        let after = self.project.timeline.clips.get(s.index + 1).map(|c| c.id);
+                                        if after.is_some_and(|a| !shift && roll_with(s.id, a)) {
                                             Some((edit_tools::TrimKind::Roll, s.id))
                                         } else {
                                             Some((edit_tools::TrimKind::RippleEnd, s.id))

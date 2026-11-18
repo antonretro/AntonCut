@@ -6,28 +6,71 @@
 use crate::{App, accent, DIM, TEXT};
 use eframe::egui::{self, Color32};
 use retrocut_core::captions;
-use retrocut_core::takes::{pick, Phrase, Said, Verdict};
+use retrocut_core::takes::{long_pauses, natural_cut, pick, quiet_level, Levels, Phrase, Said, Verdict};
 use retrocut_core::Time;
 
-/// A cut starts this long before the first word and, when the next phrase
-/// follows soon, runs up to this long before it, so the pause goes too.
-const LEAD: f64 = 0.08;
-/// A pause longer than this after a bad take is left alone.
-const LONG_PAUSE: f64 = 5.0;
-
-/// The stretch of timeline to remove for phrase `i`.
-fn cut_range(phrases: &[Phrase], i: usize) -> (f64, f64) {
+/// The stretch of timeline to remove for phrase `i`: from silence to
+/// silence (see `takes::natural_cut`), leaving a natural pause.
+fn cut_range(phrases: &[Phrase], i: usize, levels: Option<&Levels>) -> (f64, f64) {
     let p = &phrases[i];
-    let floor = if i > 0 { phrases[i - 1].end } else { 0.0 };
-    let start = (p.start - LEAD).max(floor);
-    let end = match phrases.get(i + 1) {
-        Some(next) if next.start - p.end <= LONG_PAUSE => (next.start - LEAD).max(p.end),
-        _ => p.end + LEAD,
-    };
-    (start, end)
+    let prev_end = if i > 0 { phrases[i - 1].end } else { 0.0 };
+    natural_cut(p.start, p.end, prev_end, phrases.get(i + 1).map(|n| n.start), levels)
+}
+
+/// Last safety check before any cut: a word is never split. A cut edge
+/// that lands partway through a word moves to that word's edge, so the word
+/// stays whole if it is mostly outside the cut and goes whole if inside.
+fn keep_words_whole((mut a, mut b): (f64, f64), words: &[(f64, f64)]) -> (f64, f64) {
+    for &(s, e) in words {
+        if s < a && a < e {
+            // Starts inside a word: keep the word (it is before the cut).
+            a = e;
+        }
+        if s < b && b < e {
+            // Ends inside a word: keep the word (it is after the cut).
+            b = s;
+        }
+    }
+    (a, b.max(a))
+}
+
+/// The words of the phrases inside a cut, for the list of cuts.
+fn phrases_text(phrases: &[Phrase], a: f64, b: f64) -> String {
+    let t: Vec<&str> = phrases.iter().filter(|p| p.start >= a - 0.2 && p.end <= b + 0.2).map(|p| p.text.as_str()).collect();
+    if t.is_empty() { "take".into() } else { format!("\"{}\"", t.join(" ")) }
 }
 
 impl App {
+    /// The loudness of the spoken sound at timeline time `t` (20 ms steps),
+    /// from the waveforms already worked out for the timeline. `None` where
+    /// no transcribed sound plays or its waveform isn't ready yet.
+    fn voice_level(&self, t: f64) -> Option<f32> {
+        let tl = &self.project.timeline;
+        let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+        let at = Time::from_secs(t);
+        let peak = |media, source: f64| {
+            let peaks = self.waves.get(&media)?;
+            peaks.get((source * rate).floor().max(0.0) as usize).copied()
+        };
+        for c in tl.connected.iter().filter(|c| self.project.transcripts.contains_key(&c.media)) {
+            let Some(s) = tl.connected_start(c) else { continue };
+            if s <= at && at < s + c.duration {
+                return peak(c.media, c.source_in.secs() + (t - s.secs()));
+            }
+        }
+        let span = tl.span_at(at)?;
+        let clip = &tl.clips[span.index];
+        if !self.project.transcripts.contains_key(&clip.media) {
+            return None;
+        }
+        peak(clip.media, clip.source_in.secs() + (t - span.start.secs()))
+    }
+
+    /// What counts as silence in the spoken sound on the timeline.
+    fn voice_quiet(&self) -> f32 {
+        let all: Vec<f32> = self.project.transcripts.keys().filter_map(|m| self.waves.get(m)).flatten().copied().collect();
+        quiet_level(&all)
+    }
     pub(crate) fn find_takes(&mut self) {
         let words: Vec<Said> = captions::spoken(&self.project).0.into_iter().map(|w| Said { text: w.text, start: w.start, end: w.end }).collect();
         self.c.takes = Some(pick(&words));
@@ -36,7 +79,11 @@ impl App {
     /// Remove the given phrases (by number) from the timeline, as one undo step.
     fn cut_takes(&mut self, which: &[usize]) {
         let Some(phrases) = self.c.takes.clone() else { return };
-        let ranges: Vec<(f64, f64)> = which.iter().map(|i| cut_range(&phrases, *i)).collect();
+        let level = |t: f64| self.voice_level(t);
+        let levels = Levels { level: &level, quiet: self.voice_quiet() };
+        let words: Vec<(f64, f64)> = captions::spoken(&self.project).0.into_iter().map(|w| (w.start, w.end)).collect();
+        let ranges: Vec<(f64, f64)> = which.iter().map(|i| keep_words_whole(cut_range(&phrases, *i, Some(&levels)), &words)).collect();
+        self.c.last_cuts = ranges.iter().map(|(a, b)| (*a, *b, phrases_text(&phrases, *a, *b))).collect();
         let cut_count = self.cut_time_ranges(ranges, "Take Picker cut");
         self.status = if cut_count == 0 {
             "Take Picker found no matching clip to cut at those times.".into()
@@ -44,6 +91,30 @@ impl App {
             format!("Take Picker cut {cut_count} bad take{}; what is left is glued together. Undo brings them back.", if cut_count == 1 { "" } else { "s" })
         };
         // The words have moved: look again.
+        self.find_takes();
+    }
+
+    /// Shorten every pause longer than a second or so to a natural breath.
+    fn tighten_pauses(&mut self) {
+        let words: Vec<Said> = captions::spoken(&self.project).0.into_iter().map(|w| Said { text: w.text, start: w.start, end: w.end }).collect();
+        let level = |t: f64| self.voice_level(t);
+        let levels = Levels { level: &level, quiet: self.voice_quiet() };
+        // Only where the waveform agrees it is silent all the way across.
+        let ranges: Vec<(f64, f64)> = long_pauses(&words)
+            .into_iter()
+            .filter(|(a, b)| {
+                let steps = ((b - a) / 0.02) as usize;
+                (0..steps).all(|k| (levels.level)(a + k as f64 * 0.02).is_none_or(|v| v < levels.quiet))
+            })
+            .collect();
+        if ranges.is_empty() {
+            self.status = "No long pauses to shorten.".into();
+            return;
+        }
+        let saved: f64 = ranges.iter().map(|(a, b)| b - a).sum();
+        self.c.last_cuts = ranges.iter().map(|(a, b)| (*a, *b, "pause".to_string())).collect();
+        let n = self.cut_time_ranges(ranges, "Tightened pauses");
+        self.status = format!("Shortened {n} long pause{} to a natural breath ({saved:.1} s saved). Undo brings them back.", if n == 1 { "" } else { "s" });
         self.find_takes();
     }
 
@@ -153,10 +224,41 @@ impl App {
             if ui.add_enabled(have_words, egui::Button::new("Find retakes")).on_hover_text("Finds lines you said more than once, anything followed by \"cut\" or \"again\", and stumbles").on_disabled_hover_text("Make captions first: Take Picker works from the words").clicked() {
                 self.find_takes();
             }
+            if ui.add_enabled(have_words, egui::Button::new(egui::RichText::new("Open Voice Editor").strong())).on_hover_text("Work on one recording by ear: see its waveform and words, drag where each cut goes, play the result, then apply").clicked() {
+                self.open_voice_editor(None);
+            }
+            if ui.add_enabled(have_words, egui::Button::new("Tighten pauses")).on_hover_text("Shortens pauses longer than about a second to a natural breath (0.35 s). Only where the sound is really silent").clicked() {
+                self.tighten_pauses();
+            }
             if self.c.takes.is_some() && ui.small_button("Hide").clicked() {
                 self.c.takes = None;
             }
         });
+        // What the last cut did, so it can be checked by ear and undone.
+        if !self.c.last_cuts.is_empty() {
+            let mut seek = None;
+            egui::CollapsingHeader::new(egui::RichText::new(format!("Last cuts ({}): listen to each join", self.c.last_cuts.len())).small().color(TEXT)).id_salt("last-cuts").show(ui, |ui| {
+                // Later cuts moved by the ones before them: where each join is now.
+                let mut removed = 0.0;
+                let mut cuts = self.c.last_cuts.clone();
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (a, b, what) in &cuts {
+                    let join = a - removed;
+                    ui.horizontal(|ui| {
+                        if ui.small_button("▶ Hear the join").on_hover_text("Plays from a second before this cut").clicked() {
+                            seek = Some((join - 1.0).max(0.0));
+                        }
+                        ui.label(egui::RichText::new(format!("{}  ·  {:.2} s removed  ·  {what}", Time::from_secs(join).timecode(), b - a)).small().color(DIM));
+                    });
+                    removed += b - a;
+                }
+                ui.label(egui::RichText::new("Not right? Undo (Ctrl+Z) puts every cut back, or trim the clip edges on the timeline.").small().color(DIM));
+            });
+            if let Some(t) = seek {
+                self.seek(Time::from_secs(t));
+                self.toggle_play();
+            }
+        }
         let Some(phrases) = self.c.takes.clone() else { return };
         let bad: Vec<usize> = (0..phrases.len()).filter(|i| phrases[*i].verdict == Verdict::Cut).collect();
         let check = phrases.iter().filter(|p| p.verdict == Verdict::Check).count();
@@ -205,14 +307,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_never_splits_a_word() {
+        let words = [(1.0, 2.0), (3.0, 4.0)];
+        assert_eq!(keep_words_whole((1.5, 3.5), &words), (2.0, 3.0));
+        assert_eq!(keep_words_whole((2.1, 2.9), &words), (2.1, 2.9));
+    }
+
+    #[test]
     fn a_cut_takes_the_pause_after_a_bad_take_but_not_a_long_one() {
         let p = [phrase(1.0, 2.0), phrase(3.0, 4.0), phrase(12.0, 13.0)];
         // Up to just before the next phrase.
-        assert_eq!(cut_range(&p, 0), (0.92, 2.92));
+        assert_eq!(cut_range(&p, 0, None), (0.92, 2.92));
         // A long pause after it is left; and it never starts before the phrase before ends.
-        assert_eq!(cut_range(&p, 1), (2.92, 4.08));
-        assert_eq!(cut_range(&p, 2), (11.92, 13.08));
+        assert_eq!(cut_range(&p, 1, None), (2.92, 4.08));
+        assert_eq!(cut_range(&p, 2, None), (11.92, 13.08));
         let close = [phrase(1.0, 2.0), phrase(2.02, 3.0)];
-        assert_eq!(cut_range(&close, 1).0, 2.0);
+        assert_eq!(cut_range(&close, 1, None).0, 2.0);
     }
 }

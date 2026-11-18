@@ -174,6 +174,15 @@ impl App {
         let mut start: Option<&str> = None;
 
         egui::SidePanel::left("home-left").frame(egui::Frame::new().fill(BG1).inner_margin(24.0)).exact_width(330.0).resizable(false).show(ctx, |ui| {
+            // Without ffmpeg nothing opens or exports: say so first, with the fix.
+            if self.ffmpeg_missing() {
+                egui::Frame::new().fill(Color32::from_rgb(64, 28, 30)).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
+                    ui.label(egui::RichText::new("AntonCut needs ffmpeg to open and export video.").strong().color(Color32::WHITE));
+                    ui.add_space(4.0);
+                    self.ready_panel(ui, true);
+                });
+                ui.add_space(12.0);
+            }
             // The wordmark.
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Anton").size(30.0).strong().color(Color32::WHITE));
@@ -421,6 +430,10 @@ impl App {
                     0 => {
                         ui.label(egui::RichText::new("Welcome to AntonCut").size(22.0).strong().color(Color32::WHITE));
                         ui.label(egui::RichText::new("A fast, free video editor. Three quick questions and you're editing.").color(DIM));
+                        ui.add_space(14.0);
+                        ui.label(egui::RichText::new("Get ready").strong());
+                        ui.add_space(4.0);
+                        self.ready_panel(ui, false);
                         ui.add_space(18.0);
                         ui.label(egui::RichText::new("What do you mostly make?").strong());
                         ui.add_space(6.0);

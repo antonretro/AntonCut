@@ -304,6 +304,27 @@ impl App {
             retrocut_playback::audio::play_startup_jingle(self.startup_gain());
         }
         ui.add_space(8.0);
+        heading(ui, "Editing copies");
+        let mut auto = !self.x.settings.no_auto_proxies;
+        if ui
+            .checkbox(&mut auto, "Make editing copies automatically")
+            .on_hover_text("Small copies of your footage that jump to any spot about six times faster in the preview.\nExports always use your original files.")
+            .changed()
+        {
+            self.x.settings.no_auto_proxies = !auto;
+            self.x.settings.save();
+        }
+        ui.label(egui::RichText::new("Kept on the same drive as your footage, in an \"AntonCut cache\" folder.").small().color(DIM));
+        let size = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::new("proxy-size"), retrocut_media::cache::proxies_size));
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("{:.1} GB in use", size as f64 / 1_073_741_824.0)).color(DIM));
+            if size > 0 && ui.button("Delete editing copies").on_hover_text("Frees the space. They are made again when needed; your footage is not touched.").clicked() {
+                let freed = retrocut_media::cache::delete_proxies();
+                ui.ctx().data_mut(|d| d.remove::<u64>(egui::Id::new("proxy-size")));
+                self.status = format!("Deleted {:.1} GB of editing copies.", freed as f64 / 1_073_741_824.0);
+            }
+        });
+        ui.add_space(8.0);
         heading(ui, "Projects folder");
         let folder = crate::autosave::projects_folder().map(|f| f.display().to_string()).unwrap_or_else(|| "Your Documents folder".into());
         ui.label(egui::RichText::new("New projects are saved in").color(DIM));

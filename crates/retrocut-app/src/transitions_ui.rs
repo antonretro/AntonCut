@@ -684,35 +684,58 @@ impl App {
 impl App {
     /// The tabs at the top of the left panel on the Edit page.
     pub(crate) fn left_tabs(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                // Which tab is open: 0 Media, 1 Transitions, 2 Titles,
-                // 3 Backgrounds, 4 FX, 5 Elements, 6 Captions.
-                let open = [self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing]
-                    .iter()
-                    .position(|b| *b)
-                    .map_or(0, |i| i + 1);
-                let tabs: [(&str, &str); 7] = [
-                    ("Media", "Your imported files"),
-                    ("Transitions", "Drag one onto a cut or a clip's edge"),
-                    ("Titles", "Drag one onto the timeline"),
-                    ("Backgrounds", "Drag one under your clips"),
-                    ("FX", "Effects: drag one onto a clip"),
-                    ("Elements", "Subscribe animations, paper stills, SFX, and overlays"),
-                    ("Captions", "Caption styles: drag one onto a clip with sound, the timeline or the viewer"),
-                ];
-                let mut pick = None;
-                for (i, (name, hint)) in tabs.iter().enumerate() {
-                    if ui.selectable_label(open == i, *name).on_hover_text(*hint).clicked() {
-                        pick = Some(i);
+        // Which browser is open: 0 Media, 1 Transitions, 2 Titles,
+        // 3 Backgrounds, 4 FX, 5 Elements, 6 Captions.
+        let open = [self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing]
+            .iter()
+            .position(|b| *b)
+            .map_or(0, |i| i + 1);
+        let last_key = egui::Id::new("effects-last");
+        if open > 0 {
+            ui.ctx().data_mut(|d| d.insert_temp(last_key, open));
+        }
+        let mut pick = None;
+        // Two big tabs, Media and Effects, as in a pro editor.
+        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (k, name, hint) in [(0, "▦  Media", "Your imported files"), (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements and caption styles")] {
+                    let on = (open > 0) == (k == 1);
+                    let text = egui::RichText::new(name).size(13.0).color(if on { egui::Color32::WHITE } else { DIM });
+                    let b = egui::Button::new(text).fill(if on { egui::Color32::from_rgb(52, 54, 64) } else { egui::Color32::TRANSPARENT }).corner_radius(4.0).min_size(Vec2::new(86.0, 26.0));
+                    if ui.add(b).on_hover_text(hint).clicked() {
+                        pick = Some(if k == 0 { 0 } else if open > 0 { open } else { ui.ctx().data(|d| d.get_temp::<usize>(last_key)).unwrap_or(1) });
                     }
                 }
-                if let Some(i) = pick {
-                    (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing) =
-                        (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6);
-                }
             });
+            // Under Effects, its kinds in one slim row.
+            if open > 0 {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
+                    let kinds: [(&str, &str); 6] = [
+                        ("Transitions", "Drag one onto a cut or a clip's edge"),
+                        ("Titles", "Drag one onto the timeline"),
+                        ("Backgrounds", "Drag one under your clips"),
+                        ("FX", "Effects: drag one onto a clip"),
+                        ("Elements", "Your own files, blocks and saved presets"),
+                        ("Captions", "Caption styles and animations"),
+                    ];
+                    for (i, (name, hint)) in kinds.iter().enumerate() {
+                        let on = open == i + 1;
+                        let text = egui::RichText::new(*name).size(11.5).color(if on { egui::Color32::WHITE } else { DIM });
+                        let b = egui::Button::new(text).fill(if on { accent().linear_multiply(0.22) } else { egui::Color32::TRANSPARENT }).corner_radius(3.0);
+                        if ui.add(b).on_hover_text(*hint).clicked() {
+                            pick = Some(i + 1);
+                        }
+                    }
+                });
+            }
         });
+        if let Some(i) = pick {
+            (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing) =
+                (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6);
+        }
     }
 }
 

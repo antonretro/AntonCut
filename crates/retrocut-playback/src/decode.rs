@@ -244,6 +244,62 @@ fn fitted_backdrop(input: &str, tag: &str, foreground: &str, size: (u32, u32), a
 
 /// The filters for one moved clip, ending in `[{label}]`, and the overlay
 /// that puts it on `[{under}]` as `[{out}]`.
+/// Opacity keyframes that only fade fully in (0 to 1) and then, maybe, fully
+/// out (1 to 0) as ffmpeg alpha fades, timed from the segment start
+/// (`offset` seconds into the clip). `None` for anything else (partial
+/// opacity, fading in twice), which needs the exact per-pixel formula.
+/// The fades are straight lines; at the usual fifth of a second the easing
+/// can't be seen.
+fn whole_fades(m: &retrocut_core::motion::Motion, offset: f64) -> Option<String> {
+    let full = |v: f32| v <= 0.001 || v >= 0.999;
+    if !m.keys.iter().all(|k| full(k.value.opacity)) {
+        return None;
+    }
+    let mut out = String::new();
+    let (mut faded_in, mut faded_out) = (false, false);
+    for w in m.keys.windows(2) {
+        let (a, b) = (w[0].value.opacity >= 0.5, w[1].value.opacity >= 0.5);
+        if a == b {
+            continue;
+        }
+        let (start, len) = (w[0].at.secs() - offset, (w[1].at.secs() - w[0].at.secs()).max(0.001));
+        // The segment starts after this fade ended: in, nothing to do; out,
+        // hidden from the start.
+        if start + len <= 0.0 {
+            if b {
+                faded_in = true;
+            } else {
+                faded_out = true;
+                out += ",fade=t=out:st=0:d=0.001:alpha=1";
+            }
+            continue;
+        }
+        // The segment starts part-way through a fade: keep it exact.
+        if start < 0.0 {
+            return None;
+        }
+        if b {
+            // A fade in hides everything before it, so only one, first.
+            if faded_in || faded_out {
+                return None;
+            }
+            faded_in = true;
+            out += &format!(",fade=t=in:st={start:.4}:d={len:.4}:alpha=1");
+        } else {
+            if faded_out {
+                return None;
+            }
+            faded_out = true;
+            out += &format!(",fade=t=out:st={start:.4}:d={len:.4}:alpha=1");
+        }
+    }
+    // Starting hidden with no fade in would show the picture: keep it exact.
+    if m.keys.first().is_some_and(|k| k.value.opacity < 0.5) && !faded_in {
+        return None;
+    }
+    Some(out)
+}
+
 fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, input: usize, under: &str, out: &str) -> String {
     let (w, h) = size;
     let m = &o.motion;
@@ -299,7 +355,12 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     // See-through.
     let opacity = m.expr(o.offset, "T", |t| t.opacity);
     if animated && m.keys.iter().any(|k| k.value.opacity != m.keys[0].value.opacity) {
-        f += &format!(",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip({opacity},0,1)'");
+        // A fade fully in and/or fully out uses ffmpeg's own alpha fade, many
+        // times quicker than working out a formula for every pixel (geq).
+        match whole_fades(m, o.offset) {
+            Some(fades) => f += &fades,
+            None => f += &format!(",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip({opacity},0,1)'"),
+        }
     } else if now.opacity < 0.999 {
         f += &format!(",colorchannelmixer=aa={:.4}", now.opacity.clamp(0.0, 1.0));
     }
@@ -329,8 +390,17 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         f += &format!(",scale={}:{}:flags={flags}", ((x1 - x0) * sx).round().max(2.0) as u32, ((y1 - y0) * sy).round().max(2.0) as u32);
         placed = Some((left + x0 * sx, top + y0 * sy));
     } else if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale || k.value.stretch != m.keys[0].value.stretch) {
+        // The size changes every frame, but the filters after this one (the
+        // shadow, the turn, the overlay) are set up for the first frame's
+        // size: a picture that starts small and grows was cut down to that
+        // first size. So each frame is centred on a canvas as big as the
+        // picture ever gets, which never changes size.
+        let most_w = m.keys.iter().map(|k| k.value.scale.max(0.01)).fold(sx, f32::max);
+        let most_h = m.keys.iter().map(|k| k.value.scale.max(0.01) * k.value.stretch.max(0.01)).fold(sy, f32::max);
+        let (canvas_w, canvas_h) = (even(cw * most_w + 2.0), even(ch * most_h + 2.0));
         f += &format!(
-            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear"
+            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear,\
+             pad=w={canvas_w}:h={canvas_h}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0:eval=frame"
         );
     } else if (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
         f += &format!(",scale={}:{}:flags={flags}", even(cw * sx), even(ch * sy));
@@ -906,6 +976,81 @@ mod tests {
         // The middle: half the blue picture over the red, not darkened.
         let [r, _, b] = px(&fading, 32, 32);
         assert!(r > 90 && b > 90, "the picture should be half over the red background: {:?}", [r, b]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn keys(points: &[(f64, f32, f32)]) -> retrocut_core::motion::Motion {
+        use retrocut_core::motion::{Ease, Keyframe, Motion, Transform};
+        use retrocut_core::Time;
+        Motion {
+            base: Transform::default(),
+            keys: points.iter().map(|(at, scale, opacity)| Keyframe { at: Time::from_secs(*at), value: Transform { scale: *scale, opacity: *opacity, ..Default::default() }, ease: Ease::Linear }).collect(),
+        }
+    }
+
+    #[test]
+    fn whole_fades_use_the_quick_alpha_fade() {
+        let m = keys(&[(0.0, 1.0, 0.0), (0.2, 1.0, 1.0), (2.0, 1.0, 1.0), (2.2, 1.0, 0.0)]);
+        let f = super::whole_fades(&m, 0.0).unwrap();
+        assert!(f.contains("fade=t=in:st=0.0000:d=0.2000:alpha=1") && f.contains("fade=t=out:st=2.0000:d=0.2000:alpha=1"), "{f}");
+        // A segment that starts after the fade in: only the fade out, moved.
+        let f = super::whole_fades(&m, 1.0).unwrap();
+        assert!(!f.contains("t=in") && f.contains("fade=t=out:st=1.0000"), "{f}");
+        // Part-way through a fade, or a partial opacity: the exact formula.
+        assert!(super::whole_fades(&m, 0.1).is_none());
+        assert!(super::whole_fades(&keys(&[(0.0, 1.0, 0.0), (0.5, 1.0, 0.6)]), 0.0).is_none());
+    }
+
+    /// A picture that pops in from small and grows, with a drop shadow, as
+    /// the intro's logo did: every frame must show all of it. The size
+    /// changing each frame used to cut later frames down to the first,
+    /// tiny, frame's size, so only a corner of the logo showed.
+    #[test]
+    fn a_picture_that_grows_is_never_cut_to_its_first_size() {
+        use crate::plan::{Overlay, VideoSeg, VideoSource};
+        use retrocut_core::{Effect, Time};
+        let dir = std::env::temp_dir().join(format!("antoncut-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, colour: &str, size: &str| {
+            let path = dir.join(name);
+            let ok = retrocut_media::command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c={colour}:s={size}"), "-frames:v", "1"])
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            ok.then_some(path)
+        };
+        let (Some(bg), Some(logo)) = (make("bg.png", "red", "128x128"), make("logo.png", "blue", "128x128")) else {
+            eprintln!("ffmpeg not found; skipped");
+            return;
+        };
+        let still = |path: std::path::PathBuf, effects: Vec<Effect>| VideoSource { path, source_in: Time::ZERO, still: true, width: 128, height: 128, grade: None, effects };
+        let shadow = Effect { kind: "shadow".into(), amount: 0.4, on: true, ..Default::default() };
+        let seg = VideoSeg {
+            start: Time::ZERO,
+            end: Time::from_secs(1.0),
+            source: Some(still(bg, Vec::new())),
+            blend: None,
+            // From 5% at the start to half the frame at 0.5 s.
+            overlays: vec![Overlay { clip_id: 2, src: still(logo, vec![shadow]), motion: keys(&[(0.0, 0.05, 1.0), (0.5, 0.5, 1.0)]), offset: 0.0, blend: None }],
+            blur_behind: false,
+        };
+        let (inputs, graph, _) = super::segment_graph(&seg, (128, 128), (30, 1), 0, "out");
+        let out = retrocut_media::command("ffmpeg")
+            .args(["-v", "error"])
+            .args(inputs)
+            .args(["-filter_complex", &graph, "-map", "[out]", "-ss", "0.8", "-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}
+{graph}", String::from_utf8_lossy(&out.stderr));
+        let f = &out.stdout;
+        let blue = |x: usize, y: usize| f[(y * 128 + x) * 4 + 2] > 200 && f[(y * 128 + x) * 4] < 60;
+        // Half the frame, centred: 32..96 both ways. Check near each corner.
+        for (x, y) in [(36, 36), (92, 36), (36, 92), (92, 92), (64, 64)] {
+            assert!(blue(x, y), "the grown picture is cut off at ({x}, {y})
+{graph}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

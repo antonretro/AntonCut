@@ -517,6 +517,73 @@ impl App {
     }
 
     /// The Look page's panel: the graded clip's sections, all open.
+    /// The Color page's grading panel: the look's tools side by side, as on
+    /// a pro editor's colour page. Wheels; light and LUT; curves; looks and
+    /// mask. Saved the same way as the Inspector's Color tab.
+    pub(crate) fn grading_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.look_target() else {
+            egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
+                ui.label(egui::RichText::new("Move the playhead over a video clip, or click one on the timeline, to grade it.").color(DIM));
+            });
+            return;
+        };
+        let old = self.project.timeline.grade(id).cloned().unwrap_or_default();
+        let mut g = old.clone();
+        // The header: what's being graded, then compare, copy, paste, reset.
+        egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let who = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+                    format!("Grading: {} selected clips", self.tracks.multi.len())
+                } else {
+                    format!("Grading: {}", self.clip_name(id))
+                };
+                ui.label(egui::RichText::new(who).color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!g.is_neutral(), egui::Button::new("Reset")).on_hover_text("Remove this clip's whole look").clicked() {
+                        g = Grade::default();
+                    }
+                    let copied = self.lk.copied.clone();
+                    if ui.add_enabled(copied.is_some(), egui::Button::new("Paste")).on_hover_text("Give this clip the copied look").clicked() {
+                        if let Some(c) = copied {
+                            g = c;
+                        }
+                    }
+                    if ui.button("Copy").clicked() {
+                        self.lk.copied = Some(g.clone());
+                        self.status = "Copied the look".into();
+                    }
+                    let mut compare = self.lk.compare;
+                    if ui.toggle_value(&mut compare, "Before / after").on_hover_text("Show every clip without its look, to compare (\\)").changed() {
+                        self.lk.compare = compare;
+                        self.rev += 1;
+                    }
+                });
+            });
+        });
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.columns(4, |cols| {
+                    crate::theme::sub_heading(&mut cols[0], "Wheels");
+                    self.look_ranges(&mut cols[0], &mut g);
+                    crate::theme::sub_heading(&mut cols[1], "Light and colour");
+                    look_light(&mut cols[1], &mut g);
+                    cols[1].add_space(6.0);
+                    crate::theme::sub_heading(&mut cols[1], "LUT");
+                    self.look_lut(&mut cols[1], &mut g);
+                    crate::theme::sub_heading(&mut cols[2], "Curves");
+                    self.look_curves(&mut cols[2], &mut g);
+                    look_looks(&mut cols[3], &mut g);
+                    cols[3].add_space(6.0);
+                    crate::theme::sub_heading(&mut cols[3], "Mask");
+                    look_mask(&mut cols[3], &mut g);
+                });
+            });
+        });
+        if g != old {
+            self.tweak_grade(id, g);
+        }
+    }
+
     pub(crate) fn look_inspector(&mut self, ui: &mut egui::Ui) {
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         let target = self.look_target();
@@ -541,9 +608,14 @@ impl App {
         });
     }
 
-fn paint_rgb_parade(ui: &mut egui::Ui, scope: Option<&ScopeData>) {
+pub(crate) fn paint_rgb_parade(ui: &mut egui::Ui, scope: Option<&ScopeData>) {
+    Self::paint_rgb_parade_sized(ui, scope, 84.0);
+}
+
+/// The RGB parade at a chosen height (the right-hand panel draws it big).
+pub(crate) fn paint_rgb_parade_sized(ui: &mut egui::Ui, scope: Option<&ScopeData>, height: f32) {
     let w = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 3.0, Color32::from_rgb(16, 16, 20));
     for k in 1..4 {

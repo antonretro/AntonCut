@@ -74,8 +74,10 @@ const SHIP_PRESETS: [(&str, &str, u32, u32, &str); 4] = [
 /// after the project with the preset's `suffix`.
 /// Prefer the quality-focused H.264 software encoder for platform uploads,
 /// falling back to a detected H.264 hardware encoder if needed.
+/// The quickest H.264 encoder available: the graphics card's first (many
+/// times faster, same quality setting), the processor's when there is none.
 fn platform_encoder(available: &[Encoder]) -> Encoder {
-    [Encoder::X264, Encoder::Nvenc, Encoder::Qsv, Encoder::Amf]
+    [Encoder::Nvenc, Encoder::Qsv, Encoder::Amf, Encoder::X264]
         .into_iter()
         .find(|encoder| available.contains(encoder))
         .unwrap_or(Encoder::X264)

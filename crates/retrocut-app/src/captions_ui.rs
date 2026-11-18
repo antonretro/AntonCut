@@ -23,13 +23,86 @@ enum Msg {
 /// the timeline or the viewer.
 pub struct StyleDrag(pub CaptionStyle);
 
+/// A caption style you saved to use in any project: the Custom look and
+/// everything else that makes it (animation, size, place, shadow).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct MyCaptionStyle {
+    pub name: String,
+    pub look: retrocut_core::captions::CustomLook,
+    #[serde(default)]
+    pub anim: CaptionAnim,
+    #[serde(default = "one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub raise: f32,
+    #[serde(default)]
+    pub shadow_size: Option<f32>,
+    #[serde(default = "half")]
+    pub shadow_dark: f32,
+    #[serde(default)]
+    pub shadow_colour: Option<[u8; 3]>,
+    #[serde(default = "down_right")]
+    pub shadow_angle: f32,
+    #[serde(default)]
+    pub outline_colour: Option<[u8; 3]>,
+    #[serde(default)]
+    pub outline_size: Option<f32>,
+    #[serde(default)]
+    pub auto_size: bool,
+}
+
+fn down_right() -> f32 {
+    45.0
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn half() -> f32 {
+    0.5
+}
+
+fn my_styles_file() -> PathBuf {
+    crate::settings::Settings::file().with_file_name("my-caption-styles.json")
+}
+
+fn load_my_styles() -> Vec<MyCaptionStyle> {
+    std::fs::read(my_styles_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_my_styles(list: &[MyCaptionStyle]) {
+    if let Some(dir) = my_styles_file().parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(list) {
+        let _ = std::fs::write(my_styles_file(), json);
+    }
+}
+
 #[derive(Default)]
 pub struct State {
+    /// Your saved caption styles, read once.
+    my_styles: Option<Vec<MyCaptionStyle>>,
+    /// The saved style whose remove button was pressed once.
+    removing_style: Option<String>,
+    /// The name being typed for a style about to be saved.
+    naming: Option<String>,
+    /// What the Take Picker cut last: (from, to, what), timeline seconds
+    /// before the cut, so each join can be listened to.
+    pub(crate) last_cuts: Vec<(f64, f64, String)>,
+    /// The Voice Editor window, while open (see `voice_editor_ui.rs`).
+    pub(crate) voice_editor: Option<crate::voice_editor_ui::VoiceEditor>,
+    /// Voice Editor work not yet applied, per recording, so closing the
+    /// window or switching recording never throws it away.
+    pub(crate) voice_drafts: std::collections::HashMap<MediaId, Vec<(f64, f64)>>,
+    /// Recordings whose every join has been listened to and okayed.
+    pub(crate) voice_checked: std::collections::HashSet<MediaId>,
     /// Show the Captions tab instead of the media pool.
     pub(crate) browsing: bool,
     lines: Vec<Line>,
     /// The timeline revision `lines` was worked out for.
-    lines_rev: Option<u64>,
+    lines_rev: Option<(u64, u64)>,
     rx: Option<Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
     progress: String,
@@ -79,9 +152,16 @@ fn rgb(c: [u8; 3]) -> Color32 {
 
 impl App {
     /// Keep the caption lines in step with the timeline.
+    /// Work the caption lines out again when the timeline or the caption
+    /// settings have changed. Run every frame, so captions follow a moved
+    /// voice clip on any page (it is free when nothing changed).
     pub(crate) fn refresh_captions(&mut self) {
-        if self.c.lines_rev != Some(self.rev) {
-            self.c.lines_rev = Some(self.rev);
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{:?}", self.project.captions).hash(&mut h);
+        let key = (self.rev, h.finish());
+        if self.c.lines_rev != Some(key) {
+            self.c.lines_rev = Some(key);
             self.c.lines = captions::lines(&self.project);
         }
     }
@@ -100,10 +180,9 @@ impl App {
         }
         let t = self.playhead;
         let Some(line) = self.c.lines.iter().find(|l| t >= l.start && t < l.end) else { return };
-        let style = self.project.captions.style;
         let look = self.project.captions.look();
         let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
-        let centre = Pos2::new(canvas.center().x, canvas.bottom() - style.height_from_bottom() * canvas.height());
+        let centre = Pos2::new(canvas.center().x, canvas.bottom() - self.project.captions.height_from_bottom() * canvas.height());
         let on = line.spoken_at(t);
         // How long the spoken word has been heard, and how long it lasts
         // (until the next word, as the export counts it).
@@ -112,7 +191,93 @@ impl App {
             let next = line.words.get(i + 1).map_or(line.end.secs(), |n| n.start);
             (t.secs() - start, next - start)
         });
-        paint_words(&p.with_clip_rect(canvas), look, self.project.captions.anim, &words, on, timing, look.size * canvas.width(), centre, None);
+        // Never past the frame's edges, even if a line is longer than expected.
+        paint_words(&p.with_clip_rect(canvas), look, self.project.captions.anim, &words, on, timing, look.size * canvas.width(), centre, Some(canvas.width() * 0.96));
+    }
+
+    /// Size and place of every caption at once (in the Captions tab and in
+    /// the Inspector when nothing is selected).
+    pub(crate) fn caption_size_controls(&mut self, ui: &mut egui::Ui) {
+        let look = self.project.captions.look();
+        let mut c = self.project.captions.clone();
+        let mut scale = c.scale * 100.0;
+        let mut raise = c.raise * 100.0;
+        let mut outline_col = look.outline;
+        let mut outline = look.outline_size * 100.0;
+        let mut shadow = if look.shadow { look.shadow_depth / 0.04 * 100.0 } else { 0.0 };
+        let mut shadow_col = look.shadow_colour;
+        let mut angle = look.shadow_angle;
+        let mut dark = look.shadow_dark * 100.0;
+        let mut auto = c.auto_size;
+        egui::Grid::new("caption-size").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label(egui::RichText::new("Size").color(TEXT));
+            ui.horizontal(|ui| {
+                ui.add_enabled(!auto, egui::Slider::new(&mut scale, 40.0..=200.0).suffix(" %").step_by(1.0)).on_hover_text("Every caption bigger or smaller (100 % is the style as designed)");
+                ui.checkbox(&mut auto, "Auto").on_hover_text("Size the captions to the frame: a full line fills most of the width, in any format and style");
+            });
+            ui.end_row();
+            ui.label(egui::RichText::new("Height").color(TEXT));
+            ui.add(egui::Slider::new(&mut raise, -10.0..=70.0).suffix(" %").step_by(1.0)).on_hover_text("Move every caption up or down the frame");
+            ui.end_row();
+        });
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(if look.boxed { "Box" } else { "Outline" }).color(TEXT).strong());
+        egui::Grid::new("caption-outline").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label(egui::RichText::new("Colour").color(TEXT));
+            ui.color_edit_button_srgb(&mut outline_col);
+            ui.end_row();
+            ui.label(egui::RichText::new(if look.boxed { "Padding" } else { "Thickness" }).color(TEXT));
+            ui.add(egui::Slider::new(&mut outline, 0.0..=50.0).suffix(" %").step_by(1.0)).on_hover_text(if look.boxed { "Space round the words inside the box" } else { "How thick the outline is (0 = none)" });
+            ui.end_row();
+        });
+        if !look.boxed {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Shadow").color(TEXT).strong());
+            egui::Grid::new("caption-shadow").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label(egui::RichText::new("Colour").color(TEXT));
+                ui.color_edit_button_srgb(&mut shadow_col);
+                ui.end_row();
+                ui.label(egui::RichText::new("Distance").color(TEXT));
+                ui.add(egui::Slider::new(&mut shadow, 0.0..=400.0).suffix(" %").step_by(5.0)).on_hover_text("How far the shadow falls (0 = no shadow)");
+                ui.end_row();
+                ui.label(egui::RichText::new("Angle").color(TEXT));
+                ui.add(egui::Slider::new(&mut angle, 0.0..=360.0).suffix("°").step_by(1.0)).on_hover_text("Which way it falls: 0° right, 90° down, 180° left, 270° up");
+                ui.end_row();
+                ui.label(egui::RichText::new("Opacity").color(TEXT));
+                ui.add(egui::Slider::new(&mut dark, 0.0..=100.0).suffix(" %").step_by(1.0)).on_hover_text("How dark the shadow is");
+                ui.end_row();
+            });
+        }
+        // Only what was changed is kept, so switching style keeps the rest
+        // of the style's own look.
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        c.scale = scale / 100.0;
+        c.raise = raise / 100.0;
+        c.auto_size = auto;
+        if outline_col != look.outline {
+            c.outline_colour = Some(outline_col);
+        }
+        if !near(outline, look.outline_size * 100.0) {
+            c.outline_size = Some(outline / 100.0);
+        }
+        if !near(shadow, if look.shadow { look.shadow_depth / 0.04 * 100.0 } else { 0.0 }) {
+            c.shadow_size = Some(shadow / 100.0);
+        }
+        if shadow_col != look.shadow_colour {
+            c.shadow_colour = Some(shadow_col);
+        }
+        c.shadow_angle = angle;
+        c.shadow_dark = dark / 100.0;
+        let tweaked = c.scale != 1.0 || c.raise != 0.0 || c.auto_size || c.outline_colour.is_some() || c.outline_size.is_some() || c.shadow_size.is_some() || c.shadow_colour.is_some() || c.shadow_angle != 45.0 || c.shadow_dark != 0.5;
+        if tweaked && ui.small_button("Reset to the style").on_hover_text("Size, place, outline and shadow back to the style's own").clicked() {
+            (c.scale, c.raise, c.auto_size, c.shadow_angle, c.shadow_dark) = (1.0, 0.0, false, 45.0, 0.5);
+            (c.outline_colour, c.outline_size, c.shadow_size, c.shadow_colour) = (None, None, None, None);
+        }
+        if c != self.project.captions {
+            c.show = true;
+            self.project.captions = c;
+            self.dirty = true;
+        }
     }
 
     /// The Captions tab: every style drawn as it looks, to drag onto a clip,
@@ -130,6 +295,10 @@ impl App {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
+                ui.label(egui::RichText::new("Size and place").color(TEXT).strong());
+                ui.add_space(2.0);
+                self.caption_size_controls(ui);
+                ui.add_space(8.0);
                 ui.label(egui::RichText::new("Animation").color(TEXT).strong());
                 ui.add_space(2.0);
                 // Each tile plays its animation on three words, over and over.
@@ -196,11 +365,133 @@ impl App {
                     ui.add_space(2.0);
                 }
                 ui.add_space(8.0);
+                self.my_caption_styles(ui);
+                ui.add_space(8.0);
                 self.custom_caption_editor(ui, &mut apply);
             });
         });
         if let Some(style) = apply {
             self.use_caption_style(style, None);
+        }
+    }
+
+    /// "My styles": caption styles you saved, the same in every project.
+    /// Click one to use it; save the Custom style (with its animation, size
+    /// and shadow) to add one.
+    fn my_caption_styles(&mut self, ui: &mut egui::Ui) {
+        let list = self.c.my_styles.get_or_insert_with(load_my_styles).clone();
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("My styles").color(TEXT).strong());
+            if self.c.naming.is_none() && ui.small_button("＋ Save current style").on_hover_text("Keep the captions' current look (with its animation, size and shadow) to use in any project").clicked() {
+                self.c.naming = Some(format!("My style {}", list.len() + 1));
+            }
+        });
+        if let Some(mut name) = self.c.naming.clone() {
+            let mut done = None;
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
+                if !r.has_focus() && !r.lost_focus() {
+                    r.request_focus();
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.small_button("Save").clicked() || enter {
+                    done = Some(true);
+                }
+                if ui.small_button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(false);
+                }
+            });
+            self.c.naming = Some(name.clone());
+            if let Some(save) = done {
+                self.c.naming = None;
+                if save && !name.trim().is_empty() {
+                    let c = &self.project.captions;
+                    // Any style can be saved: a built-in one is kept as a
+                    // Custom look with the same colours, font and size.
+                    let l = c.look();
+                    let look = if c.style == CaptionStyle::Custom {
+                        c.custom
+                    } else {
+                        retrocut_core::captions::CustomLook {
+                            font: retrocut_core::captions::CUSTOM_FONTS.iter().position(|f| *f == l.font).unwrap_or(0),
+                            size: l.size / c.scale.clamp(0.4, 2.0),
+                            fill: l.fill,
+                            outline: l.outline,
+                            outline_size: l.outline_size,
+                            highlight: l.highlight,
+                            shadow: c.style.look().shadow,
+                            boxed: l.boxed,
+                        }
+                    };
+                    let entry = MyCaptionStyle { name: name.trim().to_string(), look, anim: c.anim, scale: c.scale, raise: c.raise, shadow_size: c.shadow_size, shadow_dark: c.shadow_dark, shadow_colour: c.shadow_colour, shadow_angle: c.shadow_angle, outline_colour: c.outline_colour, outline_size: c.outline_size, auto_size: c.auto_size };
+                    let mine = self.c.my_styles.get_or_insert_with(Vec::new);
+                    mine.retain(|s| s.name != entry.name);
+                    mine.push(entry);
+                    save_my_styles(mine);
+                    self.status = format!("Saved \"{}\" to My styles.", name.trim());
+                }
+            }
+        }
+        if list.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new("Make a style you like, then Save current style to keep it for every project.").small().color(DIM)).wrap());
+            return;
+        }
+        const TILE: f32 = 150.0;
+        let cols = (((ui.available_width() + 8.0) / (TILE + 8.0)).floor() as usize).max(1);
+        let mut use_it: Option<MyCaptionStyle> = None;
+        let mut remove: Option<String> = None;
+        for row in list.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for s in row {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE, 74.0), Sense::click());
+                    let thumb = Rect::from_min_size(rect.min, Vec2::new(TILE, 56.0));
+                    let p = ui.painter();
+                    p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
+                    paint_words(&p.with_clip_rect(thumb.shrink(2.0)), s.look.look(), CaptionAnim::None, &["Your", "captions", "here"], Some(1), (1.0, 1.0), 15.0, thumb.center(), Some(TILE - 16.0));
+                    p.rect_stroke(thumb, 3.0, egui::Stroke::new(1.0_f32, if resp.hovered() { accent() } else { Color32::from_gray(70) }), egui::StrokeKind::Inside);
+                    p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, &s.name, FontId::proportional(10.5), TEXT);
+                    // A small remove button in the tile's corner.
+                    let x = Rect::from_min_size(Pos2::new(thumb.right() - 20.0, thumb.top() + 2.0), Vec2::splat(18.0));
+                    let sure = self.c.removing_style.as_deref() == Some(s.name.as_str());
+                    let xr = ui.interact(x, ui.id().with(("my-style-x", &s.name)), Sense::click());
+                    if resp.hovered() || xr.hovered() || sure {
+                        p.rect_filled(x, 3.0, if sure { Color32::from_rgb(170, 40, 40) } else { Color32::from_black_alpha(160) });
+                        p.text(x.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), Color32::WHITE);
+                    }
+                    if xr.on_hover_text(if sure { "Click again to remove it" } else { "Remove from My styles" }).clicked() {
+                        if sure { remove = Some(s.name.clone()) } else { self.c.removing_style = Some(s.name.clone()) }
+                    } else if resp.on_hover_text(format!("{}\nClick to use it for the captions", s.name)).clicked() {
+                        use_it = Some(s.clone());
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
+        if let Some(name) = remove {
+            let mine = self.c.my_styles.get_or_insert_with(Vec::new);
+            mine.retain(|s| s.name != name);
+            save_my_styles(mine);
+            self.c.removing_style = None;
+            self.status = format!("Removed \"{name}\" from My styles.");
+        }
+        if let Some(s) = use_it {
+            let c = &mut self.project.captions;
+            c.custom = s.look;
+            c.style = CaptionStyle::Custom;
+            c.anim = s.anim;
+            c.scale = s.scale;
+            c.raise = s.raise;
+            c.shadow_size = s.shadow_size;
+            c.shadow_dark = s.shadow_dark;
+            c.shadow_colour = s.shadow_colour;
+            c.shadow_angle = s.shadow_angle;
+            c.outline_colour = s.outline_colour;
+            c.outline_size = s.outline_size;
+            c.auto_size = s.auto_size;
+            c.show = true;
+            self.dirty = true;
+            self.status = format!("Captions: {}.", s.name);
         }
     }
 
@@ -448,15 +739,19 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
         let at = pos + Vec2::new(0.0, dy);
         if !look.boxed {
             if look.shadow {
-                let shadow = layout(letter, true, &|i| tint(i, Color32::from_black_alpha(128)));
-                p.galley(at + Vec2::splat(edge + letter * 0.04), shadow, Color32::WHITE);
+                let dark = (look.shadow_dark.clamp(0.0, 1.0) * 255.0) as u8;
+                let [sr, sg, sb] = look.shadow_colour;
+                let shadow = layout(letter, true, &|i| tint(i, Color32::from_rgba_unmultiplied(sr, sg, sb, dark)));
+                let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
+                let reach = (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2;
+                p.galley(at + Vec2::new(ca, sa) * reach, shadow, Color32::WHITE);
             }
-            // The outline: the text stamped in a ring around itself.
+            // The outline: the text stamped close enough all round itself to
+            // read as one solid stroke.
             let outline = layout(letter, true, &|i| tint(i, rgb(look.outline)));
-            for ring in [edge, edge * 0.5] {
-                for k in 0..20 {
-                    let a = k as f32 / 20.0 * std::f32::consts::TAU;
-                    p.galley(at + Vec2::new(a.cos(), a.sin()) * ring, outline.clone(), Color32::WHITE);
+            for o in outline_offsets(edge) {
+                {
+                    p.galley(at + o, outline.clone(), Color32::WHITE);
                 }
             }
         }
@@ -496,6 +791,18 @@ impl App {
     }
 
     pub(crate) fn caption_clip_menu(&mut self, ui: &mut egui::Ui, clip: retrocut_core::ClipId) -> bool {
+        let sounds = {
+            let tl = &self.project.timeline;
+            tl.clip(clip).map(|c| c.media).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media))
+                .and_then(|id| self.project.media(id)).is_some_and(|m| m.has_audio)
+        };
+        if sounds && ui.button("🎙 Make my voice sound good").on_hover_text("Cleans up and levels this clip's voice (and any others selected)").clicked() {
+            if !self.selection().contains(&clip) {
+                self.click_clip(Some(clip), false);
+            }
+            crate::voice_ui::ask(ui.ctx());
+            return true;
+        }
         let tl = &self.project.timeline;
         let Some(media) = tl.clip(clip).map(|c| c.media)
             .or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media))
@@ -700,6 +1007,15 @@ impl App {
     }
 
     fn caption_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Captions need Python and faster-whisper: offer to install them here.
+        if self.captions_missing() {
+            egui::Frame::new().fill(BG2).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
+                ui.label(egui::RichText::new("Captions need two free tools first.").strong().color(Color32::WHITE));
+                ui.add_space(4.0);
+                self.ready_panel(ui, true);
+            });
+            ui.add_space(8.0);
+        }
         let sources = self.speech_sources();
         for (id, _, _, _) in &sources {
             if self.c.known_sources.insert(*id) {
@@ -978,7 +1294,12 @@ impl App {
                 if resp.double_clicked() {
                     self.c.editing = Some((i, line.text()));
                 }
+                let mut retype = false;
                 resp.context_menu(|ui| {
+                    if ui.button("✏ Fix the words…").on_hover_text("Retype this line (a misheard word, a name)").clicked() {
+                        retype = true;
+                        ui.close_menu();
+                    }
                     if ui.button("Cut this line from the video").clicked() {
                         cut.extend(line_span(line));
                         ui.close_menu();
@@ -993,7 +1314,10 @@ impl App {
                         }
                     });
                 });
-                resp.on_hover_text("Click to jump and pick it; Shift+click picks a run, Ctrl+click adds one.\nDouble-click to retype. Right-click to cut the line or one word.");
+                if retype {
+                    self.c.editing = Some((i, line.text()));
+                }
+                resp.on_hover_text("Click to jump and pick it; Shift+click picks a run, Ctrl+click adds one.\nDouble-click (or right-click, Fix the words) to retype. Right-click to cut the line or one word.");
             }
         });
         if !cut.is_empty() {
@@ -1030,4 +1354,25 @@ impl App {
             }
         }
     }
+}
+
+/// Offsets that fill a disc of `radius` points: stamping text at each one
+/// draws a solid, round-cornered outline (or a soft shadow) of that width.
+/// Rings about a point apart, spots about a point and a half apart round
+/// each; capped so a thick outline stays quick to draw.
+pub(crate) fn outline_offsets(radius: f32) -> Vec<Vec2> {
+    if radius < 0.3 {
+        return Vec::new();
+    }
+    let rings = (radius.ceil() as usize).clamp(1, 12);
+    let mut out = Vec::new();
+    for r in 1..=rings {
+        let rr = radius * r as f32 / rings as f32;
+        let n = ((std::f32::consts::TAU * rr / 1.5).ceil() as usize).clamp(8, 64);
+        for k in 0..n {
+            let a = (k as f32 + 0.5 * (r % 2) as f32) / n as f32 * std::f32::consts::TAU;
+            out.push(Vec2::new(a.cos(), a.sin()) * rr);
+        }
+    }
+    out
 }

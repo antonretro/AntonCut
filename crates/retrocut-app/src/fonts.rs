@@ -32,6 +32,12 @@ const WANTED: &[(&str, &[&str])] = &[
     ("Press Start 2P", &["PressStart2P.ttf", "PressStart2P-Regular.ttf"]),
     ("Segoe UI Bold", &["segoeuib.ttf"]),
     ("Georgia Bold", &["georgiab.ttf"]),
+    // Editorial looks: an italic serif with a heavy grotesk.
+    ("Georgia Italic", &["georgiai.ttf"]),
+    ("Georgia", &["georgia.ttf"]),
+    ("Roboto Black", &["Roboto-Black.ttf"]),
+    ("Segoe UI", &["segoeui.ttf"]),
+    ("Segoe UI Light", &["segoeuil.ttf"]),
     // Used in Anthony's Resolve titles (they come across by name).
     ("LEMON MILK Medium Italic", &["LEMONMILK-MediumItalic.otf"]),
     ("LEMON MILK Medium", &["LEMONMILK-Medium.otf"]),

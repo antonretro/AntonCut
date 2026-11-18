@@ -4,6 +4,7 @@
 pub mod background;
 pub mod cache;
 pub mod scenes;
+pub mod setup;
 pub mod thumbs;
 pub mod transcribe;
 
@@ -98,8 +99,10 @@ struct RawFormat {
     format_name: Option<String>,
 }
 
-/// Where an ffmpeg tool (`"ffmpeg"` or `"ffprobe"`) lives: next to the app
-/// first, then on PATH.
+/// Where a tool (`"ffmpeg"`, `"ffprobe"`, `"python"`) lives: next to the app
+/// first, then where winget and Python's installer put it, then on PATH.
+/// The installed places are looked at directly because a tool installed
+/// while AntonCut is open isn't on its PATH until it restarts.
 pub fn tool_path(name: &str) -> PathBuf {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     if let Ok(me) = std::env::current_exe() {
@@ -111,7 +114,43 @@ pub fn tool_path(name: &str) -> PathBuf {
             }
         }
     }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let linked = local.join("Microsoft").join("WinGet").join("Links").join(&exe);
+        if linked.is_file() {
+            return linked;
+        }
+        // Python installed for this user: the newest Python3xx folder.
+        if name == "python" {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(local.join("Programs").join("Python"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path().join(&exe))
+                .filter(|p| p.is_file())
+                .collect();
+            found.sort();
+            if let Some(p) = found.pop() {
+                return p;
+            }
+        }
+    }
     PathBuf::from(exe)
+}
+
+/// How loud a stretch of a file's sound is, in LUFS (integrated loudness):
+/// `secs` seconds from `start`. `None` when it can't be read or is silent.
+pub fn loudness_of(path: &Path, start: f64, secs: f64) -> Option<f32> {
+    let out = command("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-ss", &format!("{:.3}", start.max(0.0)), "-t", &format!("{:.3}", secs.max(0.5)), "-i"])
+        .arg(path)
+        .args(["-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    let at = text.find("\"input_i\"")?;
+    let value = text[at..].split('"').nth(3)?.trim().parse::<f32>().ok()?;
+    value.is_finite().then_some(value).filter(|v| *v > -70.0)
 }
 
 /// A command for an ffmpeg tool that never flashes a console window.
