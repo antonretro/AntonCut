@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! AntonCut.exe --picture out.png [--size 1600x1000] [project.rcproj] [dev flags]
-//!     [--wait 2] [--click X,Y] [--hover X,Y] [--drag X0,Y0,X1,Y1] [--key Escape]
+//!     [--wait 2] [--seek SECS] [--click X,Y] [--hover X,Y] [--drag X0,Y0,X1,Y1] [--key Escape]
 //!     [--shot more.png] ...
 //! ```
 //!
@@ -329,7 +329,7 @@ pub(crate) fn run_cli(args: Vec<String>) -> i32 {
                     size = v;
                 }
             }
-            "--wait" | "--click" | "--right-click" | "--hover" | "--drag" | "--key" | "--shot" => {
+            "--wait" | "--seek" | "--click" | "--right-click" | "--hover" | "--drag" | "--key" | "--shot" => {
                 let v = it.next().unwrap_or_default();
                 steps.push((a, v));
             }
@@ -350,6 +350,11 @@ pub(crate) fn run_cli(args: Vec<String>) -> i32 {
         let at = |i: usize| Pos2::new(p.get(i).copied().unwrap_or(0.0), p.get(i + 1).copied().unwrap_or(0.0));
         match step.as_str() {
             "--wait" => w.wait(v.parse().unwrap_or(1.0)),
+            // Move the playhead (seconds), then let the frame there load.
+            "--seek" => {
+                w.app.playhead = retrocut_core::Time::from_secs(v.parse().unwrap_or(0.0));
+                w.wait(1.5);
+            }
             "--click" => w.click(at(0)),
             "--right-click" => w.right_click(at(0)),
             "--hover" => w.hover(at(0)),

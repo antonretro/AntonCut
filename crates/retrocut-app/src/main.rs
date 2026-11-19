@@ -15,6 +15,7 @@ mod voice_ui;
 mod voice_editor_ui;
 mod learn_ui;
 mod presets_ui;
+mod prompter_ui;
 mod captions_ui;
 mod capture_ui;
 mod check_ui;
@@ -43,6 +44,7 @@ mod script_ui;
 mod scripts_ui;
 mod user_scripts;
 mod sections;
+mod title_shadow;
 mod titles_ui;
 mod timeline_ui;
 mod transitions_ui;
@@ -52,6 +54,8 @@ mod sound_ui;
 mod takes_ui;
 mod sublayers;
 mod tabs;
+mod instances;
+mod ai_fx;
 mod theme;
 mod toasts;
 mod tracks;
@@ -366,6 +370,8 @@ struct App {
     splash_steps: Vec<String>,
     /// The other open projects, and the clips last copied (see `tabs.rs`).
     tabs: tabs::State,
+    /// Other AntonCut programs: one window per project, AI edits live.
+    inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
     /// autosave. `start_up` turns it off.
     windowless: bool,
@@ -401,6 +407,12 @@ fn main() -> eframe::Result {
     // `retrocut --mcp`: no window, an AI assistant drives the editor instead.
     if std::env::args().any(|a| a == "--mcp") {
         mcp::run();
+        return Ok(());
+    }
+    // One window per project: a project already open in another AntonCut
+    // window brings that window forward instead of opening a second copy.
+    let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    if instances::hand_over(&instances::Registry::real(), &mut args) {
         return Ok(());
     }
     // Probing every graphics backend costs about 0.4 s at start. DirectX 12 is
@@ -441,7 +453,8 @@ fn main() -> eframe::Result {
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let mut app = App::new(&cc.egui_ctx);
             app.start_up(&cc.egui_ctx, started);
-            app.apply_args(std::env::args_os().skip(1).map(PathBuf::from).collect(), &cc.egui_ctx);
+            app.apply_args(args, &cc.egui_ctx);
+            app.listen_for_windows(&cc.egui_ctx);
             if let Some(rs) = &cc.wgpu_render_state {
                 app.lk.live.ready = gpu_grade::install(rs);
             }
@@ -552,6 +565,7 @@ impl App {
             splash: Default::default(),
             splash_steps: splash_steps(),
             tabs: Default::default(),
+            inst: Default::default(),
             windowless: true,
         }
     }
@@ -600,6 +614,7 @@ impl App {
         let select_first = flag("--select-first");
         let colour_tab = flag("--colour-tab");
         let voice_editor = flag("--voice-editor");
+        let prompter = flag("--prompter");
         // Dev flags: open the command search, the History or the
         // Versions window at start, to picture them.
         if flag("--commands") {
@@ -651,6 +666,10 @@ impl App {
         // Dev flag: open the Voice Editor on the first recording with words.
         if voice_editor {
             self.open_voice_editor(None);
+        }
+        // Dev flag: open the Prompter on the project's script.
+        if prompter {
+            self.open_prompter();
         }
         // Dev flag: start the Inspector on a video clip's Colour tab.
         if colour_tab {
@@ -745,6 +764,9 @@ impl App {
             self.switch_tab(tab);
             return;
         }
+        if self.open_elsewhere(&path) {
+            return;
+        }
         // An old `.rcproj` already copied to `.acproj` when it was first
         // opened: its later edits went to the copy, so open the copy while it
         // is the newer of the two.
@@ -812,6 +834,9 @@ impl App {
         let Some(path) = path else { return };
         if let Some(stem) = path.file_stem() {
             self.project.name = stem.to_string_lossy().into_owned();
+        }
+        if self.path.as_ref() == Some(&path) {
+            self.keep_outside_version();
         }
         match self.project.save(&path) {
             Ok(()) => {
@@ -2583,6 +2608,7 @@ impl App {
                 {
                     self.cap.open = !self.cap.open;
                 }
+                self.ai_button(ui);
                 let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let fmt = self.project.format().clone();
                     ui.label(egui::RichText::new(format!("{}×{}", fmt.width, fmt.height)).size(11.0).color(DIM))
@@ -3572,6 +3598,7 @@ impl App {
         self.collect_proxies();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);
+        self.prompter_window(ctx);
         self.collect_my_elements(ctx);
         self.refresh_captions();
         self.collect_footage_download(ctx);

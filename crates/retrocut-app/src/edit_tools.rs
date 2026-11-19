@@ -61,11 +61,13 @@ pub struct VoiceState {
     pub check: Option<RecordingSession>,
     /// What the last mic check found: whether it was fine, and what to do.
     pub check_result: Option<(bool, String)>,
+    /// Reading the script with the Prompter (see `prompter_ui.rs`).
+    pub prompter: Option<Box<crate::prompter_ui::Prompting>>,
 }
 
 impl Default for VoiceState {
     fn default() -> Self {
-        Self { auto_transcribe: true, rec: None, text_size: 20.0, loudest: 0.0, check: None, check_result: None }
+        Self { auto_transcribe: true, rec: None, text_size: 20.0, loudest: 0.0, check: None, check_result: None, prompter: None }
     }
 }
 
@@ -216,6 +218,11 @@ impl App {
     }
 
     pub(crate) fn finish_voice_recording(&mut self, wav_path: PathBuf, ctx: &egui::Context) {
+        self.place_voice_recording(wav_path, ctx);
+    }
+
+    /// Puts a finished recording on the timeline at the playhead; returns it.
+    pub(crate) fn place_voice_recording(&mut self, wav_path: PathBuf, ctx: &egui::Context) -> Option<retrocut_core::MediaId> {
         if let Ok(item) = crate::media_item(wav_path.clone()) {
             let dur = item.duration;
             let name = item.name.clone();
@@ -233,6 +240,8 @@ impl App {
                 self.start_transcribe(ctx, false);
             }
             ctx.request_repaint();
+            return Some(mid);
         }
+        None
     }
 }

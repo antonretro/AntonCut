@@ -183,6 +183,20 @@ pub(crate) fn write_project(project: &mut retrocut_core::Project, path: &Option<
     Ok(Some((to, first)))
 }
 
+/// Keep `project` (not yet saved anywhere) as a version of the file `path`.
+pub(crate) fn keep_project_as_version(path: &Path, project: &retrocut_core::Project) {
+    let dir = versions_dir(path);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut to = dir.join(format!("{name} {}.acproj", stamp_now()));
+        if to.exists() {
+            // Never over another version kept this minute.
+            to = dir.join(format!("{name} {} (mine).acproj", stamp_now()));
+        }
+        project.save(&to).ok();
+    }
+}
+
 /// Copy a saved project file into its versions folder, then delete all but
 /// the newest few. Quiet: a version is a safety net, not news.
 pub(crate) fn keep_version_of(path: &Path) {
@@ -252,7 +266,8 @@ impl App {
 
     pub(crate) fn autosave(&mut self, ctx: &egui::Context) {
         // Switched off in Preferences. Closing the window still saves.
-        if self.x.settings.no_autosave || self.windowless {
+        // Not while asking which version to keep (`instances::conflict_window`).
+        if self.x.settings.no_autosave || self.windowless || self.inst.conflict {
             return;
         }
         let since = egui::Id::new("autosave-changed-at");
@@ -278,6 +293,7 @@ impl App {
         if !self.dirty {
             return;
         }
+        self.keep_outside_version();
         match write_project(&mut self.project, &self.path, &mut self.autosave_backed_up) {
             Ok(None) => {}
             Ok(Some((path, first))) => {

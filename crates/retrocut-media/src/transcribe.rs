@@ -168,6 +168,19 @@ fn align(path: &Path, heard: Vec<Heard>, on_status: &mut dyn FnMut(&str)) -> Vec
     }
 }
 
+/// Whisper on the graphics card needs NVIDIA's cuBLAS, which PyTorch (set
+/// up for the aligner) brings: put its folder on the helper's PATH.
+pub(crate) fn with_gpu_libraries(cmd: &mut std::process::Command) {
+    if let Some(lib) = aligner().and_then(|p| Some(p.parent()?.parent()?.join("Lib").join("site-packages").join("torch").join("lib"))).filter(|d| d.exists()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![lib];
+        dirs.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            cmd.env("PATH", joined);
+        }
+    }
+}
+
 const CRASH: &str = "speech to text stopped early";
 
 fn run(
@@ -181,16 +194,7 @@ fn run(
     let model = std::env::var("RETROCUT_WHISPER_MODEL").unwrap_or_else(|_| "large-v3-turbo".into());
     let mut cmd = crate::command("python");
     cmd.arg("-X").arg("utf8").arg(&script).arg(path).arg(model).arg(device).arg(crate::tool_path("ffmpeg"));
-    // Whisper on the graphics card needs NVIDIA's cuBLAS, which PyTorch (set
-    // up for the aligner) brings: put its folder on the helper's PATH.
-    if let Some(lib) = aligner().and_then(|p| Some(p.parent()?.parent()?.join("Lib").join("site-packages").join("torch").join("lib"))).filter(|d| d.exists()) {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut dirs = vec![lib];
-        dirs.extend(std::env::split_paths(&path));
-        if let Ok(joined) = std::env::join_paths(dirs) {
-            cmd.env("PATH", joined);
-        }
-    }
+    with_gpu_libraries(&mut cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|_| SETUP.to_string())?;
     let mut stderr = child.stderr.take().expect("stderr is piped");

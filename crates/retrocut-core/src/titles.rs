@@ -18,6 +18,8 @@ pub enum Anim {
     /// Grows in with a little overshoot.
     Pop,
     SlideUp,
+    /// Drops into place from above (the partner of `SlideUp`).
+    SlideDown,
     /// Letters appear one by one.
     Typewriter,
     /// Elastic spring bounce with two oscillations.
@@ -35,11 +37,12 @@ pub enum Anim {
 }
 
 impl Anim {
-    pub const ALL: [Anim; 11] = [
+    pub const ALL: [Anim; 12] = [
         Anim::None,
         Anim::Fade,
         Anim::Pop,
         Anim::SlideUp,
+        Anim::SlideDown,
         Anim::Typewriter,
         Anim::Bounce,
         Anim::SlideLeft,
@@ -54,6 +57,7 @@ impl Anim {
             Anim::Fade => "Fade",
             Anim::Pop => "Pop",
             Anim::SlideUp => "Slide up",
+            Anim::SlideDown => "Slide down",
             Anim::Typewriter => "Typewriter",
             Anim::Bounce => "Bounce",
             Anim::SlideLeft => "Slide left",
@@ -146,6 +150,26 @@ pub struct TitleLook {
     /// title's edge (Zoom In and Out, Crash Zoom, a dissolve) comes in as these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<TitleKey>,
+    /// The "impact" entrance the keys were made from, so its settings can be
+    /// shown and changed (see [`impact_keys`]). `None` for other keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<Impact>,
+}
+
+/// Settings of an impact entrance: where it comes from, how far, how long
+/// until it settles, and how much it bounces (0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Impact {
+    pub from_above: bool,
+    pub travel: f32,
+    pub secs: f32,
+    pub bounce: f32,
+}
+
+impl Impact {
+    pub fn keys(&self) -> Vec<TitleKey> {
+        impact_keys(self.from_above, self.travel, self.secs, self.bounce)
+    }
 }
 
 /// One keyframe of a title's [`TitleLook::keys`]. Values in between are
@@ -174,6 +198,49 @@ impl TitleKey {
     pub fn place(&self, pos: [f32; 2]) -> [f32; 2] {
         [0.5 + (pos[0] - 0.5) * self.zoom + self.shift[0], 0.5 + (pos[1] - 0.5) * self.zoom + self.shift[1]]
     }
+}
+
+/// An "impact" entrance as keyframes (so it stays editable): the title
+/// falls in from above (`from_above`) or shoots up from below, speeding up
+/// like it's thrown, overshoots its place on impact, then bounces back and
+/// settles. Two titles made with opposite directions and the same timing
+/// hit each other in the middle at the same moment.
+///
+/// - `travel`: how far it comes from, as a share of the frame's height.
+/// - `secs`: time until it settles (the hit lands at about 55% of this).
+/// - `bounce`: 0 (no overshoot) to 1 (springy).
+pub fn impact_keys(from_above: bool, travel: f32, secs: f32, bounce: f32) -> Vec<TitleKey> {
+    let dir = if from_above { -1.0 } else { 1.0 }; // where it starts: up is negative
+    let (travel, secs, bounce) = (travel.clamp(0.02, 1.5), secs.clamp(0.1, 3.0), bounce.clamp(0.0, 1.0));
+    let hit = secs * 0.55;
+    // The overshoot past its place on impact, then two smaller rebounds.
+    let over = 0.045 * bounce;
+    let rebounds = [(hit + (secs - hit) * 0.35, -over * 0.45), (hit + (secs - hit) * 0.7, over * 0.15), (secs, 0.0)];
+    let mut keys = Vec::new();
+    // The fall: ease in (speeding up), sampled every frame or so.
+    let steps = ((hit * 40.0).ceil() as usize).max(4);
+    for i in 0..=steps {
+        let t = hit * i as f32 / steps as f32;
+        let x = i as f32 / steps as f32;
+        let eased = x * x * x; // cubic ease-in: slow start, fast hit
+        // Lands `over` past its place, on the far side from where it came.
+        let y = dir * travel * (1.0 - eased) - dir * over * eased;
+        let opacity = (x * 4.0).min(1.0);
+        keys.push(TitleKey { at: t, zoom: 1.0, opacity, shift: [0.0, y] });
+    }
+    // Bounce back towards where it came from, ease out between rebounds.
+    let mut last = (hit, -dir * over);
+    for (at, off) in rebounds {
+        let target = -dir * off;
+        let n = (((at - last.0) * 40.0).ceil() as usize).max(2);
+        for i in 1..=n {
+            let x = i as f32 / n as f32;
+            let e = 1.0 - (1.0 - x) * (1.0 - x); // ease out
+            keys.push(TitleKey { at: last.0 + (at - last.0) * x, zoom: 1.0, opacity: 1.0, shift: [0.0, last.1 + (target - last.1) * e] });
+        }
+        last = (at, target);
+    }
+    keys
 }
 
 /// The title's keyframed zoom, opacity and shift at `local` seconds.
@@ -205,6 +272,11 @@ pub fn spoken_word(look: &TitleLook, local: f64) -> Option<usize> {
     look.highlight?;
     look.word_starts.iter().rposition(|s| (*s as f64) <= local + 1e-6)
 }
+
+/// The softest a title's shadow goes ([`TitleLook::shadow_blur`]), as a
+/// share of the letter size. Softer than this, a blur loses the letters'
+/// shape and becomes a grey cloud.
+pub const SHADOW_BLUR_MAX: f32 = 0.15;
 
 impl TitleLook {
     /// Where the shadow falls from the text, as shares of the letter size.
@@ -239,6 +311,7 @@ impl Default for TitleLook {
             highlight: None,
             word_starts: Vec::new(),
             keys: Vec::new(),
+            impact: None,
         }
     }
 }
@@ -263,6 +336,14 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
     let base = TitleLook::default();
     let accent = [255, 122, 26];
     vec![
+        (
+            "top10_must_have",
+            "Top 10 Must Have",
+            "TOP 10",
+            // Big and plain over the footage; "MUST HAVE" rises in under it
+            // (see `preset_companions`), so the two meet in the middle.
+            TitleLook { font: "Gilroy Black".into(), size: 0.42, fill: [255, 255, 255], outline: [0, 0, 0], outline_size: 0.0, shadow: true, shadow_blur: 0.35, shadow_dark: 0.45, pos: [0.5, 0.37], anchor: 5, anim: Anim::None, keys: impact_keys(true, 0.45, 0.7, 0.8), impact: Some(Impact { from_above: true, travel: 0.45, secs: 0.7, bounce: 0.8 }), ..base.clone() },
+        ),
         (
             "top10_switch_card",
             "Switch Top 10 Hero",
@@ -445,6 +526,19 @@ pub fn preset(id: &str) -> Option<(&'static str, TitleLook)> {
     presets().into_iter().find(|p| p.0 == id).map(|p| (p.2, p.3))
 }
 
+/// More titles a preset adds alongside its own, at the same time and for
+/// the same length: "Top 10 Must Have" is two lines that come in from
+/// opposite sides, so each is a title of its own.
+pub fn preset_companions(id: &str) -> Vec<(&'static str, TitleLook)> {
+    match id {
+        "top10_must_have" => {
+            let (_, top) = preset(id).expect("listed above");
+            vec![("MUST HAVE", TitleLook { size: 0.27, pos: [0.5, 0.67], keys: impact_keys(false, 0.45, 0.7, 0.8), impact: Some(Impact { from_above: false, travel: 0.45, secs: 0.7, bounce: 0.8 }), ..top })]
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub const DEFAULT_SECS: f64 = 4.0;
 
 impl Timeline {
@@ -601,33 +695,40 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let out_ms = if l.fade_out { 300.min((t.duration.secs() * 1000.0 / 3.0) as i64) } else { 0 };
         let pad = letter * l.outline_size;
         let (sx, sy) = l.shadow_offset();
-        let (sx, sy) = if l.shadow && !l.boxed { (sx * letter, sy * letter) } else { (0.0, 0.0) };
-        // A soft shadow is its own event under the title (the renderer would
-        // otherwise soften the outline too); a sharp one is the renderer's.
-        let soft = l.shadow && !l.boxed && l.shadow_blur > 0.001;
-        let (nx, ny) = if soft { (0.0, 0.0) } else { (sx, sy) };
+        let (sx, sy) = (sx * letter, sy * letter);
+        // The shadow is its own event under the title, drawn with the
+        // renderer's shadow of letters that are all but see-through. That
+        // shadow is the letters and outline as one shape, blurred as a whole
+        // and faded as a whole: its colour stays, opacity only fades it. (The
+        // letters themselves in the shadow colour would blur only the outline,
+        // and where letter and outline overlap a faded shadow shows twice.)
+        // The renderer draws no shadow at no distance, so it keeps a hair's.
+        let soft = l.shadow && !l.boxed;
+        let (sx, sy) = if sx.abs() < 0.01 && sy.abs() < 0.01 { (0.01, 0.0) } else { (sx, sy) };
         let head = format!("\\an{}\\fn{}\\fs{:.1}", l.anchor.clamp(1, 9), font_name, fs);
-        let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\xshad{nx:.1}\\yshad{ny:.1}\\4c{}\\4a{}", colour(l.fill), colour(l.outline), pad, colour(l.shadow_colour), alpha(l.shadow_dark));
+        let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\shad0", colour(l.fill), colour(l.outline), pad);
+        let hidden = "&HFE&";
         let shadow_base = format!(
-            "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\shad0\\blur{1:.1}\\1a{2}\\3a{2}",
+            "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\xshad{sx:.2}\\yshad{sy:.2}\\blur{1:.1}\\1a{hidden}\\3a{hidden}\\4c{0}\\4a{2}",
             colour(l.shadow_colour),
-            l.shadow_blur * letter,
+            l.shadow_blur.clamp(0.0, SHADOW_BLUR_MAX) * letter,
             alpha(l.shadow_dark)
         );
         let plain = Title { look: TitleLook { highlight: None, ..l.clone() }, ..(*t).clone() };
-        let shadow_body = |from: i64, len: i64| ass_body(&plain, fs, from, len).replace("\\alpha&H00&", &format!("\\alpha{}", alpha(l.shadow_dark)));
+        let shadow_body = |from: i64, len: i64| ass_body(&plain, fs, from, len).replace("\\alpha&H00&", &format!("\\1a{hidden}\\3a{hidden}\\4a{}", alpha(l.shadow_dark)));
         let style = if l.boxed { "TitleBox" } else { "Title" };
         if l.keys.is_empty() {
             let place = |x: f32, y: f32| match l.anim {
                 Anim::SlideUp => format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y + letter * 1.2),
+                Anim::SlideDown => format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,{ms})", y - letter * 1.2),
                 Anim::SlideLeft => format!("\\move({:.0},{y:.0},{x:.0},{y:.0},0,{ms})", x - letter * 2.5),
                 _ => format!("\\pos({x:.0},{y:.0})"),
             };
             let mut tags = base + &place(x, y);
-            let mut stags = shadow_base.clone() + &place(x + sx, y + sy);
+            let mut stags = shadow_base.clone() + &place(x, y);
             let before = tags.len();
             match l.anim {
-                Anim::Fade | Anim::SlideUp | Anim::SlideLeft => tags += &format!("\\fad({ms},{out_ms})"),
+                Anim::Fade | Anim::SlideUp | Anim::SlideDown | Anim::SlideLeft => tags += &format!("\\fad({ms},{out_ms})"),
                 Anim::Pop => {
                     let mid = ms * 6 / 10;
                     tags += &format!("\\fscx30\\fscy30\\t(0,{mid},\\fscx112\\fscy112)\\t({mid},{ms},\\fscx100\\fscy100)\\fad({},{out_ms})", ms / 3);
@@ -671,8 +772,7 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
             if len <= 0 {
                 continue;
             }
-            // The shadow is half see-through to start with (the style's back colour).
-            let fade = |o: f32| format!("\\1a{0}\\3a{0}\\4a{1}", alpha(o), alpha(o * l.shadow_dark));
+            let fade = |o: f32| format!("\\1a{0}\\3a{0}", alpha(o));
             let mut tags = base.clone();
             tags += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w, p0[1] * h, p1[0] * w, p1[1] * h);
             tags += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, fade(k0.opacity));
@@ -680,9 +780,9 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 tags += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, fade(k1.opacity));
             }
             if soft {
-                let sfade = |o: f32| format!("\\1a{0}\\3a{0}", alpha(o * l.shadow_dark));
+                let sfade = |o: f32| format!("\\4a{}", alpha(o * l.shadow_dark));
                 let mut st = shadow_base.clone();
-                st += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w + sx, p0[1] * h + sy, p1[0] * w + sx, p1[1] * h + sy);
+                st += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w, p0[1] * h, p1[0] * w, p1[1] * h);
                 st += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, sfade(k0.opacity));
                 if k1.zoom != k0.zoom || k1.opacity != k0.opacity {
                     st += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, sfade(k1.opacity));
@@ -711,6 +811,10 @@ pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -
         Anim::SlideUp => {
             alpha = p;
             lift = -1.2 * (1.0 - p);
+        }
+        Anim::SlideDown => {
+            alpha = p;
+            lift = 1.2 * (1.0 - p);
         }
         Anim::Pop => {
             alpha = (p * 3.0).min(1.0);
@@ -762,6 +866,24 @@ mod tests {
     }
 
     #[test]
+    fn impact_falls_in_overshoots_and_settles_where_it_belongs() {
+        let k = impact_keys(true, 0.4, 0.7, 1.0);
+        assert!((k[0].shift[1] + 0.4).abs() < 1e-4, "starts above: {:?}", k[0]);
+        // Speeds up: the second half of the fall covers more than the first.
+        let hit = k.iter().position(|x| x.at >= 0.385).unwrap();
+        let mid = k.iter().position(|x| x.at >= 0.19).unwrap();
+        assert!((k[hit].shift[1] - k[mid].shift[1]) > (k[mid].shift[1] - k[0].shift[1]));
+        // Overshoots past its place (downwards), then comes to rest at it.
+        assert!(k.iter().any(|x| x.shift[1] > 0.02));
+        assert_eq!(k.last().unwrap().shift[1], 0.0);
+        assert!((k.last().unwrap().at - 0.7).abs() < 1e-4);
+        // From below it mirrors, and no bounce means no overshoot.
+        let up = impact_keys(false, 0.4, 0.7, 1.0);
+        assert!(up[0].shift[1] > 0.39 && up.iter().any(|x| x.shift[1] < -0.02));
+        assert!(impact_keys(true, 0.4, 0.7, 0.0).iter().all(|x| x.shift[1] <= 1e-6));
+    }
+
+    #[test]
     fn titles_ride_along_with_their_clip_and_go_with_it() {
         let mut t = Timeline::default();
         let a = t.append(1, "a", s(0.0), s(4.0), s(10.0)).unwrap();
@@ -809,6 +931,28 @@ mod tests {
     }
 
     #[test]
+    fn a_title_shadow_keeps_its_colour_and_fades_as_one_soft_shape() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(10.0), s(10.0)).unwrap();
+        let look = TitleLook { anim: Anim::None, fade_out: false, outline_size: 0.1, shadow_dark: 0.25, shadow_size: 0.0, shadow_blur: 0.3, ..TitleLook::default() };
+        let id = t.add_title(s(1.0), s(2.0), "TOP 10", look).unwrap();
+        let ev = ass_events(&[(s(1.0), t.title(id).unwrap())], (1920, 1080), &|n| (n.to_string(), 1.0));
+        let shadow = ev.lines().next().unwrap();
+        assert!(shadow.starts_with("Dialogue: 0,"), "{ev}");
+        // Black stays black; the opacity is only the shadow's alpha (75% clear).
+        assert!(shadow.contains("\\4c&H000000&\\4a&HBF&"), "{shadow}");
+        // The letters and outline are one shape: hidden themselves, so only
+        // the renderer's shadow of them shows, and they never show twice.
+        assert!(shadow.contains("\\1a&HFE&\\3a&HFE&") && shadow.contains("\\bord9.7"), "{shadow}");
+        // Distance 0 is an even glow (the renderer needs a hair's offset).
+        assert!(shadow.contains("\\xshad0.01\\yshad0.00"), "{shadow}");
+        // Softness past the maximum is held at it (15% of 97 px).
+        assert!(shadow.contains("\\blur14.6"), "{shadow}");
+        // The title itself has no shadow of its own.
+        assert!(ev.lines().nth(1).unwrap().contains("\\shad0"), "{ev}");
+    }
+
+    #[test]
     fn old_looks_load_without_the_new_settings() {
         let l: TitleLook = serde_json::from_str(r#"{"font":"Impact","size":0.1}"#).unwrap();
         assert!(l.highlight.is_none() && l.word_starts.is_empty() && l.keys.is_empty());
@@ -843,8 +987,10 @@ mod tests {
         assert!((look.keys[0].place(look.pos)[1] - (0.5 + 0.25 * 1.938)).abs() < 1e-4);
         let id = t.add_title(s(0.0), s(2.0), "Hi", look).unwrap();
         let ev = ass_events(&[(s(0.0), t.title(id).unwrap())], (1000, 1000), &|n| (n.to_string(), 1.0));
-        let lines: Vec<&str> = ev.lines().collect();
+        // The title's events (its shadow has its own, under it).
+        let lines: Vec<&str> = ev.lines().filter(|l| l.starts_with("Dialogue: 1,")).collect();
         assert_eq!(lines.len(), 2, "{ev}");
+        assert_eq!(ev.lines().count(), 4, "{ev}");
         assert!(lines[0].contains("\\move(500.0,984.5,500.0,750.0,0,500)") && lines[0].contains("\\fscx193.8"), "{ev}");
         assert!(lines[1].starts_with("Dialogue: 1,0:00:00.50,0:00:02.00,"), "{ev}");
     }

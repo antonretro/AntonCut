@@ -71,6 +71,29 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
     let block = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(w, h));
     let p = p.with_clip_rect(canvas);
     let pad = letter * look.outline_size;
+    if look.shadow && !look.boxed && shown > 0 {
+        // The shadow is built at the title's own size (no zoom or animation)
+        // so it is made once, then scaled with the text.
+        let base_letter = look.size * canvas.width().min(canvas.height());
+        let mut left = shown;
+        let mut laid = Vec::new();
+        for (i, line) in text.split('\n').enumerate() {
+            let font = FontId::new((base_letter * if i > 0 { look.sub_size } else { 1.0 }).max(1.0), family.clone());
+            let full = p.layout_no_wrap(line.to_string(), font.clone(), Color32::WHITE).size();
+            let n = line.chars().count().min(left);
+            left -= n;
+            laid.push((full, p.layout_no_wrap(line.chars().take(n).collect(), font, Color32::WHITE)));
+        }
+        let bw = laid.iter().map(|l| l.0.x).fold(0.0, f32::max);
+        let mut by = 0.0;
+        let mut lines = Vec::new();
+        for (full, seen) in &laid {
+            lines.push((seen, Vec2::new((bw - full.x) * [0.0, 0.5, 1.0][col as usize], by)));
+            by += full.y;
+        }
+        let base = crate::title_shadow::ShadowLines { lines, block: Vec2::new(bw, by) };
+        crate::title_shadow::draw(&p, look, &base, base_letter, block.min, key.zoom * scale, letter, alpha);
+    }
     let mut y = y0;
     let mut words_before = 0;
     for (full, seen, line, font) in &lines {
@@ -82,20 +105,6 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
                 p.rect_filled(Rect::from_min_size(pos, full.size()).expand(pad), pad * 0.4, rgb(look.outline, alpha));
             } else {
                 let ring = crate::captions_ui::outline_offsets(pad);
-                if look.shadow {
-                    // The text and its outline, in the shadow colour, off to
-                    // one side; softened by stamping it round a small circle.
-                    let (sx, sy) = look.shadow_offset();
-                    let at = pos + Vec2::new(sx, sy) * letter;
-                    let soft = crate::captions_ui::outline_offsets(look.shadow_blur * letter);
-                    let spots: Vec<Vec2> = if soft.is_empty() { vec![Vec2::ZERO] } else { soft };
-                    let each = (alpha * look.shadow_dark / (spots.len() as f32).sqrt().max(1.0)).min(1.0);
-                    for s in &spots {
-                        for o in ring.iter().chain(std::iter::once(&Vec2::ZERO)) {
-                            p.galley_with_override_text_color(at + *s + *o, seen.clone(), rgb(look.shadow_colour, each));
-                        }
-                    }
-                }
                 for o in &ring {
                     p.galley_with_override_text_color(pos + *o, seen.clone(), rgb(look.outline, alpha));
                 }
@@ -126,7 +135,14 @@ impl App {
             self.status = "Put a clip on the timeline first; titles sit on top of it.".into();
             return;
         }
-        if let Some(id) = self.edit("Added title", |t| t.add_title(at, Time::from_secs(DEFAULT_SECS), text, look)) {
+        let more = titles::preset_companions(preset);
+        if let Some(id) = self.edit("Added title", |t| {
+            let id = t.add_title(at, Time::from_secs(DEFAULT_SECS), text, look)?;
+            for (text, look) in more {
+                t.add_title(at, Time::from_secs(DEFAULT_SECS), text, look)?;
+            }
+            Ok(id)
+        }) {
             self.ti.selected = Some(id);
             self.ti.focus_text = true;
             self.selected = None;
@@ -519,8 +535,11 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
         crate::theme::prop_row(ui, "Shadow colour", true, |ui| ui.color_edit_button_srgb(&mut look.shadow_colour));
         crate::theme::prop_row(ui, "Distance", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_size, 0.0..=4.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How far the shadow falls"));
         crate::theme::prop_row(ui, "Angle", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_angle, 0.0..=360.0).suffix("°").step_by(1.0)).on_hover_text("Which way it falls: 0° right, 90° down, 180° left, 270° up"));
-        crate::theme::prop_row(ui, "Softness", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_blur, 0.0..=0.3).custom_formatter(|v, _| format!("{:.0} %", v / 0.3 * 100.0))).on_hover_text("0 % is a sharp shadow; higher is softer"));
-        crate::theme::prop_row(ui, "Opacity", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_dark, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How dark the shadow is"));
+        crate::theme::prop_row(ui, "Softness", true, |ui| {
+            const MAX: f32 = titles::SHADOW_BLUR_MAX;
+            ui.add(egui::Slider::new(&mut look.shadow_blur, 0.0..=MAX).custom_formatter(|v, _| format!("{:.0} %", v / MAX as f64 * 100.0))).on_hover_text("0 % is a sharp shadow; higher is softer. With distance 0 it is a glow round the letters")
+        });
+        crate::theme::prop_row(ui, "Opacity", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_dark, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How strong the shadow is; its colour stays the same"));
     }
     let name = if look.boxed { "Box padding" } else { "Outline" };
     crate::theme::prop_row(ui, name, true, |ui| ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
@@ -553,6 +572,29 @@ fn title_animation(ui: &mut egui::Ui, look: &mut TitleLook) {
         });
         crate::theme::wide_drag(ui, egui::DragValue::new(&mut look.anim_secs).range(0.05..=3.0).speed(0.02).suffix(" s"));
     });
+    // Impact: falls or shoots in, hits, bounces and settles. Made as
+    // keyframes from these settings, so changing one remakes them.
+    let mut impact = look.impact;
+    crate::theme::prop_row(ui, "Impact", impact.is_some(), |ui| {
+        for (label, above) in [("From above", true), ("From below", false)] {
+            let on = impact.is_some_and(|i| i.from_above == above);
+            if ui.selectable_label(on, label).on_hover_text("Comes in fast, overshoots its place, bounces and settles. Give two titles opposite sides and they hit each other in the middle").clicked() {
+                impact = if on { None } else { Some(titles::Impact { from_above: above, ..impact.unwrap_or(titles::Impact { from_above: above, travel: 0.45, secs: 0.7, bounce: 0.8 }) }) };
+            }
+        }
+    });
+    if let Some(i) = impact.as_mut() {
+        crate::theme::prop_row(ui, "Distance", true, |ui| ui.add(egui::Slider::new(&mut i.travel, 0.05..=1.0).show_value(false)).on_hover_text("How far it comes from"));
+        crate::theme::prop_row(ui, "Duration", true, |ui| crate::theme::wide_drag(ui, egui::DragValue::new(&mut i.secs).range(0.15..=3.0).speed(0.02).suffix(" s")));
+        crate::theme::prop_row(ui, "Bounce", true, |ui| ui.add(egui::Slider::new(&mut i.bounce, 0.0..=1.0).show_value(false)).on_hover_text("None to springy"));
+    }
+    if impact != look.impact {
+        look.keys = impact.map(|i| i.keys()).unwrap_or_default();
+        if impact.is_some() {
+            look.anim = Anim::None;
+        }
+        look.impact = impact;
+    }
     crate::theme::prop_row(ui, "Fade out", look.fade_out, |ui| ui.checkbox(&mut look.fade_out, "at the end"));
 }
 

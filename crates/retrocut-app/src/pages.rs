@@ -272,7 +272,9 @@ impl App {
                 if now.is_some() && now != self.x.stamp {
                     self.x.stamp = now;
                     if self.dirty {
-                        self.status = "The project file changed on disk. Save to keep your version, or reopen it.".into();
+                        // Asked in `instances::conflict_window`; autosave waits.
+                        self.inst.conflict = true;
+                        self.status = "The project file changed outside AntonCut while you have unsaved changes.".into();
                     } else {
                         self.reload(&path);
                     }
@@ -280,6 +282,7 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_millis(800));
         }
+        self.serve_windows(ctx);
     }
 
     /// Take in a changed project file without losing the playhead, the page,
@@ -287,9 +290,17 @@ impl App {
     fn reload(&mut self, path: &Path) {
         // The writer may be mid-save; a failed read is retried on the next change.
         let Ok(new) = retrocut_core::Project::load(path) else { return };
+        self.take_in(new, "Changed outside AntonCut");
+        self.status = "Reloaded: the project was changed outside AntonCut".into();
+    }
+
+    /// Put a changed version of the project on screen as one undo step,
+    /// keeping the playhead, the page and the thumbnails already made.
+    pub(crate) fn take_in(&mut self, new: retrocut_core::Project, what: &str) {
         self.stop_playback();
         let old: Vec<(u64, PathBuf)> = self.project.media.iter().map(|m| (m.id, m.path.clone())).collect();
-        self.project = new;
+        let before = std::mem::replace(&mut self.project, new);
+        self.history.record_named(before.timeline, what);
         let keep = |id: u64, path: &Path| old.iter().any(|(i, p)| *i == id && p == path);
         let fresh: Vec<u64> = self.project.media.iter().filter(|m| !keep(m.id, &m.path)).map(|m| m.id).collect();
         self.strips.retain(|id, _| !fresh.contains(id) && self.project.media(*id).is_some());
@@ -297,11 +308,9 @@ impl App {
         for id in fresh {
             self.queue_assets(id);
         }
-        self.history.clear();
         self.selected = None;
         self.playhead = self.playhead.min(self.project.timeline.duration());
         self.rev += 1;
-        self.status = "Reloaded: the project was changed outside AntonCut".into();
     }
 
     // ---- frame rate ------------------------------------------------------

@@ -85,6 +85,25 @@ impl State {
         Some(if at < self.active { at } else { at + 1 })
     }
 
+    /// The first put-away project whose file passes `test`.
+    pub fn find_where(&self, test: impl Fn(&Path) -> bool) -> Option<usize> {
+        let at = self.parked.iter().position(|d| d.path.as_deref().is_some_and(&test))?;
+        Some(if at < self.active { at } else { at + 1 })
+    }
+
+    pub fn doc_mut(&mut self, tab: usize) -> Option<&mut Doc> {
+        if tab == self.active {
+            return None;
+        }
+        let slot = self.slot(tab);
+        self.parked.get_mut(slot)
+    }
+
+    /// The files of the put-away projects.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.parked.iter().filter_map(|d| d.path.as_deref())
+    }
+
     /// Put the project on screen away and take tab `to` out.
     pub fn switch(&mut self, live: Doc, to: usize) -> Doc {
         self.parked.insert(self.active.min(self.parked.len()), live);

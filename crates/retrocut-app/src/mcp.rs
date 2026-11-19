@@ -1,21 +1,46 @@
 //! `retrocut --mcp`: a Model Context Protocol server on stdin/stdout, so an
 //! AI assistant can build and change edits.
 //!
-//! It works on project files. After every change the project is saved (once
-//! it has a file), and a AntonCut window with that project open reloads it,
-//! so the edit shows up live. All times are in seconds.
+//! It works on project files. When an AntonCut window has the project open,
+//! each tool works on the window's copy (unsaved changes included) and the
+//! change goes straight back into that window as one undo step; the file is
+//! never written behind its back (see `instances.rs`). With no window open,
+//! the project is saved after every change (once it has a file), and read
+//! again first if something else changed the file. All times are in seconds.
 
+use crate::instances::{Registry, Window, LONG};
 use crate::library;
 use crate::settings::Settings;
 use retrocut_core::{Project, Time};
 use retrocut_playback::export::{export, Encoder, ExportJob};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// The AntonCut window that has the project open, and the fingerprint of
+/// the copy it gave, so it can tell whether it changed in the meantime.
+struct Link {
+    window: Window,
+    path: PathBuf,
+    base: String,
+    /// The project as the window gave it.
+    given: Project,
+}
 
 struct Server {
     project: Project,
     path: Option<PathBuf>,
+    /// Set for the length of one tool call when a window has the project.
+    window: Option<Link>,
+    /// The file's time when it was last read or written here.
+    stamp: Option<SystemTime>,
+    windows: Registry,
+    /// The AI app on the other end ("claude-code", "codex-mcp-client"), from
+    /// `initialize`; shown in the window's AI button.
+    client: String,
+    /// What the tool being run does, in words, for the window to show.
+    label: String,
     /// The file the `export` tool last made, and the project as it was
     /// then, so `quality_check` knows whether that file is up to date.
     last_export: Option<(PathBuf, Project)>,
@@ -41,7 +66,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
     ("list_title_presets", "Ready-made title looks (basic, big, lower third, Top 10 number, boxed, chapter card, subscribe, retro pixel, typewriter) and the fonts installed for titles.", &[]),
     ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
-    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "duration?:number", "at?:number"]),
+    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "impact?:string", "impact_travel?:number", "impact_secs?:number", "impact_bounce?:number", "duration?:number", "at?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
     ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
@@ -51,6 +76,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
+    ("build_top10", "Build the Top 10 template at the end of the storyline: one section per # heading of the project script (\"# 10. Metroid Dread\", \"# Intro\"), each with a footage slot clip, a number card title for ranked entries and a chapter marker. With no headings, a 10-entry script is written first. Record or place each section's voiceover inside it (sound rows), lay footage over the slot, then call fit_sections_to_voice.", &[]),
+    ("missing_from_recording", "Compare the script with what was said in the captioned recordings on the timeline (transcribe first). Returns, per # section, the sentences not found yet (missing) and the ones said badly, with words dropped or changed in every take (redo, with the missed words). Sections may be recorded in any order.", &[]),
+    ("fit_sections_to_voice", "Make every section as long as the voice (sound-row clips) starting inside it, plus a short tail, by moving the end of its last clip. Later sections move; nothing is cut. Sections with no voice are left alone.", &["tail?:number"]),
     ("rename_group", "Rename a section.", &["group_id:number", "name:string"]),
     ("move_group", "Move a whole section so it starts at storyline position `index` (counted without the section's own clips).", &["group_id:number", "index:number"]),
     ("ungroup", "Remove a section label. Its clips stay.", &["group_id:number"]),
@@ -63,7 +91,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_backdrop", "What shows behind footage that doesn't fill the frame: a picture (path), or kind \"anton-retro\" (the moving pattern) or \"blurred-clip\" (the clip itself, blurred). Leave both out to clear it.", &["path?:string", "kind?:string"]),
     ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), one of the abstract moving looks aurora (warm flowing gradient), glass (teal and blue flowing gradient), orbs (glowing balls on dark), ribbons (neon wave bands), prism (turning wireframe shape) or dotwave (rolling field of dots), which fit any format and repeat seamlessly every 24 s, or black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
     ("list_scripts", "The Scripts tab: built-in one-click scripts (Intro fade, Outro fade, Short infinite loop, Music under voice ...) and the user's own, with what each does.", &[]),
-    ("run_script", "Run a script from list_scripts on the whole project, by id or name, e.g. intro_fade (0.5 s black, picture fades in, music at 0.25 s, voice at 0.5 s). One undo step.", &["name:string"]),
+    ("run_script", "Run a script from list_scripts on the whole project, by id or name, e.g. intro_fade (0.5 s black, picture fades in, music at 0.25 s, voice at 0.5 s). impact_entrance works on title_ids, or the titles showing at time `at`. One undo step.", &["name:string", "title_ids?:numbers", "at?:number"]),
     ("save_script", "Save a new script for the Scripts tab. steps: a list of {\"script\": id} or {\"tool\": name, \"args\": {...}} using these tools; avoid ids that differ between projects. Ask the user before saving.", &["name:string", "about?:string", "steps:array"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
@@ -81,24 +109,28 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
 
 pub fn run() {
     retrocut_playback::export::clean_leftovers();
-    let mut server = Server { project: Project::default(), path: None, last_export: None };
+    let mut server = Server::new(Registry::real());
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let Some(id) = msg.get("id").cloned() else { continue }; // a notification
         let reply = match msg["method"].as_str().unwrap_or("") {
-            "initialize" => Ok(json!({
+            "initialize" => Ok({
+                server.client = msg["params"]["clientInfo"]["name"].as_str().unwrap_or("").to_string();
+                server.tell_windows("hello");
+                json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "retrocut", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "AntonCut video editor. Times are seconds. import_media gives media ids; clips on the timeline have their own clip ids (see list_timeline). The timeline is magnetic: there are never gaps.",
-            })),
+            })
+            }),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": TOOLS.iter().map(schema).collect::<Vec<_>>() })),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("").to_string();
-                Ok(match server.call(&name, &msg["params"]["arguments"]) {
+                Ok(match server.call_synced(&name, &msg["params"]["arguments"]) {
                     Ok(content) => json!({ "content": content }),
                     Err(why) => json!({ "content": [{ "type": "text", "text": why }], "isError": true }),
                 })
@@ -113,6 +145,8 @@ pub fn run() {
             break;
         }
     }
+    // The AI app closed its end: the windows stop showing it as connected.
+    server.tell_windows("bye");
 }
 
 fn schema(tool: &(&str, &str, &[&str])) -> Value {
@@ -176,13 +210,142 @@ fn effect_kind(word: &str) -> Option<&'static str> {
     retrocut_core::effects::EFFECTS.iter().find(|e| key(e.0) == key(word) || key(e.1) == key(word)).map(|e| e.0)
 }
 
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// What a tool call is doing, in a few words, for the window to show.
+fn label(tool: &str, a: &Value, project: &Project) -> String {
+    let media = |key: &str| a[key].as_u64().and_then(|id| project.media(id)).map(|m| m.name.clone()).unwrap_or_default();
+    let clip = |key: &str| {
+        let id = a[key].as_u64().unwrap_or(u64::MAX);
+        let tl = &project.timeline;
+        tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())).unwrap_or_default()
+    };
+    let at = |key: &str| a[key].as_f64().map(|t| format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32)).unwrap_or_default();
+    let with = |what: &str, detail: String| if detail.is_empty() { what.to_string() } else { format!("{what}: {detail}") };
+    match tool {
+        "add_title" => with("Adding title", a["text"].as_str().unwrap_or("").lines().next().unwrap_or("").to_string()),
+        "edit_title" => "Changing a title".into(),
+        "remove_title" => "Removing a title".into(),
+        "append_clip" | "connect_clip" => with("Adding clip", media("media_id")),
+        "add_background" => with("Adding background", a["kind"].as_str().unwrap_or("").to_string()),
+        "split_at" => with("Cutting at", at("time")),
+        "trim_clip" => with("Trimming", clip("clip_id")),
+        "delete_clip" => with("Deleting", clip("clip_id")),
+        "move_clip" => with("Moving", clip("clip_id")),
+        "add_transition" => with("Adding transition", a["kind"].as_str().unwrap_or("fade").to_string()),
+        "set_look" => "Changing the look".into(),
+        "add_effect" => with("Adding effect", a["effect"].as_str().unwrap_or("").to_string()),
+        "set_sound" | "set_mix" => "Changing the sound".into(),
+        "set_motion" => with("Animating", clip("clip_id")),
+        "import_media" => "Importing media".into(),
+        "transcribe" => "Listening to the voice".into(),
+        "set_script" => "Writing the script".into(),
+        "export" => "Exporting".into(),
+        "render_frame" => "Looking at a frame".into(),
+        "quality_check" => "Checking the video".into(),
+        other if other.starts_with("list_") || other.starts_with("get_") || other == "project_info" => "Reading the project".into(),
+        other => {
+            let words = other.replace('_', " ");
+            let mut c = words.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
 impl Server {
-    /// Save after a change, so an open AntonCut window picks it up.
+    fn new(windows: Registry) -> Server {
+        Server { project: Project::default(), path: None, window: None, stamp: None, windows, client: String::new(), label: String::new(), last_export: None }
+    }
+
+    /// Tell every AntonCut window that this AI came or went. In the
+    /// background: a window that is gone can take a moment to find out.
+    fn tell_windows(&self, state: &'static str) {
+        let (windows, client) = (self.windows.clone(), self.client.clone());
+        let job = std::thread::spawn(move || {
+            for w in windows.windows() {
+                w.ask(json!({ "op": "ai", "state": state, "ai": client }), crate::instances::SHORT).ok();
+            }
+        });
+        // Saying goodbye must finish before this program ends.
+        if state == "bye" {
+            job.join().ok();
+        }
+    }
+
+    /// One tool call, on the copy of the project the user sees.
+    fn call_synced(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        self.label = label(name, a, &self.project);
+        self.sync()?;
+        let result = self.call(name, a);
+        let handed = if result.is_ok() { self.hand_back(name) } else { Ok(false) };
+        // Nothing handed over (a read, or it failed): the window stops showing it busy.
+        if let (Some(link), Ok(false) | Err(_)) = (&self.window, &handed) {
+            link.window.ask(json!({ "op": "ai", "state": "idle", "ai": self.client }), crate::instances::SHORT).ok();
+        }
+        self.window = None;
+        handed?;
+        result
+    }
+
+    /// Before a tool runs: take the project from the window that has it
+    /// open, or read the file again if something else changed it.
+    fn sync(&mut self) -> Result<(), String> {
+        self.window = None;
+        let Some(path) = self.path.clone() else { return Ok(()) };
+        if let Some(window) = self.windows.owner_of(&path) {
+            let got = window.ask(json!({ "op": "get", "path": path, "ai": self.client, "label": self.label }), LONG).map_err(|e| format!("The project is open in AntonCut, but {e}. Try again in a moment."))?;
+            let project = serde_json::from_value(got["project"].clone()).map_err(|e| format!("could not read the project from the AntonCut window: {e}"))?;
+            let base = got["base"].as_str().unwrap_or("").to_string();
+            self.project.clone_from(&project);
+            self.window = Some(Link { window, path, base, given: project });
+        } else if modified(&path) != self.stamp {
+            if let Ok(p) = Project::load(&path) {
+                self.project = p;
+                self.stamp = modified(&path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The window that has the project open, if this tool call is linked to it.
+    fn linked(&self) -> Option<&Link> {
+        self.window.as_ref().filter(|l| self.path.as_ref() == Some(&l.path))
+    }
+
+    /// After a tool ran: give the change to the window, as one undo step.
+    /// True when something was handed over.
+    fn hand_back(&mut self, tool: &str) -> Result<bool, String> {
+        let Some(link) = self.linked() else { return Ok(false) };
+        let save = tool == "save_project";
+        if self.project == link.given && !save {
+            return Ok(false);
+        }
+        let what = format!("AI: {}", tool.replace('_', " "));
+        let msg = json!({ "op": "apply", "path": link.path, "base": link.base, "project": self.project, "what": what, "save": save, "ai": self.client, "label": self.label });
+        link.window.ask(msg, LONG).map(|_| true)
+    }
+
+    /// A path to start a new project in must not be a project open in a window.
+    fn not_open_elsewhere(&self, path: Option<&str>) -> Result<(), String> {
+        match path {
+            Some(p) if self.windows.owner_of(Path::new(p)).is_some() => Err("that project is open in an AntonCut window: use open_project to edit it, or pick another file".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Save after a change. With a window open, the window does that.
     fn changed(&mut self, what: impl Into<String>) -> Result<Value, String> {
         let mut what = what.into();
-        match &self.path {
-            Some(path) => self.project.save(path).map_err(|e| e.to_string())?,
-            None => what += " (not saved yet: call save_project with a path)",
+        if self.linked().is_none() {
+            match &self.path {
+                Some(path) => {
+                    self.project.save(path).map_err(|e| e.to_string())?;
+                    self.stamp = modified(path);
+                }
+                None => what += " (not saved yet: call save_project with a path)",
+            }
         }
         text(Value::String(what))
     }
@@ -388,6 +551,7 @@ impl Server {
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         match name {
             "new_project" => {
+                self.not_open_elsewhere(a["path"].as_str())?;
                 self.project = Project::default();
                 self.path = a["path"].as_str().map(PathBuf::from);
                 if let Some(n) = a["name"].as_str() {
@@ -400,10 +564,14 @@ impl Server {
             "open_project" => {
                 let path = PathBuf::from(string(a, "path")?);
                 self.project = Project::load(&path).map_err(|e| e.to_string())?;
+                self.stamp = modified(&path);
                 self.path = Some(path);
+                // Open in a window: work on what the user sees there.
+                self.sync()?;
                 text(self.timeline())
             }
             "open_resolve_project" => {
+                self.not_open_elsewhere(a["path"].as_str())?;
                 let (project, report) = crate::resolve_ui::import(&string(a, "project")?, a["timeline"].as_str())?;
                 self.project = project;
                 self.path = a["path"].as_str().map(PathBuf::from);
@@ -426,7 +594,11 @@ impl Server {
                     self.path = Some(p.into());
                 }
                 let path = self.path.clone().ok_or("give a path the first time")?;
-                self.project.save(&path).map_err(|e| e.to_string())?;
+                // Open in a window: it saves, after taking in this copy.
+                if self.linked().is_none() {
+                    self.project.save(&path).map_err(|e| e.to_string())?;
+                    self.stamp = modified(&path);
+                }
                 let mut settings = Settings::load();
                 settings.add_recent(&path);
                 settings.save();
@@ -677,7 +849,14 @@ impl Server {
                 let (_, look) = retrocut_core::titles::preset(preset).ok_or("unknown preset (see list_title_presets)")?;
                 let (body, at) = (string(a, "text")?, Time::from_secs(num(a, "at")?));
                 let len = Time::from_secs(a["duration"].as_f64().unwrap_or(retrocut_core::titles::DEFAULT_SECS));
-                let tid = self.edit(|t| t.add_title(at, len, &body, look))?;
+                let more = retrocut_core::titles::preset_companions(preset);
+                let tid = self.edit(|t| {
+                    let tid = t.add_title(at, len, &body, look)?;
+                    for (text, look) in more {
+                        t.add_title(at, len, text, look)?;
+                    }
+                    Ok(tid)
+                })?;
                 self.changed(format!("Added title {tid}"))
             }
             "edit_title" => {
@@ -766,6 +945,33 @@ impl Server {
                         // How long the in animation takes (a quick fade or pop is 0.15-0.25 s).
                         if let Some(v) = a["anim_secs"].as_f64() {
                             x.look.anim_secs = (v as f32).clamp(0.0, 3.0);
+                        }
+                        // Impact entrance: "above" or "below" (falls or shoots in, hits,
+                        // bounces, settles), or "none". Distance is a share of the frame's
+                        // height, bounce 0 to 1. Made as keyframes, so it stays editable.
+                        if let Some(side) = a["impact"].as_str() {
+                            x.look.impact = match side {
+                                "above" | "top" => Some(retrocut_core::titles::Impact { from_above: true, travel: 0.45, secs: 0.7, bounce: 0.8 }),
+                                "below" | "bottom" => Some(retrocut_core::titles::Impact { from_above: false, travel: 0.45, secs: 0.7, bounce: 0.8 }),
+                                _ => None,
+                            };
+                        }
+                        if let Some(i) = x.look.impact.as_mut() {
+                            if let Some(v) = a["impact_travel"].as_f64() {
+                                i.travel = v as f32;
+                            }
+                            if let Some(v) = a["impact_secs"].as_f64() {
+                                i.secs = v as f32;
+                            }
+                            if let Some(v) = a["impact_bounce"].as_f64() {
+                                i.bounce = v as f32;
+                            }
+                        }
+                        if a["impact"].is_string() || a["impact_travel"].is_number() || a["impact_secs"].is_number() || a["impact_bounce"].is_number() {
+                            x.look.keys = x.look.impact.map(|i| i.keys()).unwrap_or_default();
+                            if x.look.impact.is_some() {
+                                x.look.anim = retrocut_core::Anim::None;
+                            }
                         }
                         if let Some(d) = a["duration"].as_f64() {
                             x.duration = Time::from_secs(d);
@@ -1113,6 +1319,39 @@ impl Server {
                 let gid = self.edit(|t| t.make_group(&name, &clips))?;
                 self.changed(format!("Grouped as \"{name}\" (group {gid})"))
             }
+            "build_top10" => {
+                if retrocut_core::top10::entries(&self.project.script).is_empty() {
+                    self.project.script = retrocut_core::top10::skeleton(10);
+                }
+                let list = retrocut_core::top10::entries(&self.project.script);
+                let layout = crate::sections::top10_layout(&mut self.project);
+                let built = self.edit(|t| t.build_top10(&list, &layout))?;
+                let made: Vec<Value> = built.iter().zip(&list).map(|(b, e)| json!({ "section": e.section_name(), "group_id": b.group, "slot_clip_id": b.slot, "card_title_id": b.card })).collect();
+                self.changed(json!({ "made": made }).to_string())
+            }
+            "missing_from_recording" => {
+                if self.project.transcripts.is_empty() {
+                    return Err("no captions yet: transcribe the recordings first".into());
+                }
+                let heard: Vec<String> = retrocut_core::captions::spoken(&self.project).0.into_iter().map(|w| w.text).collect();
+                let cover = retrocut_core::script::coverage(&self.project.script, &heard);
+                let sections: Vec<Value> = cover
+                    .iter()
+                    .map(|c| json!({
+                        "section": c.heading,
+                        "lines": c.lines.len(),
+                        "missing": c.missing().map(|l| l.text.clone()).collect::<Vec<_>>(),
+                        "redo": c.redo().map(|l| json!({ "line": l.text, "missed": l.missed })).collect::<Vec<_>>(),
+                    }))
+                    .collect();
+                let missing: usize = cover.iter().map(|c| c.missing().count()).sum();
+                text(json!({ "missing_lines": missing, "sections": sections }))
+            }
+            "fit_sections_to_voice" => {
+                let tail = Time::from_secs(a["tail"].as_f64().unwrap_or(crate::sections::TOP10_TAIL));
+                let n = self.edit(|t| t.fit_all_sections_to_voice(tail))?;
+                self.changed(format!("Fitted {n} sections to their voice"))
+            }
             "rename_group" => {
                 let (gid, name) = (id(a, "group_id")?, string(a, "name")?);
                 self.edit(|t| t.rename_group(gid, &name))?;
@@ -1141,7 +1380,11 @@ impl Server {
             "run_script" => {
                 let name = string(a, "name")?;
                 let before = self.project.clone();
-                match crate::user_scripts::run(&mut self.project, &name) {
+                let picked = crate::user_scripts::Picked {
+                    selected: a["title_ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default(),
+                    playhead: Time::from_secs(a["at"].as_f64().unwrap_or(0.0)),
+                };
+                match crate::user_scripts::run_on(&mut self.project, &name, &picked) {
                     Ok(lines) => self.changed(lines.join("; ")),
                     Err(e) => {
                         self.project = before;
@@ -1243,7 +1486,7 @@ pub(crate) fn tool_list(skip: &[&str]) -> String {
 /// Run one tool on a project in memory (a step of a script), not on a file
 /// or a window. Returns what the tool said.
 pub(crate) fn run_tool_on(project: &mut Project, name: &str, args: &Value) -> Result<String, String> {
-    let mut server = Server { project: Project::default(), path: None, last_export: None };
+    let mut server = Server::new(Registry { dir: PathBuf::new(), me: 0 });
     server.project = std::mem::take(project);
     let result = server.call(name, args);
     *project = std::mem::take(&mut server.project);
@@ -1290,7 +1533,7 @@ mod tests {
 
     #[test]
     fn an_edit_through_tools_keeps_the_timeline_gap_free() {
-        let mut s = Server { project: Project::default(), path: None, last_export: None };
+        let mut s = Server::new(Registry { dir: PathBuf::new(), me: 0 });
         let media = s.project.add_media(retrocut_core::MediaItem {
             id: 0,
             path: "a.mp4".into(),
@@ -1320,7 +1563,7 @@ mod tests {
 
     #[test]
     fn quality_check_lists_problems_with_tool_calls_and_the_text_on_screen() {
-        let mut s = Server { project: Project::default(), path: None, last_export: None };
+        let mut s = Server::new(Registry { dir: PathBuf::new(), me: 0 });
         let media = s.project.add_media(retrocut_core::MediaItem {
             id: 0,
             path: "Z:/gone/a.mp4".into(),
@@ -1349,7 +1592,7 @@ mod tests {
 
     #[test]
     fn effects_are_added_by_id_or_name_and_listed_in_order() {
-        let mut s = Server { project: Project::default(), path: None, last_export: None };
+        let mut s = Server::new(Registry { dir: PathBuf::new(), me: 0 });
         let media = s.project.add_media(retrocut_core::MediaItem {
             id: 0,
             path: "a.mp4".into(),

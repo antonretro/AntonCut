@@ -12,6 +12,7 @@ pub mod grade;
 pub mod history;
 pub mod motion;
 pub mod project;
+pub mod prompter;
 pub mod review;
 pub mod script;
 pub mod scripts;
@@ -20,6 +21,7 @@ pub mod takes;
 pub mod time;
 pub mod timeline;
 pub mod titles;
+pub mod top10;
 pub mod transitions;
 
 pub use captions::{CaptionAnim, CaptionOptions, CaptionRules, CaptionStyle, CustomLook, Word};

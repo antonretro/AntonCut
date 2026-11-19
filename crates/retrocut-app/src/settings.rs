@@ -18,6 +18,8 @@ pub fn read_only() {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// How AI edits are shown as they happen: 0 full, 1 subtle, 2 off (`ai_fx.rs`).
+    pub ai_effects: u8,
     /// Newest first.
     pub recent: Vec<PathBuf>,
     /// Folders the Library page lists footage from. Files stay where they are.

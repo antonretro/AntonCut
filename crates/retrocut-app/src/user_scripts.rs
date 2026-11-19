@@ -145,10 +145,23 @@ fn black(project: &mut Project) -> MediaId {
 /// Returns a line per step. On an error the project may be half done:
 /// the caller keeps a copy to put back.
 pub fn run(project: &mut Project, name: &str) -> Result<Vec<String>, String> {
-    run_step(project, &serde_json::json!({ "script": name }), 0)
+    run_on(project, name, &Picked::default())
 }
 
-fn run_step(project: &mut Project, step: &Value, depth: usize) -> Result<Vec<String>, String> {
+/// What is picked when a script runs: selected clips and titles, and the
+/// playhead. Scripts like Impact entrance work on these.
+#[derive(Default)]
+pub struct Picked {
+    pub selected: Vec<u64>,
+    pub playhead: retrocut_core::Time,
+}
+
+/// [`run`], with what is picked in the window.
+pub fn run_on(project: &mut Project, name: &str, picked: &Picked) -> Result<Vec<String>, String> {
+    run_step(project, &serde_json::json!({ "script": name }), 0, picked)
+}
+
+fn run_step(project: &mut Project, step: &Value, depth: usize, picked: &Picked) -> Result<Vec<String>, String> {
     if depth > 8 {
         return Err("Scripts call each other too deeply (a script that runs itself?).".into());
     }
@@ -167,7 +180,7 @@ fn run_step(project: &mut Project, step: &Value, depth: usize) -> Result<Vec<Str
         }
         let bg = if info.id == "intro_fade" && !project.timeline.clips.is_empty() { black(project) } else { 0 };
         let picture: std::collections::HashSet<MediaId> = project.media.iter().filter(|m| m.has_video).map(|m| m.id).collect();
-        return match project.timeline.run_script(info.id, bg, |m| picture.contains(&m)) {
+        return match project.timeline.run_script_on(info.id, bg, |m| picture.contains(&m), &picked.selected, picked.playhead) {
             Ok(s) => Ok(vec![s]),
             Err(EditError::NothingThere) => Err(format!("{}: {}", info.name, info.needs)),
             Err(e) => Err(format!("{}: {e}", info.name)),
@@ -178,7 +191,7 @@ fn run_step(project: &mut Project, step: &Value, depth: usize) -> Result<Vec<Str
     };
     let mut out = Vec::new();
     for (i, s) in mine.steps.iter().enumerate() {
-        let lines = run_step(project, s, depth + 1).map_err(|e| format!("{} step {}: {e}", mine.name, i + 1))?;
+        let lines = run_step(project, s, depth + 1, picked).map_err(|e| format!("{} step {}: {e}", mine.name, i + 1))?;
         out.extend(lines);
     }
     Ok(out)
@@ -237,7 +250,7 @@ mod tests {
         assert!(lines[0].starts_with("Intro fade"));
         assert!(p.timeline.has_intro_fade());
         assert!(run(&mut p, "intro_fade").is_err());
-        run_step(&mut p, &serde_json::json!({"tool": "set_mix", "args": {"duck_db": 18}}), 0).unwrap();
+        run_step(&mut p, &serde_json::json!({"tool": "set_mix", "args": {"duck_db": 18}}), 0, &Picked::default()).unwrap();
         assert_eq!(p.timeline.mix.duck_db, 18.0);
     }
 

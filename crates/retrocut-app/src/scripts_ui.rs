@@ -159,7 +159,10 @@ impl App {
         self.stop_playback();
         let before = self.project.clone();
         let known = self.project.media.len();
-        match user_scripts::run(&mut self.project, name) {
+        let mut selected = self.selection();
+        selected.extend(self.ti.selected);
+        let picked = user_scripts::Picked { selected, playhead: self.playhead };
+        match user_scripts::run_on(&mut self.project, name, &picked) {
             Ok(lines) => {
                 let what = retrocut_core::scripts::info(name).map_or(name, |i| i.name).to_string();
                 self.history.record_named(before.timeline, &what);

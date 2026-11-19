@@ -35,7 +35,45 @@ pub struct State {
     renaming: Option<(GroupId, String)>,
 }
 
+/// Seconds of silence kept after a section's voice before the next one.
+pub const TOP10_TAIL: f64 = 0.6;
+
+/// The Top 10 template's layout for this project: a dark footage slot
+/// (a built-in background, so it stretches to any length) and the
+/// "Switch Top 10 Hero" number card for 3 seconds.
+pub fn top10_layout(project: &mut retrocut_core::project::Project) -> retrocut_core::top10::Layout {
+    let f = project.format();
+    let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
+    let bg = crate::backgrounds_ui::from_kind("colour", Some("#17171B"), None).expect("a plain colour background");
+    let slot_media = project.add_media(crate::backgrounds_ui::media_item(bg, (f.width, f.height), fps));
+    let card = retrocut_core::titles::preset("top10_switch_card").map(|(_, look)| (look, Time::from_secs(3.0)));
+    retrocut_core::top10::Layout { slot_media, slot_name: "Footage slot".into(), slot_len: Time::from_secs(8.0), card }
+}
+
 impl App {
+    /// Build the Top 10 template from the script's # headings (a 10-entry
+    /// starting script is written first if there are none).
+    pub(crate) fn build_top10(&mut self) {
+        if retrocut_core::top10::entries(&self.project.script).is_empty() {
+            self.project.script = retrocut_core::top10::skeleton(10);
+            self.dirty = true;
+        }
+        let list = retrocut_core::top10::entries(&self.project.script);
+        let layout = top10_layout(&mut self.project);
+        if let Some(built) = self.edit("Built the Top 10 template", |t| t.build_top10(&list, &layout)) {
+            self.s.show = true;
+            self.status = format!("Made {} sections from the script. Click one, record its voiceover there, then press Fit to voice.", built.len());
+        }
+    }
+
+    /// Make every section as long as the voice recorded in it.
+    pub(crate) fn fit_sections_to_voice(&mut self) {
+        match self.edit("Fitted sections to their voice", |t| t.fit_all_sections_to_voice(Time::from_secs(TOP10_TAIL))) {
+            Some(0) => self.status = "No voice found in any section yet. Record at the start of a section first.".into(),
+            Some(n) => self.status = format!("Fitted {n} sections to their voiceover."),
+            None => {}
+        }
+    }
     /// The storyline clips selected now: a Shift+click range, or one clip.
     pub(crate) fn selection(&self) -> Vec<ClipId> {
         if !self.tracks.multi.is_empty() {
@@ -246,6 +284,15 @@ impl App {
                 let comp = egui::Button::new("Compound Clip  Alt+G");
                 if ui.add_enabled(self.selected.is_some(), comp).on_hover_text("Collapse selected clips into a single Compound Clip (or open an existing one)").clicked() {
                     self.compound_selection();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Top 10 from script").on_hover_text("One section per # heading in the script (\"# 10. Metroid Dread\"): a footage slot, a number card and a chapter marker.
+With no headings yet, a 10-entry script is started for you.").clicked() {
+                    self.build_top10();
+                }
+                if ui.add_enabled(!groups.is_empty(), egui::Button::new("Fit to voice")).on_hover_text("Make each section as long as the voiceover recorded in it, so the footage lines up. Later sections move, nothing is cut.").clicked() {
+                    self.fit_sections_to_voice();
                 }
             });
             ui.add_space(6.0);

@@ -43,6 +43,17 @@ pub const BUILT_IN: &[ScriptInfo] = &[
         needs: "Put your voice or a clip on the timeline first.",
     },
     ScriptInfo {
+        id: "impact_entrance",
+        name: "Impact entrance",
+        about: "Two titles crash into each other in the middle and bounce apart; one title drops in and bounces.",
+        steps: &[
+            "Uses the selected titles, or the titles at the playhead",
+            "The upper title drops in from above, the lower one shoots up from below",
+            "Same timing for both (0.7 s), so they hit in the middle and bounce",
+        ],
+        needs: "Select one or two titles, or put the playhead on them.",
+    },
+    ScriptInfo {
         id: "outro_fade",
         name: "Outro fade",
         about: "Ends the video on black: the last picture and the music fade out together.",
@@ -101,6 +112,9 @@ pub fn info(id: &str) -> Option<&'static ScriptInfo> {
     BUILT_IN.iter().find(|s| s.id == id)
 }
 
+/// The impact entrance the script gives titles.
+pub const IMPACT: crate::titles::Impact = crate::titles::Impact { from_above: true, travel: 0.45, secs: 0.7, bounce: 0.8 };
+
 /// Lengths used by the other scripts.
 const OUTRO: f64 = 1.0;
 const OUTRO_MUSIC: f32 = 2.0;
@@ -112,9 +126,16 @@ impl Timeline {
     /// Returns a line for the status bar. `NothingThere` means there was
     /// nothing for the script to work on (see [`ScriptInfo::needs`]).
     pub fn run_script(&mut self, id: &str, black: MediaId, is_picture: impl Fn(MediaId) -> bool) -> Result<String, EditError> {
+        self.run_script_on(id, black, is_picture, &[], Time::ZERO)
+    }
+
+    /// [`Timeline::run_script`] for scripts that work on what is picked:
+    /// `selected` ids (clips or titles) and the playhead.
+    pub fn run_script_on(&mut self, id: &str, black: MediaId, is_picture: impl Fn(MediaId) -> bool, selected: &[u64], playhead: Time) -> Result<String, EditError> {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         match id {
             "intro_fade" => self.intro_fade(black, is_picture, &IntroFade::default()).map(|d| d.summary()),
+            "impact_entrance" => self.impact_entrance(selected, playhead, &IMPACT),
             "outro_fade" => self.outro_fade(is_picture),
             "short_loop" => self.short_loop(),
             "music_under_voice" => {
@@ -166,6 +187,43 @@ impl Timeline {
             }
             _ => Err(EditError::NothingThere),
         }
+    }
+
+    /// Impact entrance on the selected titles, or else the ones showing at
+    /// the playhead (captions left out). Upper titles drop in from above,
+    /// lower ones shoot up from below, all with the same timing, so a pair
+    /// meets in the middle and bounces apart. One title comes from above.
+    pub fn impact_entrance(&mut self, selected: &[u64], playhead: Time, impact: &crate::titles::Impact) -> Result<String, EditError> {
+        let mut ids: Vec<u64> = self.titles.iter().filter(|t| !t.is_caption && selected.contains(&t.id)).map(|t| t.id).collect();
+        if ids.is_empty() {
+            ids = self
+                .titles
+                .iter()
+                .filter(|t| !t.is_caption)
+                .filter(|t| self.title_start(t).is_some_and(|s| s <= playhead && playhead < s + t.duration))
+                .map(|t| t.id)
+                .collect();
+        }
+        if ids.is_empty() {
+            return Err(EditError::NothingThere);
+        }
+        // Top of the frame first (y grows downwards).
+        let y = |t: &Timeline, id: u64| t.titles.iter().find(|x| x.id == id).map_or(0.0, |x| x.look.pos[1]);
+        ids.sort_by(|a, b| y(self, *a).total_cmp(&y(self, *b)));
+        let n = ids.len();
+        let above = n.div_ceil(2).max(1).min(if n == 1 { 1 } else { n - 1 });
+        for (i, id) in ids.iter().enumerate() {
+            let t = self.titles.iter_mut().find(|t| t.id == *id).expect("listed above");
+            let i = crate::titles::Impact { from_above: i < above, ..*impact };
+            t.look.keys = i.keys();
+            t.look.impact = Some(i);
+            t.look.anim = crate::titles::Anim::None;
+        }
+        Ok(match n {
+            1 => "Impact entrance: the title drops in and bounces".to_string(),
+            2 => "Impact entrance: the titles hit in the middle and bounce apart".to_string(),
+            _ => format!("Impact entrance: {above} title(s) from above, {} from below", n - above),
+        })
     }
 
     fn needs_sound(&self) -> Result<(), EditError> {
@@ -503,12 +561,36 @@ mod tests {
     fn every_listed_script_runs_or_says_what_it_needs() {
         for info in BUILT_IN {
             let (mut t, ..) = top10();
+            if info.id == "impact_entrance" {
+                t.add_title(Time::ZERO, s(3.0), "TOP 10", crate::titles::TitleLook::default()).unwrap();
+            }
             let r = t.run_script(info.id, 11, picture);
             assert!(r.is_ok(), "{}: {r:?}", info.id);
             t.check().unwrap();
             let mut empty = Timeline::default();
             assert_eq!(empty.run_script(info.id, 11, picture), Err(EditError::NothingThere), "{}", info.id);
         }
+    }
+
+    #[test]
+    fn impact_entrance_sends_two_titles_at_each_other() {
+        let (mut t, ..) = top10();
+        let look = |y: f32| crate::titles::TitleLook { pos: [0.5, y], ..crate::titles::TitleLook::default() };
+        let low = t.add_title(s(1.0), s(3.0), "MUST HAVE", look(0.67)).unwrap();
+        let top = t.add_title(s(1.0), s(3.0), "TOP 10", look(0.37)).unwrap();
+        let other = t.add_title(s(8.0), s(2.0), "later", look(0.5)).unwrap();
+        // Nothing selected: the titles at the playhead.
+        t.run_script_on("impact_entrance", 11, picture, &[], s(2.0)).unwrap();
+        let get = |t: &Timeline, id| t.titles.iter().find(|x| x.id == id).unwrap().look.clone();
+        assert_eq!(get(&t, top).impact.map(|i| i.from_above), Some(true));
+        assert_eq!(get(&t, low).impact.map(|i| i.from_above), Some(false));
+        assert!(!get(&t, top).keys.is_empty() && get(&t, other).impact.is_none());
+        // One selected title comes from above.
+        t.run_script_on("impact_entrance", 11, picture, &[other], s(2.0)).unwrap();
+        assert_eq!(get(&t, other).impact.map(|i| i.from_above), Some(true));
+        assert_eq!(get(&t, other).impact.unwrap().secs, 0.7);
+        // No titles anywhere near: says what it needs.
+        assert_eq!(t.run_script_on("impact_entrance", 11, picture, &[], s(6.0)), Err(EditError::NothingThere));
     }
 
     #[test]

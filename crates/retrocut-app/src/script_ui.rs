@@ -211,6 +211,12 @@ impl App {
         let mut sections = parse_sections(&self.project.script);
         let mut scroll_to_idx: Option<usize> = None;
         let mut changed = false;
+        // What of each section is in the recordings on the timeline so far.
+        let cover = (!self.project.transcripts.is_empty()).then(|| {
+            let heard: Vec<String> = retrocut_core::captions::spoken(&self.project).0.into_iter().map(|w| w.text).collect();
+            retrocut_core::script::coverage(&self.project.script, &heard)
+        });
+        let cover_of = |title: &str| cover.as_ref().and_then(|c| c.iter().find(|s| s.heading == title.trim()));
 
         egui::SidePanel::left("script-sections")
             .frame(egui::Frame::new().fill(BG1).inner_margin(12.0))
@@ -244,8 +250,57 @@ impl App {
                                     scroll_to_idx = Some(idx);
                                 }
                                 ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w, pace))).small().color(DIM));
+                                if let Some(c) = cover_of(title).filter(|c| !c.lines.is_empty()) {
+                                    let missing = c.missing().count();
+                                    let redo = c.redo().count();
+                                    let (text, colour) = if missing == 0 && redo > 0 {
+                                        (format!("{redo} {} to record again", if redo == 1 { "line" } else { "lines" }), Color32::from_rgb(240, 190, 70))
+                                    } else if missing == 0 {
+                                        ("Recorded".to_string(), Color32::from_rgb(110, 210, 120))
+                                    } else if missing == c.lines.len() {
+                                        ("Not recorded yet".to_string(), Color32::from_rgb(240, 190, 70))
+                                    } else {
+                                        (format!("{missing} of {} lines missing", c.lines.len()), Color32::from_rgb(240, 190, 70))
+                                    };
+                                    ui.label(egui::RichText::new(text).small().color(colour));
+                                }
                             });
                         ui.add_space(4.0);
+                    }
+
+                    if let Some(cover) = &cover {
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        let todo: Vec<_> = cover.iter().filter(|c| c.missing().count() > 0).collect();
+                        ui.label(egui::RichText::new("Missing from your recording").size(13.0).strong().color(Color32::WHITE));
+                        if todo.is_empty() {
+                            ui.label(egui::RichText::new("Every line of the script is in your recordings.").small().color(Color32::from_rgb(110, 210, 120)));
+                        } else {
+                            ui.label(egui::RichText::new("Lines of the script not found in the captioned recordings on the timeline. Make captions for new recordings first.").small().color(DIM));
+                        }
+                        for c in todo {
+                            let name = if c.heading.is_empty() { "Before the first heading" } else { c.heading.as_str() };
+                            egui::CollapsingHeader::new(egui::RichText::new(format!("{name}  ({})", c.missing().count())).color(TEXT)).id_salt(("missing", name)).show(ui, |ui| {
+                                for l in c.missing() {
+                                    ui.label(egui::RichText::new(format!("• {}", l.text)).small().color(DIM));
+                                }
+                            });
+                        }
+                        let redo: Vec<_> = cover.iter().flat_map(|c| c.redo().map(move |l| (c.heading.as_str(), l))).collect();
+                        if !redo.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Redo these lines").size(13.0).strong().color(Color32::WHITE));
+                            ui.label(egui::RichText::new("Said, but words were dropped or changed in every take. Click one to go to its section.").small().color(DIM));
+                            for (heading, l) in redo {
+                                let missed = l.missed.join(", ");
+                                let text = egui::RichText::new(format!("• {}
+   missed: {missed}", l.text)).small().color(TEXT);
+                                if ui.add(egui::Label::new(text).sense(egui::Sense::click())).on_hover_text(heading).clicked() {
+                                    scroll_to_idx = sections.iter().position(|(t, _)| t.trim() == heading);
+                                }
+                            }
+                        }
                     }
 
                     ui.add_space(10.0);
@@ -423,6 +478,11 @@ They export as YouTube chapters. Running it again moves them instead of adding m
                     }
                     Err(e) => self.status = format!("Could not start the microphone: {e}"),
                 }
+            }
+            ui.add_space(4.0);
+            let prompter = egui::Button::new(egui::RichText::new("▶ Record with Prompter").color(Color32::WHITE)).fill(accent().linear_multiply(0.85)).min_size(Vec2::new(220.0, 30.0));
+            if ui.add_enabled(self.vo.check.is_none(), prompter).on_hover_text("Shows the script a sentence at a time, big, and checks off each one as you say it well").clicked() {
+                self.open_prompter();
             }
         }
         ui.add_space(6.0);

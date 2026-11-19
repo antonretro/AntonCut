@@ -188,7 +188,7 @@ impl App {
     }
 
     /// Lays the kept sections on the timeline in place of the recording.
-    fn apply_voice_edit(&mut self) {
+    pub(crate) fn apply_voice_edit(&mut self) {
         let Some(ed) = &self.c.voice_editor else { return };
         let (media, sections) = (ed.media, ed.sections.clone());
         let Some(item) = self.project.media(media) else { return };
