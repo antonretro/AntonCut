@@ -398,10 +398,37 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         let most_w = m.keys.iter().map(|k| k.value.scale.max(0.01)).fold(sx, f32::max);
         let most_h = m.keys.iter().map(|k| k.value.scale.max(0.01) * k.value.stretch.max(0.01)).fold(sy, f32::max);
         let (canvas_w, canvas_h) = (even(cw * most_w + 2.0), even(ch * most_h + 2.0));
-        f += &format!(
-            ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear,\
-             pad=w={canvas_w}:h={canvas_h}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0:eval=frame"
-        );
+        // Sizes are whole pixels (even ones, here), so a slow zoom holds still
+        // for frames and then jumps 2 px: it looks stepped. A slow one is
+        // drawn 4x bigger, where it can grow in quarter steps, and averaged
+        // back down, so its edges move a little every frame. (Measured on a
+        // card growing 0.50 to 0.53 of the frame over 2.5 s: still on 18 of
+        // 29 frames before, 1 of 29 after.) A fast pop already moves several
+        // pixels a frame and skips the cost.
+        let px_per_frame = m
+            .keys
+            .windows(2)
+            .map(|k| {
+                let ds = ((k[1].value.scale - k[0].value.scale).abs() as f64) * cw.max(ch) as f64;
+                let dt = (k[1].at.secs() - k[0].at.secs()).max(1e-3) * fps.0 as f64 / fps.1.max(1) as f64;
+                ds / dt
+            })
+            .filter(|v| *v > 1e-6)
+            .fold(f64::INFINITY, f64::min);
+        let ss = if px_per_frame < 2.5 { if canvas_w.max(canvas_h) <= 1400 { 4 } else { 2 } } else { 1 };
+        if ss > 1 {
+            f += &format!(
+                ",premultiply=inplace=1,scale=w='max(2,trunc({ss}*{cw:.1}*({scale})))':h='max(2,trunc({ss}*{ch:.1}*({scale_h})))':eval=frame:flags=bicubic,\
+                 pad=w={}:h={}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0:eval=frame,scale={canvas_w}:{canvas_h}:flags=area,unpremultiply=inplace=1",
+                canvas_w * ss,
+                canvas_h * ss
+            );
+        } else {
+            f += &format!(
+                ",scale=w='max(2,trunc({cw:.1}*({scale})/2)*2)':h='max(2,trunc({ch:.1}*({scale_h})/2)*2)':eval=frame:flags=bilinear,\
+                 pad=w={canvas_w}:h={canvas_h}:x='(ow-iw)/2':y='(oh-ih)/2':color=black@0:eval=frame"
+            );
+        }
     } else if (sx - 1.0).abs() > 1e-4 || (sy - 1.0).abs() > 1e-4 {
         f += &format!(",scale={}:{}:flags={flags}", even(cw * sx), even(ch * sy));
     }
