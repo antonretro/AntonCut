@@ -62,6 +62,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
     ("set_backdrop", "What shows behind footage that doesn't fill the frame: a picture (path), or kind \"anton-retro\" (the moving pattern) or \"blurred-clip\" (the clip itself, blurred). Leave both out to clear it.", &["path?:string", "kind?:string"]),
     ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), one of the abstract moving looks aurora (warm flowing gradient), glass (teal and blue flowing gradient), orbs (glowing balls on dark), ribbons (neon wave bands), prism (turning wireframe shape) or dotwave (rolling field of dots), which fit any format and repeat seamlessly every 24 s, or black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
+    ("list_scripts", "The Scripts tab: built-in one-click scripts (Intro fade, Outro fade, Short infinite loop, Music under voice ...) and the user's own, with what each does.", &[]),
+    ("run_script", "Run a script from list_scripts on the whole project, by id or name, e.g. intro_fade (0.5 s black, picture fades in, music at 0.25 s, voice at 0.5 s). One undo step.", &["name:string"]),
+    ("save_script", "Save a new script for the Scripts tab. steps: a list of {\"script\": id} or {\"tool\": name, \"args\": {...}} using these tools; avoid ids that differ between projects. Ask the user before saving.", &["name:string", "about?:string", "steps:array"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
@@ -1130,6 +1133,28 @@ impl Server {
                 self.edit(|t| t.delete_group(gid))?;
                 self.changed("Deleted section")
             }
+            "list_scripts" => {
+                let built: Vec<Value> = retrocut_core::scripts::BUILT_IN.iter().map(|b| json!({ "id": b.id, "name": b.name, "about": b.about, "steps": b.steps, "built_in": true })).collect();
+                let mine: Vec<Value> = crate::user_scripts::load_all().iter().map(|u| json!({ "name": u.name, "about": u.about, "steps": u.steps, "built_in": false })).collect();
+                text(json!({ "scripts": built.into_iter().chain(mine).collect::<Vec<_>>(), "folder": crate::user_scripts::folder() }))
+            }
+            "run_script" => {
+                let name = string(a, "name")?;
+                let before = self.project.clone();
+                match crate::user_scripts::run(&mut self.project, &name) {
+                    Ok(lines) => self.changed(lines.join("; ")),
+                    Err(e) => {
+                        self.project = before;
+                        Err(e)
+                    }
+                }
+            }
+            "save_script" => {
+                let s = json!({ "name": string(a, "name")?, "about": a["about"].as_str().unwrap_or(""), "steps": a["steps"].clone() });
+                let script = crate::user_scripts::parse(&s.to_string())?;
+                let path = crate::user_scripts::save(&script)?;
+                text(json!(format!("Saved \"{}\" to {}. It shows in the Scripts tab.", script.name, path.display())))
+            }
             "set_frame_rate" => {
                 let (label, n, d) = retrocut_core::Format::nearest_rate(num(a, "fps")?);
                 self.project.set_fps(n, d);
@@ -1202,6 +1227,28 @@ impl Server {
             other => Err(format!("unknown tool {other}")),
         }
     }
+}
+
+/// Whether AntonCut has a tool with this name.
+pub(crate) fn is_tool(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.0 == name)
+}
+
+/// The tools as a plain list, for the instructions a script-writing AI gets.
+pub(crate) fn tool_list(skip: &[&str]) -> String {
+    TOOLS.iter().filter(|t| !skip.contains(&t.0)).map(|t| format!("- {}({}): {}
+", t.0, t.2.join(", "), t.1)).collect()
+}
+
+/// Run one tool on a project in memory (a step of a script), not on a file
+/// or a window. Returns what the tool said.
+pub(crate) fn run_tool_on(project: &mut Project, name: &str, args: &Value) -> Result<String, String> {
+    let mut server = Server { project: Project::default(), path: None, last_export: None };
+    server.project = std::mem::take(project);
+    let result = server.call(name, args);
+    *project = std::mem::take(&mut server.project);
+    let v = result?;
+    Ok(v[0]["text"].as_str().map_or_else(|| v.to_string(), str::to_string))
 }
 
 fn base64(bytes: &[u8]) -> String {

@@ -14,6 +14,7 @@ pub mod motion;
 pub mod project;
 pub mod review;
 pub mod script;
+pub mod scripts;
 pub mod sound;
 pub mod takes;
 pub mod time;

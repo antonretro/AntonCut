@@ -40,6 +40,8 @@ mod prefs_ui;
 mod relink;
 mod resolve_ui;
 mod script_ui;
+mod scripts_ui;
+mod user_scripts;
 mod sections;
 mod titles_ui;
 mod timeline_ui;
@@ -269,6 +271,10 @@ struct App {
     lib_grid: bool,
     /// True when the Elements library tab is active in the left panel.
     el_browsing: bool,
+    /// True when the Scripts tab is open in the left panel.
+    scripts_browsing: bool,
+    /// The Scripts tab: your saved scripts and the New script window.
+    scripts: scripts_ui::State,
     /// Thumbnails along each video file (or one for a still), filled in by
     /// the background worker.
     strips: HashMap<MediaId, Vec<Option<egui::TextureHandle>>>,
@@ -493,6 +499,8 @@ impl App {
             lib_filter: String::new(),
             lib_grid: true,
             el_browsing: false,
+            scripts_browsing: false,
+            scripts: Default::default(),
             strips: HashMap::new(),
             waves: HashMap::new(),
             epoch: 0,
@@ -3638,7 +3646,9 @@ impl App {
                         .width_range(160.0..=560.0)
                         .show(ctx, |ui| {
                             self.left_tabs(ui);
-                            if self.t.browsing {
+                            if self.scripts_browsing {
+                                self.scripts_browser(ui);
+                            } else if self.t.browsing {
                                 self.transitions_browser(ui);
                             } else if self.ti.browsing {
                                 self.titles_browser(ui);

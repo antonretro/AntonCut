@@ -392,30 +392,35 @@ impl App {
             GuideTarget::MediaPool => {
                 self.page = Page::Edit;
                 self.show_pool = true;
+                self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, false);
                 "pool"
             }
             GuideTarget::ElementsTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
+                self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, true);
                 "pool"
             }
             GuideTarget::FxTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
+                self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, true, false);
                 "pool"
             }
             GuideTarget::TitlesTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
+                self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, true, false, false, false);
                 "pool"
             }
             GuideTarget::BackgroundsTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
+                self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, true, false, false);
                 "pool"
             }

@@ -695,21 +695,31 @@ impl App {
             ui.ctx().data_mut(|d| d.insert_temp(last_key, open));
         }
         let mut pick = None;
-        // Two big tabs, Media and Effects, as in a pro editor.
+        let scripts = self.scripts_browsing;
+        let mut open_scripts = false;
+        // Three big tabs: Media, Effects and Scripts (one-click routines).
         egui::Frame::new().fill(BG2).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for (k, name, hint) in [(0, "▦  Media", "Your imported files"), (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements and caption styles")] {
-                    let on = (open > 0) == (k == 1);
+                for (k, name, hint) in [
+                    (0, "▦  Media", "Your imported files"),
+                    (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements and caption styles"),
+                    (2, "⚡  Scripts", "One click does a few edits for you, like your intro fade"),
+                ] {
+                    let on = if scripts { k == 2 } else { (open > 0) == (k == 1) };
                     let text = egui::RichText::new(name).size(13.0).color(if on { egui::Color32::WHITE } else { DIM });
-                    let b = egui::Button::new(text).fill(if on { egui::Color32::from_rgb(52, 54, 64) } else { egui::Color32::TRANSPARENT }).corner_radius(4.0).min_size(Vec2::new(86.0, 26.0));
+                    let b = egui::Button::new(text).fill(if on { egui::Color32::from_rgb(52, 54, 64) } else { egui::Color32::TRANSPARENT }).corner_radius(4.0).min_size(Vec2::new(78.0, 26.0));
                     if ui.add(b).on_hover_text(hint).clicked() {
-                        pick = Some(if k == 0 { 0 } else if open > 0 { open } else { ui.ctx().data(|d| d.get_temp::<usize>(last_key)).unwrap_or(1) });
+                        if k == 2 {
+                            open_scripts = true;
+                        } else {
+                            pick = Some(if k == 0 { 0 } else if open > 0 { open } else { ui.ctx().data(|d| d.get_temp::<usize>(last_key)).unwrap_or(1) });
+                        }
                     }
                 }
             });
             // Under Effects, its kinds in one slim row.
-            if open > 0 {
+            if open > 0 && !scripts {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
@@ -732,7 +742,11 @@ impl App {
                 });
             }
         });
+        if open_scripts {
+            self.scripts_browsing = true;
+        }
         if let Some(i) = pick {
+            self.scripts_browsing = false;
             (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing) =
                 (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6);
         }
