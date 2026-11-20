@@ -14,14 +14,14 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 
 ## 3. Blur and render effects
 - ✅ Gaussian blur in linear light, float precision, premultiplied, mirrored edges.
-- **Zoom / radial blur** (punch-in on a hit).
-- **Tilt-shift** (sharp band, blurred above and below).
-- **Frosted glass** behind cards and text.
+- ✅ **Zoom / radial blur** (was already there).
+- ✅ **Tilt-shift** (sharp band, blurred above and below).
+- ✅ **Frosted glass** (as an effect on a clip).
 - **True lens blur (bokeh):** bright points become soft circles.
-- **Motion blur** on fast moves and zooms.
-- **Bloom / glow** in linear light.
-- **Sharpen** for upscaled old footage.
-- **Denoise** for capture-card noise.
+- ✅ **Motion blur** (was already there; sideways).
+- ✅ **Bloom** in linear light.
+- ✅ **Sharpen** (was already there).
+- ✅ **Denoise** (was already there).
 
 ## 4. Easier editing
 - **Replace shot:** right-click → Replace with… → pick a moment; same place and length.

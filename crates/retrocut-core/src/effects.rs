@@ -202,6 +202,9 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("motion_blur", "Motion blur", "Blur & sharpen", "Smear sideways, like a fast pan"),
     ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
     ("glow", "Soft glow", "Blur & sharpen", "Bright parts bloom softly"),
+    ("bloom", "Bloom", "Blur & sharpen", "The brightest parts glow like a real lens (worked out in linear light)"),
+    ("tilt_shift", "Tilt-shift", "Blur & sharpen", "Sharp band across the middle, blurred above and below: a miniature look"),
+    ("frosted_glass", "Frosted glass", "Blur & sharpen", "Soft milky blur with a fine texture, for behind cards and text"),
     ("dreamy", "Dreamy bloom", "Blur & sharpen", "Warm soft glow with lifted highlights"),
     ("crt", "CRT TV", "Retro", "Curved glass, scanlines and colour fringes of an old TV"),
     ("scanlines", "Arcade scanlines", "Retro", "Clean 240p horizontal scanlines without curving the screen"),
@@ -831,6 +834,39 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             let bar = even((hf * 0.14 * a).max(2.0));
             format!("drawbox=x=0:y=0:w={w}:h={bar}:color=black:t=fill,drawbox=x=0:y={}:w={w}:h={bar}:color=black:t=fill", h.saturating_sub(bar))
         }
+        // Only what is brighter than about 60% is blurred (in linear light,
+        // see `gaussian_blur`) and added back on top, so highlights glow
+        // without washing out the rest.
+        "bloom" => {
+            let sigma = 6.0 + a * hf / 40.0;
+            format!(
+                "{RGB},split{}{};{}curves=all='0/0 0.6/0 1/1',{},format=gbrp{};{}format=gbrp{};{}{}blend=all_mode=screen:all_opacity={}",
+                l("a"), l("b"), l("b"), gaussian_blur(w, h, sigma), l("g"), l("a"), l("o"), l("o"), l("g"), n(0.35 + a * 0.6)
+            )
+        }
+        // A sharp band through the middle, blur fading in above and below
+        // (a still mask, drawn once), and a little more colour: a model
+        // village look.
+        "tilt_shift" => {
+            let sigma = 4.0 + a * hf / 45.0;
+            let band = 0.16 + (1.0 - a) * 0.12;
+            format!(
+                "format=gbrp,split{}{};{}{},format=gbrp{};\
+                 color=c=white:s={w}x{h}:r={}/{},trim=end_frame=1,format=gbrp,\
+                 drawbox=x=0:y=ih*{}:w=iw:h=ih*{}:color=black:t=fill,gblur=sigma={},format=gray,loop=loop=-1:size=1{};\
+                 {}format=gbrap{};{}{}alphamerge{};{}{}overlay=shortest=1:format=gbrp,eq=saturation={}",
+                l("a"), l("b"), l("b"), gaussian_blur(w, h, sigma), l("g"),
+                fps.0.max(1), fps.1.max(1), n(0.5 - band), n(band * 2.0), n(hf * 0.09), l("m"),
+                l("g"), l("ga"), l("ga"), l("m"), l("gm"), l("a"), l("gm"), n(1.0 + 0.3 * a)
+            )
+        }
+        "frosted_glass" => format!(
+            "{},eq=brightness={}:saturation={},{}",
+            gaussian_blur(w, h, 8.0 + a * hf / 30.0),
+            n(0.03 + 0.05 * a),
+            n(1.0 - 0.15 * a),
+            noise(px(4.0 + a * 8.0, 1), "t+u", 9)
+        ),
         "dreamy" => {
             let r = px(6.0 + a * 18.0, 2);
             let k = n(0.25 + a * 0.5);
