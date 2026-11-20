@@ -176,6 +176,21 @@ impl App {
         ui.add_space(8.0);
     }
 
+    /// Every saved element, for the timeline's "+" menu.
+    pub(crate) fn my_elements_list(&mut self) -> Vec<MyElement> {
+        self.my_list().clone()
+    }
+
+    /// Put a saved element at the playhead, importing it first if needed.
+    pub(crate) fn use_my_element(&mut self, e: MyElement, ctx: &egui::Context) {
+        if self.project.media.iter().any(|m| m.path == e.path) {
+            self.place_my_element(&e, ctx);
+        } else {
+            self.import(vec![e.path.clone()], ctx);
+            self.my_elements.pending = Some(e);
+        }
+    }
+
     /// Put any file at the playhead (sound on a sound row), importing it
     /// first if the project doesn't have it yet.
     pub(crate) fn add_file_at_playhead(&mut self, name: &str, path: PathBuf, ctx: &egui::Context) {

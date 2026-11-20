@@ -706,7 +706,7 @@ impl App {
             }
         }
         let plus_bottom = Rect::from_min_size(Pos2::new(rows_top.x + width - 24.0, rows_top.y + layout.height() + 4.0), plus_top.size());
-        for (rect, top, tip, id) in [(plus_top, true, "Add a track or a title", "add-track-menu"), (plus_bottom, false, "Add an audio track", "add-audio-track")] {
+        for (rect, top, tip, id) in [(plus_top, true, "Add anything: a title, music, an element, an avatar, a background, an effect, or a track", "add-track-menu"), (plus_bottom, false, "Add an audio track", "add-audio-track")] {
             // The bottom button scrolls with the rows, so it hides under the ruler too.
             if !top && rect.top() < rows_clip.top() {
                 continue;
@@ -726,8 +726,63 @@ impl App {
             if resp.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(popup));
             }
-            egui::popup::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                ui.set_min_width(170.0);
+            egui::popup::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_min_width(210.0);
+                // One place for everything that can be added.
+                let ctx = ui.ctx().clone();
+                ui.label(egui::RichText::new("Add at the playhead").small().color(DIM));
+                if ui.button("Title").clicked() {
+                    let at = self.playhead;
+                    self.add_title_at("basic", at);
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                ui.menu_button("Music", |ui| {
+                    for (name, file, bytes) in crate::my_elements_ui::BUILT_IN_MUSIC {
+                        if ui.button(*name).clicked() {
+                            if let Some(path) = crate::my_elements_ui::built_in_file(file, bytes) {
+                                self.add_file_at_playhead(name, path, &ctx);
+                            }
+                            ui.close_menu();
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
+                let mine = self.my_elements_list();
+                ui.menu_button("My elements", |ui| {
+                    if mine.is_empty() {
+                        ui.label("None yet: add one in the Elements tab");
+                    }
+                    for e in mine {
+                        if ui.button(&e.name).clicked() {
+                            self.use_my_element(e, &ctx);
+                            ui.close_menu();
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
+                if ui.button("Avatar").clicked() {
+                    self.add_default_avatar();
+                    ui.memory_mut(|m| m.close_popup());
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Choose from").small().color(DIM));
+                for (label, which) in [("Titles and cards…", 0), ("Backgrounds…", 1), ("Effects…", 2), ("Transitions…", 3), ("Elements…", 4)] {
+                    if ui.button(label).clicked() {
+                        self.el_browsing = false;
+                        self.scripts_browsing = false;
+                        (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.presets.browsing, self.c.browsing) = (false, false, false, false, false, false);
+                        match which {
+                            0 => self.ti.browsing = true,
+                            1 => self.bg.browsing = true,
+                            2 => self.fx.browsing = true,
+                            3 => self.t.browsing = true,
+                            _ => self.el_browsing = true,
+                        }
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Tracks").small().color(DIM));
                 if ui.button("Add a video track").clicked() {
                     self.add_track(true);
                 }
@@ -739,10 +794,6 @@ impl App {
                 }
                 if ui.button("Add a title layer").on_hover_text("One more title row above the tracks").clicked() {
                     self.add_title_layer();
-                }
-                if ui.button("Add a title at the playhead").clicked() {
-                    let at = self.playhead;
-                    self.add_title_at("basic", at);
                 }
             });
         }

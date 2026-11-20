@@ -158,6 +158,11 @@ fn paint_avatar_band(painter: &egui::Painter, row: Rect) {
 }
 
 impl App {
+    /// The "+" menu's Avatar: the default look, no preset.
+    pub(crate) fn add_default_avatar(&mut self) {
+        self.add_avatar_at_playhead(Look::default(), None);
+    }
+
     fn add_avatar_at_playhead(&mut self, look: Look, preset: Option<Preset>) {
         let time = self.playhead;
         let label = format!(
