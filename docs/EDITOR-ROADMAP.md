@@ -45,4 +45,4 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **MCP batch tool** (many edits, one call, one undo step, all or nothing) and **clear errors for wrong setting names**.
 
 ## 7. Safer to change
-- **Refactor** (docs/refactor-plan.md): split the biggest files in small, tested steps.
+- 🔨 **Refactor** (docs/refactor-plan.md): first two steps done (media pool and menus out of main.rs); more to go.

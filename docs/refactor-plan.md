@@ -17,6 +17,10 @@ Rules:
 | retrocut-core/src/timeline.rs | 2047 | Clip edits, connected clips, groups, markers |
 | retrocut-app/src/tracks.rs | 1897 | Rows, headers, row menus |
 
+## Progress
+- ✅ Nov 20: the media pool (447 lines) moved to `media_pool_ui.rs`, the top menus (302 lines) to `menus_ui.rs`. `main.rs` went from 4866 to about 4110 lines. Each step: builds, 179 app tests pass, checked on screen.
+- Next: keys, dev flags and the App struct out of `main.rs`; then `timeline_ui.rs`, `mcp.rs`, `timeline.rs`.
+
 ## Steps
 
 1. **main.rs → split by job:**
