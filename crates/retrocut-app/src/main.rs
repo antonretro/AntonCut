@@ -25,6 +25,7 @@ mod capture_ui;
 mod check_ui;
 mod shot_check;
 mod broll_fill;
+mod render_cache;
 mod commands;
 mod cutting_ui;
 mod edit_tools;
@@ -284,6 +285,8 @@ struct App {
     lib_new_folder: String,
     /// Smart B-roll fill running in the background (see `broll_fill`).
     broll: broll_fill::State,
+    /// Heavy shots rendered once for the preview (see `render_cache`).
+    render_cache: render_cache::State,
     /// Tab was pressed (taken out of the input in `raw_input_hook`).
     tab_pressed: bool,
     lib_rename: Option<(String, String)>,
@@ -538,6 +541,7 @@ impl App {
             lib_filter: String::new(),
             lib_new_folder: String::new(),
             broll: Default::default(),
+            render_cache: Default::default(),
             tab_pressed: false,
             lib_rename: None,
             lib_grid: true,
@@ -1947,7 +1951,13 @@ impl App {
         self.view_plan_for(&self.project)
     }
 
-    fn view_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
+    /// The preview's plan before any copies are swapped in: what the render
+    /// cache names its shots by.
+    pub(crate) fn preview_plan_raw(&self) -> retrocut_playback::Plan {
+        self.raw_plan_for(&self.project)
+    }
+
+    fn raw_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
         let mut plan = retrocut_playback::plan(project);
         let fmt = project.format();
         plan.size = match self.preview_quality {
@@ -1955,6 +1965,15 @@ impl App {
             PreviewQuality::High => retrocut_playback::decode::fit_inside(fmt.width, fmt.height, (1280, 720)),
             PreviewQuality::Full => (fmt.width.max(16), fmt.height.max(16)),
         };
+        plan
+    }
+
+    fn view_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
+        let mut plan = self.raw_plan_for(project);
+        // Heavy shots already rendered play as they are (see render_cache).
+        if !self.lk.compare && self.lk.live_target.is_none() {
+            self.use_render_cache(&mut plan);
+        }
         let use_proxy = self.preview_quality == PreviewQuality::Fast;
         let live_span = self.lk.live_target.map(|(_, a, b)| (a, b));
         // `len` is how long the segment plays, to find a chunk copy of a long
@@ -4036,6 +4055,7 @@ impl App {
         self.collect_imports();
         self.collect_proxies();
         self.poll_broll_fill();
+        self.tend_render_cache();
         self.collect_stabilization();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);
