@@ -9,7 +9,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - **Preview on the graphics card:** scaling, fades, crops and titles drawn by the GPU.
 
 ## 2. Rendering
-- **Section-by-section export:** each section rendered on its own, then joined by copying (no re-encode). Less memory, clearer progress.
+- ✅ **Section-by-section export:** each section rendered on its own, then joined by copying (no re-encode). Less memory, clearer progress.
 - **Smart re-export:** sections that haven't changed are reused from the last export.
 
 ## 3. Blur and render effects

@@ -194,6 +194,25 @@ impl Plan {
         self.video.iter().find(|s| t >= s.start && t < s.end)
     }
 
+    /// The picture from `a` to `b`, as a plan of its own starting at 0:00
+    /// (no sound: a part of an export in parts, see `export`).
+    pub fn range(&self, a: Time, b: Time) -> Plan {
+        let video = self
+            .video
+            .iter()
+            .filter(|s| s.end > a && s.start < b)
+            .map(|s| {
+                let mut one = if s.start < a { s.from_offset(a - s.start) } else { s.clone() };
+                one.end = s.end.min(b) - a;
+                one.start -= a;
+                one
+            })
+            .collect();
+        let mut avatars = self.avatars.clone();
+        avatars.origin += a;
+        Plan { video, avatars, audio: Vec::new(), duration: b - a, fps: self.fps, size: self.size, mix: self.mix.clone() }
+    }
+
     /// A one-frame plan showing time `t`, for rendering a still.
     pub fn frame_at(&self, t: Time) -> Option<Plan> {
         let seg = self.video_at(t)?;

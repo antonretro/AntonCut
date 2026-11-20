@@ -513,7 +513,192 @@ fn friendly(errors: &str) -> String {
 
 /// Run the export. `on_progress(fraction, stage)` gets 0.0 to 1.0 and what
 /// is happening ("Rendering", "Checking"); it returns false to cancel.
+/// Exports up to this long render in one ffmpeg run; longer ones in parts.
+const ONE_RUN_SECS: f64 = 150.0;
+/// About how long each part of a long export is.
+const PART_SECS: f64 = 60.0;
+
+/// Render the timeline. A long video (over 2.5 minutes) is rendered in
+/// parts of about a minute: one ffmpeg run with hundreds of inputs used a lot
+/// of memory and could fail near the end. The parts are cut on frames near
+/// a change of shot, rendered picture-only, joined by copying (no second
+/// encode), and given the sound mixed once for the whole video, so the
+/// loudness is measured and set over all of it. A short video, a single
+/// frame or one with avatars is rendered in one run as before.
 pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -> Result<Report, String> {
+    let seconds = job.plan.duration.secs();
+    if job.single_frame() || seconds <= ONE_RUN_SECS || !job.plan.avatars.clips.is_empty() {
+        return export_one(job, true, true, on_progress);
+    }
+    export_in_parts(job, &mut on_progress)
+}
+
+/// Where to cut a plan into parts: about every `PART_SECS`, moved to a
+/// nearby change of shot when there is one, always on a frame.
+pub fn part_cuts(plan: &Plan) -> Vec<Time> {
+    let total = plan.duration.secs();
+    let frame = plan.frame().secs().max(1e-6);
+    let on_frame = |t: f64| Time::from_frames((t / frame).round() as i64, plan.fps.0 as i64, plan.fps.1 as i64);
+    let changes: Vec<f64> = plan.video.iter().map(|s| s.start.secs()).filter(|&t| t > 0.0).collect();
+    let mut cuts = Vec::new();
+    let mut at = PART_SECS;
+    while at < total - PART_SECS / 3.0 {
+        let near = changes.iter().copied().filter(|t| (t - at).abs() <= 15.0).min_by(|x, y| (x - at).abs().total_cmp(&(y - at).abs()));
+        let t = on_frame(near.unwrap_or(at));
+        if cuts.last().is_none_or(|l: &Time| t.secs() - l.secs() > 5.0) && t.secs() < total {
+            cuts.push(t);
+        }
+        at = t.secs() + PART_SECS;
+    }
+    cuts
+}
+
+fn export_in_parts(job: &ExportJob, on_progress: &mut impl FnMut(f64, &str) -> bool) -> Result<Report, String> {
+    let out = std::path::absolute(&job.out).unwrap_or_else(|_| job.out.clone());
+    let dir = out.parent().map(Path::to_path_buf).unwrap_or_default();
+    if !dir.is_dir() {
+        return Err(format!("the folder {} doesn't exist", dir.display()));
+    }
+    let seconds = job.plan.duration.secs();
+    let need = estimate_bytes(seconds, job.size, job.plan.fps) * 2;
+    if let Some(free) = free_space(&dir) {
+        if free < need {
+            let gb = |b: u64| b as f64 / 1_073_741_824.0;
+            return Err(format!("not enough space: this export needs about {:.1} GB while it works and the drive has {:.1} GB free", gb(need), gb(free)));
+        }
+    }
+    // The parts go next to the finished file (same drive), in a folder that
+    // is removed whatever happens.
+    let work = tempfile::Builder::new().prefix(".antoncut-parts-").tempdir_in(&dir).map_err(|e| format!("could not make a work folder: {e}"))?;
+
+    // 1. Loudness, over the whole mix.
+    let mut loudness_db = None;
+    if let Some(target) = job.plan.mix.loudness.lufs() {
+        match measure_loudness(&job.plan, |p| on_progress(p * 0.05, "Measuring loudness")) {
+            Ok(Some((i, _))) => loudness_db = Some(loudness_gain(i, target)),
+            Ok(None) => {}
+            Err(e) => return Err(if e == "cancelled" { e } else { format!("could not measure the loudness: {e}") }),
+        }
+    }
+
+    // 2. The picture, part by part.
+    let mut bounds = vec![Time::ZERO];
+    bounds.extend(part_cuts(&job.plan));
+    bounds.push(job.plan.duration);
+    let n = bounds.len() - 1;
+    let mut list = String::new();
+    for (i, w) in bounds.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        let part = work.path().join(format!("part{i:03}.{}", if job.encoder.is_mov() { "mov" } else { "mp4" }));
+        let sub = ExportJob {
+            plan: job.plan.range(a, b),
+            size: job.size,
+            backdrop: job.backdrop.clone(),
+            captions: job.captions.clone(),
+            overlay_from: a,
+            out: part.clone(),
+            encoder: job.encoder,
+        };
+        let (from, span) = (0.05 + 0.80 * a.secs() / seconds, 0.80 * (b - a).secs() / seconds);
+        let label = format!("Rendering part {} of {n}", i + 1);
+        export_one(&sub, false, false, |p, _| on_progress(from + p * span, &label))?;
+        list += &format!("file '{}'\n", part.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
+    }
+    let list_file = work.path().join("parts.txt");
+    std::fs::write(&list_file, list).map_err(|e| e.to_string())?;
+
+    // 3. The sound, mixed once for the whole video.
+    if !on_progress(0.86, "Mixing the sound") {
+        return Err("cancelled".into());
+    }
+    let sound = work.path().join(if job.encoder.is_mov() { "sound.wav" } else { "sound.m4a" });
+    {
+        let mut cmd = retrocut_media::command("ffmpeg");
+        cmd.args(["-v", "error", "-y", "-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
+        let loud = match loudness_db {
+            Some(g) => format!("volume={g:.2}dB,alimiter=limit=0.891:level=false:latency=1,"),
+            None => String::new(),
+        };
+        cmd.args(["-af", &format!("{loud}aresample=48000,atrim=duration={}", secs(job.plan.duration))]);
+        if job.encoder.is_mov() {
+            cmd.args(["-c:a", "pcm_s16le"]);
+        } else {
+            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        }
+        cmd.arg(&sound).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|_| "ffmpeg was not found".to_string())?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let plan = job.plan.clone();
+        let feeder = std::thread::spawn(move || {
+            crate::audio::mix_all(&plan, AUDIO_RATE, |buf, _| {
+                let bytes: Vec<u8> = buf.iter().flat_map(|v| v.to_le_bytes()).collect();
+                std::io::Write::write_all(&mut stdin, &bytes).is_ok()
+            });
+        });
+        let _ = feeder.join();
+        let done = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !done.status.success() {
+            return Err(format!("could not mix the sound: {}", friendly(&String::from_utf8_lossy(&done.stderr))));
+        }
+    }
+
+    // 4. Join the parts by copying and add the sound.
+    if !on_progress(0.88, "Joining the parts") {
+        return Err("cancelled".into());
+    }
+    let target = partial_path(&out);
+    let target_line = target.display().to_string();
+    journal_edit(|l| l.push(target_line.clone()));
+    let mut cmd = retrocut_media::command("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list_file).arg("-i").arg(&sound);
+    cmd.args(["-map", "0:v", "-map", "1:a", "-c", "copy", "-t", &secs(job.plan.duration)]);
+    if job.encoder.is_mov() {
+        cmd.args(["-f", "mov"]);
+    } else {
+        cmd.args(["-movflags", "+faststart", "-f", "mp4"]);
+    }
+    cmd.arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let joined = cmd.output().map_err(|e| e.to_string());
+    let fail = |why: String| {
+        std::fs::remove_file(&target).ok();
+        journal_edit(|l| l.retain(|x| *x != target_line));
+        Err(why)
+    };
+    match joined {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => return fail(format!("could not join the parts: {}", friendly(&String::from_utf8_lossy(&o.stderr)))),
+        Err(e) => return fail(e),
+    }
+
+    // 5. Check the finished file as a whole, then put it in place.
+    let (frames, audio) = match verify(&target, seconds, job.size, job.plan.fps, |p| on_progress(0.9 + p * 0.1, "Checking")) {
+        Ok(r) => r,
+        Err(why) => return fail(why),
+    };
+    let mut path = out.clone();
+    let mut note = None;
+    if std::fs::rename(&target, &out).is_err() {
+        let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = out.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+        let free = (2..1000).map(|n| out.with_file_name(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists());
+        match free.filter(|p| std::fs::rename(&target, p).is_ok()) {
+            Some(p) => {
+                note = Some(format!("{} couldn't be replaced (is it open somewhere?), so this one is saved as {}", out.display(), p.display()));
+                path = p;
+            }
+            None => return fail(format!("the finished file couldn't be moved to {}", out.display())),
+        }
+    }
+    journal_edit(|l| l.retain(|x| *x != target_line));
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    on_progress(1.0, "Done");
+    Ok(Report { path, seconds, frames, size: job.size, audio, bytes, note })
+}
+
+/// One ffmpeg run. `check`: read the result back to be sure of it.
+/// `measure`: set the loudness (a part of an export in parts has no sound
+/// of its own: that is mixed once for the whole video).
+fn export_one(job: &ExportJob, check: bool, measure: bool, mut on_progress: impl FnMut(f64, &str) -> bool) -> Result<Report, String> {
     if job.plan.duration <= Time::ZERO || job.plan.video.is_empty() {
         return Err("the timeline is empty".into());
     }
@@ -548,7 +733,7 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
     }
     // Loudness: measure the mix first, then the export brings it to the target.
     let mut loudness_db = None;
-    if let (false, Some(target)) = (frame_only, job.plan.mix.loudness.lufs()) {
+    if let (false, true, Some(target)) = (frame_only, measure, job.plan.mix.loudness.lufs()) {
         match measure_loudness(&job.plan, |p| on_progress(p * 0.05, "Measuring loudness")) {
             Ok(Some((i, _))) => loudness_db = Some(loudness_gain(i, target)),
             Ok(None) => {}
@@ -679,6 +864,8 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
 
     let (frames, audio) = if frame_only {
         (1, false)
+    } else if !check {
+        (0, false)
     } else {
         match verify(&target, seconds, job.size, job.plan.fps, |p| on_progress(render_share + p * (1.0 - render_share), "Checking")) {
             Ok(r) => r,
@@ -873,5 +1060,89 @@ mod tests {
         assert!(args.windows(2).any(|w| w[0] == "-i" && w[1] == "color=c=0x000000:s=1080x1920:r=30/1"), "{args:?}");
         assert!(!graph.contains("Media offline"));
         assert!(!crate::decode::is_offline(std::path::Path::new("antoncut-bg:anton-retro")));
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+    use crate::{AudioSeg, Plan, VideoSeg, VideoSource};
+    use retrocut_core::{Mix, Time};
+
+    fn s(x: f64) -> Time {
+        Time::from_secs(x)
+    }
+
+    #[test]
+    fn cuts_land_on_frames_near_a_change_of_shot() {
+        let colour = |c: &str| VideoSource { path: format!("antoncut-bg:color/{c}").into(), source_in: s(0.0), still: false, width: 320, height: 180, grade: None, effects: Vec::new() };
+        // Shots change every 7 s for 200 s.
+        let video: Vec<VideoSeg> = (0..29)
+            .map(|i| VideoSeg { start: s(i as f64 * 7.0), end: s(((i + 1) as f64 * 7.0).min(200.0)), source: Some(colour("202020")), blend: None, overlays: Vec::new(), blur_behind: false })
+            .collect();
+        let plan = Plan { video, avatars: Default::default(), audio: Vec::new(), duration: s(200.0), fps: (30, 1), size: (320, 180), mix: Mix::default() };
+        let cuts = part_cuts(&plan);
+        assert_eq!(cuts.len(), 2, "{cuts:?}");
+        for c in &cuts {
+            assert_eq!(c.secs() % 7.0, 0.0, "a cut at {} is not on a change of shot", c.secs());
+            let frames = c.secs() * 30.0;
+            assert!((frames - frames.round()).abs() < 1e-6);
+        }
+    }
+
+    /// A real 3-minute export through the parts path: right length, every
+    /// frame there, sound all the way. Takes about half a minute.
+    #[test]
+    fn a_long_export_in_parts_is_whole_and_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let tone = dir.path().join("tone.wav");
+        let made = retrocut_media::command("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=200", "-ac", "2"])
+            .arg(&tone)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let colours = ["202060", "602020", "206020"];
+        let video: Vec<VideoSeg> = (0..36)
+            .map(|i| VideoSeg {
+                start: s(i as f64 * 5.0),
+                end: s((i + 1) as f64 * 5.0),
+                source: Some(VideoSource { path: format!("antoncut-bg:color/{}", colours[i % 3]).into(), source_in: s(0.0), still: false, width: 320, height: 180, grade: None, effects: Vec::new() }),
+                blend: None,
+                overlays: Vec::new(),
+                blur_behind: false,
+            })
+            .collect();
+        let audio = vec![AudioSeg {
+            start: s(0.0),
+            end: s(180.0),
+            path: tone.clone(),
+            source_in: s(0.0),
+            fade_in: None,
+            fade_out: None,
+            gain: 0.5,
+            fades: Vec::new(),
+            duck: false,
+            effects: None,
+            lane: -1,
+        }];
+        let plan = Plan { video, avatars: Default::default(), audio, duration: s(180.0), fps: (30, 1), size: (320, 180), mix: Mix::default() };
+        let out = dir.path().join("long.mp4");
+        let job = ExportJob { plan, size: (320, 180), backdrop: None, captions: None, overlay_from: Time::ZERO, out: out.clone(), encoder: Encoder::X264 };
+        let mut stages = Vec::new();
+        let report = export(&job, |_, stage| {
+            if stages.last().is_none_or(|l: &String| l != stage) {
+                stages.push(stage.to_string());
+            }
+            true
+        })
+        .unwrap();
+        assert!(stages.iter().any(|s| s.starts_with("Rendering part 3 of 3")), "{stages:?}");
+        assert_eq!(report.frames, 180 * 30, "every frame should be there");
+        assert!(report.audio);
+        assert!((report.seconds - 180.0).abs() < 0.05);
+        // No work folder is left behind.
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".antoncut-parts")).collect();
+        assert!(left.is_empty());
     }
 }
