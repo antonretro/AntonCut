@@ -9,6 +9,7 @@
 //!   audio and video can't drift apart.
 
 pub mod audio;
+pub mod avatars;
 pub mod audition;
 pub mod capture;
 pub mod decode;

@@ -109,7 +109,7 @@ pub(crate) const TOPICS: &[DocTopic] = &[
             },
             DocSection {
                 heading: "One-Click Reuse",
-                body: "Open the Elements tab in the left panel. Your saved presets appear under Saved Presets. Click any card to drop a fully-configured copy onto Overlay 1 (V2) at the playhead.",
+                body: "Open the Presets tab under Effects in the left panel. Your saved presets appear there. Click any card to drop a fully-configured copy onto Overlay 1 (V2) at the playhead.",
             },
             DocSection {
                 heading: "Isolated Preset Editor (Sync All Instances)",
@@ -205,7 +205,7 @@ pub(crate) const TOPICS: &[DocTopic] = &[
         sections: &[
             DocSection {
                 heading: "The Blade (B)",
-                body: "Press B. Over the timeline the mouse turns into a blade, and a red line shows where the cut will land. Click a clip to cut it there. The line snaps to the playhead and to markers so a cut can land exactly on them. Press B again or Esc to put the blade away.",
+                body: "Press B. Over the timeline the mouse turns into a blade, and a red line shows where the cut will land. Click a clip to cut it there. The line snaps to clip edges, the playhead, and markers so a cut can land exactly on them. Press B again or Esc to put the blade away.",
             },
             DocSection {
                 heading: "Cut at the Playhead (Ctrl+B)",
@@ -393,35 +393,40 @@ impl App {
                 self.page = Page::Edit;
                 self.show_pool = true;
                 self.scripts_browsing = false;
-                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, false);
+                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                    (false, false, false, false, false, false, false);
                 "pool"
             }
             GuideTarget::ElementsTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
                 self.scripts_browsing = false;
-                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, false, true);
+                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                    (false, false, false, false, true, false, false);
                 "pool"
             }
             GuideTarget::FxTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
                 self.scripts_browsing = false;
-                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, false, true, false);
+                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                    (false, false, false, true, false, false, false);
                 "pool"
             }
             GuideTarget::TitlesTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
                 self.scripts_browsing = false;
-                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, true, false, false, false);
+                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                    (false, true, false, false, false, false, false);
                 "pool"
             }
             GuideTarget::BackgroundsTab => {
                 self.page = Page::Edit;
                 self.show_pool = true;
                 self.scripts_browsing = false;
-                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing) = (false, false, true, false, false);
+                (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                    (false, false, true, false, false, false, false);
                 "pool"
             }
             GuideTarget::Timeline => {

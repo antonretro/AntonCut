@@ -27,12 +27,15 @@ pub enum TrimKind {
     Slide,
     ConnStart,
     ConnEnd,
+    TitleStart,
+    TitleEnd,
 }
 
 impl TrimKind {
     pub fn label(self) -> &'static str {
         match self {
             TrimKind::RippleStart | TrimKind::RippleEnd | TrimKind::ConnStart | TrimKind::ConnEnd => "Trim",
+            TrimKind::TitleStart | TrimKind::TitleEnd => "Trim title",
             TrimKind::Roll => "Roll",
             TrimKind::Slip => "Slip",
             TrimKind::Slide => "Slide",
@@ -75,12 +78,19 @@ impl App {
     pub(crate) fn step_frames(&mut self, frames: i64) {
         self.stop_playback();
         let f = self.project.format();
-        let dt = Time::from_frames(frames.abs(), f.fps_num as i64, f.fps_den as i64);
-        let next = if frames >= 0 {
-            self.playhead + dt
+        let fps_num = i64::from(f.fps_num.max(1));
+        let fps_den = i64::from(f.fps_den.max(1));
+        let frame_ticks = Time::from_frames(1, fps_num, fps_den).0.max(1);
+        let at = self.playhead.0;
+        // From between frames, the first step lands on the adjacent frame boundary.
+        let frame = if frames < 0 && at % frame_ticks != 0 {
+            at / frame_ticks + 1
         } else {
-            Time(self.playhead.0 - dt.0).max(Time::ZERO)
+            at / frame_ticks
         };
+        let next = Time::from_frames((frame + frames).max(0), fps_num, fps_den);
+        self.skim = None;
+        self.skim_paused_for_step = true;
         self.seek(next.min(self.project.timeline.duration()));
     }
 

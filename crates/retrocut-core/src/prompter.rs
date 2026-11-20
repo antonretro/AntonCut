@@ -116,8 +116,8 @@ fn take_in(words: &[String], heard: &[Said]) -> Option<(usize, usize, usize)> {
             }
         }
         let missed = n - got;
-        let near_end = j + 1 >= n; // only the last word may be swallowed
-        if missed <= may_miss(n) && inside <= slack(n) && near_end {
+        // A partial transcript must never check off the sentence before its last word.
+        if missed <= may_miss(n) && inside <= slack(n) && j == n {
             return Some((i, last, inside));
         }
     }
@@ -537,6 +537,9 @@ mod tests {
     fn a_missed_part_is_not_checked_off() {
         assert_eq!(good_take(&words("The bosses are hard but every one of them is fair."), &said("the bosses are hard")), None);
         assert_eq!(good_take(&words("Kirby is back."), &said("kirby back")), None);
+        let line = words("This is the game that made me fall in love with the series again.");
+        let partial = said("this is the game that made me fall in love with the series");
+        assert_eq!(good_take(&line, &partial), None);
     }
 
     #[test]

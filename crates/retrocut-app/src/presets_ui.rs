@@ -59,6 +59,7 @@ pub(crate) struct State {
     pub editor: Option<PresetEditorSession>,
     /// Modal dialog to name & save a clip as a preset: `(clip_id, draft_name)`.
     pub save_modal: Option<(ClipId, String)>,
+    pub browsing: bool,
 }
 
 impl Default for State {
@@ -67,6 +68,7 @@ impl Default for State {
             presets: load_presets(),
             editor: None,
             save_modal: None,
+            browsing: false,
         }
     }
 }
@@ -181,6 +183,18 @@ impl App {
         None
     }
 
+    /// Save `clip_id` directly as an Element Preset named `final_name` without opening a modal.
+    pub(crate) fn save_clip_as_preset_direct(&mut self, clip_id: ClipId, final_name: &str) {
+        let new_id = fresh_preset_id(&self.presets.presets);
+        if let Some(preset) = self.snapshot_clip_as_preset(clip_id, final_name.to_string(), new_id.clone()) {
+            self.presets.presets.push(preset);
+            save_presets(&self.presets.presets);
+            self.project.timeline.preset_links.insert(clip_id, new_id);
+            self.dirty = true;
+            self.status = format!("Added and saved \"{final_name}\" in Effects → Presets");
+        }
+    }
+
     /// Open the "Save as Element Preset" modal for a clip.
     pub(crate) fn open_save_preset_modal(&mut self, clip_id: ClipId) {
         let default_name = self
@@ -284,7 +298,7 @@ impl App {
                     save_presets(&self.presets.presets);
                     self.project.timeline.preset_links.insert(clip_id, new_id);
                     self.dirty = true;
-                    self.status = format!("Saved Element Preset \"{final_name}\" in Elements → Saved Presets");
+                    self.status = format!("Saved Element Preset \"{final_name}\" in Effects → Presets");
                 }
             }
         } else if keep_open {

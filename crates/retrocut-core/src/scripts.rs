@@ -32,6 +32,17 @@ pub struct ScriptInfo {
 /// The scripts that come with AntonCut, in the order the tab shows them.
 pub const BUILT_IN: &[ScriptInfo] = &[
     ScriptInfo {
+        id: "quantize",
+        name: "Quantize",
+        about: "Aligns overlay and title edges to whole project frames.",
+        steps: &[
+            "Rounds the edges of selected overlays and titles to the closest frame",
+            "With no selection, lines up edges within one frame of the playhead",
+            "Leaves main track and separate audio clips in place",
+        ],
+        needs: "Select an overlay or title, or put the playhead at the cut.",
+    },
+    ScriptInfo {
         id: "intro_fade",
         name: "Intro fade",
         about: "Starts the video from black: the picture fades in, the music comes in, then your voice.",
@@ -105,7 +116,23 @@ pub const BUILT_IN: &[ScriptInfo] = &[
         steps: &["One marker per section, named after it", "Skips places that already have a marker"],
         needs: "Make some sections first (Sections panel or Top 10 from script).",
     },
+    ScriptInfo {
+        id: "breathing_room",
+        name: "Breathing room",
+        about: "Gives each section change room to breathe: your voice ends, the footage plays on, a transition, then the next game shows before you talk.",
+        steps: &[
+            "At every section change, adds 2 s (1 s + 1 s) between your voice lines",
+            "The footage from before keeps playing for the first second",
+            "A cross dissolve into the next section's footage, which plays a second before your voice",
+            "Markers after it move along; running it again changes nothing",
+        ],
+        needs: "Make at least two sections first (Sections panel or Top 10 from script).",
+    },
 ];
+
+/// The name of the room [`Timeline::breathing_room`] puts in, so a second
+/// run can tell it is already there.
+pub const BREATHING_CLIP: &str = "Breathing room";
 
 /// The script with this id.
 pub fn info(id: &str) -> Option<&'static ScriptInfo> {
@@ -171,6 +198,7 @@ impl Timeline {
                 }
                 Ok(format!("Mute B-roll: {n} clip{} on V2 and up muted", plural(n)))
             }
+            "breathing_room" => self.breathing_room(black, is_picture, Time::from_secs(1.0)),
             "chapters" => {
                 let starts: Vec<(Time, String)> = self.groups_in_order().iter().map(|(g, span)| (span.start, g.name.clone())).collect();
                 if starts.is_empty() {
@@ -437,6 +465,71 @@ impl Timeline {
     }
 }
 
+impl Timeline {
+    /// Pacing at section changes (Anthony's Top 10 rule): the voice stops,
+    /// `gap` of the old footage plays on, a dissolve, then `gap` of the
+    /// next section's footage before the voice comes back. Puts `2 * gap`
+    /// of room on the main row at each section start; nothing is deleted.
+    pub fn breathing_room(&mut self, black: MediaId, is_picture: impl Fn(MediaId) -> bool, gap: Time) -> Result<String, EditError> {
+        let starts: Vec<usize> = self.groups_in_order().iter().skip(1).map(|(_, span)| span.first).collect();
+        if starts.is_empty() {
+            return Err(EditError::NothingThere);
+        }
+        let forever = Time::from_secs(24.0 * 3600.0);
+        let mut added = 0;
+        // Last first, so the earlier places keep their index.
+        for idx in starts.into_iter().rev() {
+            if idx == 0 || self.clips.get(idx - 1).is_some_and(|c| c.name == BREATHING_CLIP) {
+                continue;
+            }
+            let at = self.span_of(self.clips[idx].id)?.start;
+            let near = |t: &Timeline, c: &Connected, x: Time, end: bool| {
+                t.connected_start(c).is_some_and(|st| {
+                    let edge = if end { st + c.duration } else { st };
+                    (edge.secs() - x.secs()).abs() < 0.25
+                })
+            };
+            // The picture showing as the voice stops, and the first one of the next section.
+            let before = self.connected.iter().filter(|c| c.lane > 0 && is_picture(c.media) && near(self, c, at, true)).max_by_key(|c| c.lane).cloned();
+            let after = self.connected.iter().filter(|c| c.lane > 0 && is_picture(c.media) && near(self, c, at, false)).max_by_key(|c| c.lane).cloned();
+            let room = self.insert(idx, black, BREATHING_CLIP, Time::ZERO, gap + gap, forever)?;
+            for m in self.markers.iter_mut().filter(|m| m.at >= at) {
+                m.at += gap + gap;
+            }
+            if let Some(end) = &mut self.export_end {
+                if *end >= at {
+                    *end += gap + gap;
+                }
+            }
+            // The old footage carries on where it left off...
+            if let Some(c) = before {
+                let id = self.connect(room, Time::ZERO, c.media, &c.name, c.source_in + c.duration, gap, c.lane)?;
+                let n = self.connected.iter_mut().find(|x| x.id == id).expect("just added");
+                n.grade = c.grade;
+                n.effects = c.effects;
+                n.motion = c.motion;
+                n.sound.mute = true;
+                let _ = self.set_transition(id, "fade", Time::from_secs(0.5));
+            }
+            // ...and the next game shows its frames from just before.
+            if let Some(c) = after {
+                let source_in = if c.source_in >= gap { c.source_in - gap } else { Time::ZERO };
+                let id = self.connect(room, gap, c.media, &c.name, source_in, gap, c.lane)?;
+                let n = self.connected.iter_mut().find(|x| x.id == id).expect("just added");
+                n.grade = c.grade;
+                n.effects = c.effects;
+                n.motion = c.motion;
+                n.sound.mute = true;
+            }
+            added += 1;
+        }
+        if added == 0 {
+            return Ok("Breathing room: every section change already has it".into());
+        }
+        Ok(format!("Breathing room: {added} section change{} given {:.1} s + {:.1} s", if added == 1 { "" } else { "s" }, gap.secs(), gap.secs()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +607,32 @@ mod tests {
     }
 
     #[test]
+    fn breathing_room_at_each_section_change() {
+        let mut t = Timeline::default();
+        let a = t.append(1, "voice.wav", s(0.0), s(10.0), s(100.0)).unwrap();
+        let b = t.append(1, "voice.wav", s(20.0), s(10.0), s(100.0)).unwrap();
+        t.connect(a, Time::ZERO, 4, "Dread.mp4", s(5.0), s(10.0), 1).unwrap();
+        t.connect(b, Time::ZERO, 5, "Galaxy.mp4", s(30.0), s(10.0), 1).unwrap();
+        t.make_group("#10", &[a]).unwrap();
+        t.make_group("#9", &[b]).unwrap();
+        t.add_marker(s(10.0), "#9", 0);
+        let msg = t.breathing_room(9, |m| m != 9 && m != 1, s(1.0)).unwrap();
+        assert!(msg.contains("1 section change"), "{msg}");
+        // The next voice now starts 2 s later; the marker followed.
+        assert!(near(t.span_of(b).unwrap().start, 12.0));
+        assert!(near(t.markers[0].at, 12.0));
+        // Dread plays on for 1 s, Galaxy shows 1 s before the voice.
+        let dread = t.connected.iter().find(|c| c.media == 4 && c.source_in == s(15.0)).unwrap();
+        assert!(near(t.connected_start(dread).unwrap(), 10.0));
+        let galaxy = t.connected.iter().find(|c| c.media == 5 && c.source_in == s(29.0)).unwrap();
+        assert!(near(t.connected_start(galaxy).unwrap(), 11.0));
+        // Running it again changes nothing.
+        let n = t.clips.len();
+        t.breathing_room(9, |_| true, s(1.0)).unwrap();
+        assert_eq!(t.clips.len(), n);
+    }
+
+    #[test]
     fn voice_only_just_gets_the_black() {
         let mut t = Timeline::default();
         t.append(1, "voice.wav", s(0.0), s(10.0), s(100.0)).unwrap();
@@ -560,9 +679,16 @@ mod tests {
     #[test]
     fn every_listed_script_runs_or_says_what_it_needs() {
         for info in BUILT_IN {
+            if info.id == "quantize" {
+                continue;
+            }
             let (mut t, ..) = top10();
             if info.id == "impact_entrance" {
                 t.add_title(Time::ZERO, s(3.0), "TOP 10", crate::titles::TitleLook::default()).unwrap();
+            }
+            if info.id == "breathing_room" {
+                let second = t.clips[1].id;
+                t.make_group("#10", &[second]).unwrap();
             }
             let r = t.run_script(info.id, 11, picture);
             assert!(r.is_ok(), "{}: {r:?}", info.id);

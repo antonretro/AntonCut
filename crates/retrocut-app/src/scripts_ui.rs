@@ -22,6 +22,19 @@ pub struct State {
     error: String,
     /// A script whose Delete was clicked once (click again to delete).
     confirm_delete: Option<String>,
+    /// What the last run did, shown under its card until something else runs.
+    last: Option<LastRun>,
+}
+
+/// What a script run did, in its own words.
+struct LastRun {
+    /// The id or name it was run by (to find its card).
+    name: String,
+    /// Its undo step's name (to offer Undo while it is still the newest).
+    title: String,
+    lines: Vec<String>,
+    /// How many places on the timeline it changed.
+    places: usize,
 }
 
 /// What a card's buttons asked for.
@@ -37,6 +50,7 @@ impl App {
         }
         let width = ui.available_width();
         let mut ask = None;
+        let mut undo = false;
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_max_width(width - 16.0);
             ui.add(egui::Label::new(egui::RichText::new("One click does a few edits to the whole video for you. Ctrl+Z takes it all back.").color(DIM).small()).wrap());
@@ -61,6 +75,9 @@ impl App {
                     if card(ui, card_w, s.name, s.about, &steps, s.id == "intro_fade", None).0 {
                         ask = Some(Ask::Run(s.id.to_string()));
                     }
+                    if self.what_it_did(ui, card_w, s.id) {
+                        undo = true;
+                    }
                     ui.add_space(8.0);
                 }
                 ui.add_space(4.0);
@@ -79,6 +96,9 @@ impl App {
                     } else if delete {
                         ask = Some(Ask::Delete(s.name.clone()));
                     }
+                    if self.what_it_did(ui, card_w, &s.name) {
+                        undo = true;
+                    }
                     ui.add_space(8.0);
                 }
                 if ui.link(egui::RichText::new("Open the scripts folder").small()).on_hover_text("Your scripts are small .json files you can change by hand").clicked() {
@@ -88,6 +108,10 @@ impl App {
                 }
             });
         });
+        if undo {
+            self.undo();
+            self.scripts.last = None;
+        }
         match ask {
             Some(Ask::Run(name)) => {
                 self.scripts.confirm_delete = None;
@@ -153,6 +177,35 @@ impl App {
         }
     }
 
+    /// Under a card that was just run: what it did, line by line, and Undo
+    /// while it is still the newest thing to undo. Returns Undo clicked.
+    fn what_it_did(&mut self, ui: &mut egui::Ui, width: f32, name: &str) -> bool {
+        let Some(last) = self.scripts.last.as_ref().filter(|l| l.name == name) else { return false };
+        let can_undo = self.history.undo_name() == Some(last.title.as_str());
+        let mut undo = false;
+        ui.add_space(2.0);
+        egui::Frame::new().fill(OK.gamma_multiply(0.08)).stroke(Stroke::new(1.0_f32, OK.gamma_multiply(0.5))).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(width - 18.0);
+            ui.horizontal(|ui| {
+                let places = match last.places {
+                    0 => "Done".to_string(),
+                    1 => "Done: 1 change on the timeline".to_string(),
+                    n => format!("Done: {n} changes on the timeline"),
+                };
+                ui.label(egui::RichText::new(places).color(OK).small().strong());
+                if can_undo {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        undo = ui.small_button("Undo").on_hover_text("Take back everything this script did (Ctrl+Z)").clicked();
+                    });
+                }
+            });
+            for line in &last.lines {
+                ui.add(egui::Label::new(egui::RichText::new(format!("✓  {line}")).color(TEXT).small()).wrap());
+            }
+        });
+        undo
+    }
+
     /// Run a script (built-in id or your script's name) on the open
     /// project, as one undo step. If a step fails, nothing is changed.
     pub(crate) fn run_script(&mut self, name: &str) {
@@ -165,6 +218,7 @@ impl App {
         match user_scripts::run_on(&mut self.project, name, &picked) {
             Ok(lines) => {
                 let what = retrocut_core::scripts::info(name).map_or(name, |i| i.name).to_string();
+                let targets = crate::ai_fx::script_changes(&before, &self.project);
                 self.history.record_named(before.timeline, &what);
                 self.rev += 1;
                 self.dirty = true;
@@ -172,6 +226,12 @@ impl App {
                 for id in ids {
                     self.queue_assets(id);
                 }
+                // Show it happening: the timeline scrolls to each change and
+                // it lights up, as the AI's edits do (AI edit effects setting).
+                let show = self.x.settings.ai_effects < 2;
+                let places = targets.iter().filter(|t| **t != crate::ai_fx::Target::Whole).count();
+                self.inst.ai.script_ran(&what, targets, show);
+                self.scripts.last = Some(LastRun { name: name.to_string(), title: what, lines: lines.clone(), places });
                 self.status = lines.join(". ");
             }
             Err(e) => {

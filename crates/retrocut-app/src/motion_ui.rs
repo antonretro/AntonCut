@@ -1,4 +1,4 @@
-﻿//! The Motion page: move, size, turn, fade and crop a clip, and animate it
+//! The Motion page: move, size, turn, fade and crop a clip, and animate it
 //! with keyframes and eased curves.
 //!
 //! A clip with motion is drawn over what is below it (picture in picture).
@@ -81,7 +81,7 @@ impl App {
     }
 
     /// The clip's start on the timeline and its length.
-    fn clip_span(&self, id: ClipId) -> Option<(Time, Time)> {
+    pub(crate) fn clip_span(&self, id: ClipId) -> Option<(Time, Time)> {
         let tl = &self.project.timeline;
         if let Ok(s) = tl.span_of(id) {
             return Some((s.start, s.end - s.start));
@@ -168,13 +168,13 @@ impl App {
         p.circle(turn_at, 6.0, accent(), Stroke::new(1.0_f32, Color32::BLACK));
         p.circle(c, 3.0, accent(), Stroke::NONE);
 
-        let body = ui.interact(Rect::from_center_size(c, (half * 2.0).abs().max(Vec2::splat(20.0))).intersect(canvas.expand(40.0)), ui.id().with("mo-body"), Sense::drag());
+        let turn = ui.interact(Rect::from_center_size(turn_at, Vec2::splat(18.0)), ui.id().with("mo-turn"), Sense::drag());
         let corner_resps: Vec<_> = corners
             .iter()
             .enumerate()
             .map(|(i, &pt)| ui.interact(Rect::from_center_size(pt, Vec2::splat(18.0)), ui.id().with(("mo-size", i)), Sense::drag()))
             .collect();
-        let turn = ui.interact(Rect::from_center_size(turn_at, Vec2::splat(18.0)), ui.id().with("mo-turn"), Sense::drag());
+        let body = ui.interact(Rect::from_center_size(c, (half * 2.0).abs().max(Vec2::splat(20.0))).intersect(canvas.expand(40.0)), ui.id().with("mo-body"), Sense::drag());
         if turn.drag_started() && self.mo.drag.is_none() {
             self.mo.drag = Some(Handle::Turn);
         }
@@ -196,7 +196,29 @@ impl App {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let any_size_dragged = corner_resps.iter().any(|r| r.dragged());
         match (self.mo.drag, pointer) {
-            (Some(Handle::Move), _) if body.dragged() => {
+            (Some(Handle::Size), Some(q)) if any_size_dragged => {
+                let base = (half / t.scale.max(0.01)).length().max(1.0);
+                v.scale = ((q - c).length() / base).clamp(0.02, 5.0);
+                if snapping {
+                    // Sizes that matter: as imported, filling the frame's width, filling its height.
+                    let unit = half / t.scale.max(0.01);
+                    let upright = (t.rotation / 360.0 - (t.rotation / 360.0).round()).abs() < 0.001;
+                    let mut options = vec![(1.0_f32, 0u8)];
+                    if upright {
+                        options.push((canvas.width() / 2.0 / unit.x.max(1.0), 1));
+                        options.push((canvas.height() / 2.0 / unit.y.max(1.0), 2));
+                    }
+                    if let Some((s, kind)) = options.into_iter().filter(|(s, _)| (v.scale - s).abs() * base <= SNAP_PX).min_by(|a, b| (v.scale - a.0).abs().total_cmp(&(v.scale - b.0).abs())) {
+                        v.scale = s;
+                        match kind {
+                            1 => guides_x.extend([canvas.left(), canvas.right()]),
+                            2 => guides_y.extend([canvas.top(), canvas.bottom()]),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            (Some(Handle::Move), _) if body.dragged() && !any_size_dragged => {
                 let d = body.drag_delta();
                 v.pos = [v.pos[0] + d.x / canvas.width(), v.pos[1] + d.y / canvas.height()];
                 if snapping {
@@ -220,28 +242,6 @@ impl App {
                     ]) {
                         v.pos[1] += off / canvas.height();
                         guides_y.push(line);
-                    }
-                }
-            }
-            (Some(Handle::Size), Some(q)) if any_size_dragged => {
-                let base = (half / t.scale.max(0.01)).length().max(1.0);
-                v.scale = ((q - c).length() / base).clamp(0.02, 5.0);
-                if snapping {
-                    // Sizes that matter: as imported, filling the frame's width, filling its height.
-                    let unit = half / t.scale.max(0.01);
-                    let upright = (t.rotation / 360.0 - (t.rotation / 360.0).round()).abs() < 0.001;
-                    let mut options = vec![(1.0_f32, 0u8)];
-                    if upright {
-                        options.push((canvas.width() / 2.0 / unit.x.max(1.0), 1));
-                        options.push((canvas.height() / 2.0 / unit.y.max(1.0), 2));
-                    }
-                    if let Some((s, kind)) = options.into_iter().filter(|(s, _)| (v.scale - s).abs() * base <= SNAP_PX).min_by(|a, b| (v.scale - a.0).abs().total_cmp(&(v.scale - b.0).abs())) {
-                        v.scale = s;
-                        match kind {
-                            1 => guides_x.extend([canvas.left(), canvas.right()]),
-                            2 => guides_y.extend([canvas.top(), canvas.bottom()]),
-                            _ => {}
-                        }
                     }
                 }
             }
@@ -298,10 +298,10 @@ impl App {
     /// the traditional clip/audio timeline so you can focus purely on ◆ keys.
     pub(crate) fn motion_dope_sheet(&mut self, ui: &mut egui::Ui) {
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
-        crate::theme::panel_title(ui.painter(), head, "◆ Motion Keyframe Dope Sheet");
+        crate::theme::panel_title(ui.painter(), head, "Motion & FX Keyframe Dope Sheet");
         let Some(id) = self.motion_target() else {
             egui::Frame::new().inner_margin(16.0).show(ui, |ui| {
-                ui.label(egui::RichText::new("Select a video clip or move the playhead over one to animate its ◆ keyframes here (audio & cuts are locked in Motion view).").color(DIM));
+                ui.label(egui::RichText::new("Select a video clip or move the playhead over one to animate its keyframes here (audio & cuts are locked in Motion view).").color(DIM));
             });
             return;
         };
@@ -315,7 +315,9 @@ impl App {
         let dur_s = len.secs().max(0.05) as f32;
 
         let mut m = old.clone();
+        let mut effects = self.project.timeline.effects(id).cloned().unwrap_or_default();
         let mut changed = false;
+        let mut fx_changed = false;
         let mut seek_to: Option<Time> = None;
 
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
@@ -323,7 +325,7 @@ impl App {
                 ui.label(egui::RichText::new(format!("Clip: {clip_name}")).strong().color(TEXT));
                 ui.label(egui::RichText::new(format!("({:.2}s · playhead {:.2}s)", dur_s, local.secs())).small().color(DIM));
                 ui.separator();
-                if ui.button("◆ + Keyframe at Playhead").clicked() {
+                if ui.button("+ Keyframe at Playhead").clicked() {
                     let val = m.at(local.secs());
                     if let Some(existing) = m.keys.iter_mut().find(|k| (k.at.secs() - local.secs()).abs() < 0.03) {
                         existing.value = val;
@@ -339,7 +341,7 @@ impl App {
                     changed = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("Click ◆ to jump · Drag ◆ to retime · Right-click ◆ to delete").small().color(DIM));
+                    ui.label(egui::RichText::new("Click a diamond to jump · Drag to retime · Right-click to delete").small().color(DIM));
                 });
             });
             ui.add_space(4.0);
@@ -355,127 +357,220 @@ impl App {
                 ("Opacity", |a, b| a.opacity != b.opacity),
                 ("Crop", |a, b| a.crop != b.crop),
             ];
-            let total_h = ruler_h + rows.len() as f32 * row_h + 6.0;
-            let avail_w = ui.available_width().max(260.0);
-            let (area_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, total_h), egui::Sense::hover());
-            let lane_left = area_rect.left() + label_w;
-            let lane_w = (area_rect.right() - lane_left - 12.0).max(80.0);
-            let x_of = |secs: f32| lane_left + (secs / dur_s).clamp(0.0, 1.0) * lane_w;
-            let secs_of = |x: f32| ((x - lane_left) / lane_w).clamp(0.0, 1.0) * dur_s;
+            let fx_rows: Vec<usize> = effects.iter().enumerate().filter(|(_, e)| e.supports_keys()).map(|(i, _)| i).collect();
+            let total_h = ruler_h + (rows.len() + fx_rows.len()) as f32 * row_h + 6.0;
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                let avail_w = ui.available_width().max(260.0);
+                let (area_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, total_h), egui::Sense::hover());
+                let lane_left = area_rect.left() + label_w;
+                let lane_w = (area_rect.right() - lane_left - 12.0).max(80.0);
+                let x_of = |secs: f32| lane_left + (secs / dur_s).clamp(0.0, 1.0) * lane_w;
+                let secs_of = |x: f32| ((x - lane_left) / lane_w).clamp(0.0, 1.0) * dur_s;
 
-            // Ruler scrubbing
-            let ruler_rect = Rect::from_min_size(Pos2::new(lane_left, area_rect.top()), Vec2::new(lane_w, ruler_h));
-            let scrub = ui.interact(ruler_rect, ui.id().with("dope-ruler"), egui::Sense::click_and_drag());
-            if scrub.clicked() || scrub.dragged() {
-                if let Some(pos) = scrub.interact_pointer_pos() {
-                    seek_to = Some(start + Time::from_secs(secs_of(pos.x) as f64));
+                // Ruler scrubbing
+                let ruler_rect = Rect::from_min_size(Pos2::new(lane_left, area_rect.top()), Vec2::new(lane_w, ruler_h));
+                let scrub = ui.interact(ruler_rect, ui.id().with("dope-ruler"), egui::Sense::click_and_drag());
+                if scrub.clicked() || scrub.dragged() {
+                    if let Some(pos) = scrub.interact_pointer_pos() {
+                        seek_to = Some(start + Time::from_secs(secs_of(pos.x) as f64));
+                    }
                 }
-            }
 
-            let p = ui.painter();
-            p.rect_filled(area_rect, 4.0, BG1);
-            p.rect_filled(ruler_rect, 2.0, BG2);
-            let ticks = 8;
-            for ti in 0..=ticks {
-                let frac = ti as f32 / ticks as f32;
-                let tx = lane_left + frac * lane_w;
-                p.line_segment([Pos2::new(tx, ruler_rect.bottom() - 6.0), Pos2::new(tx, ruler_rect.bottom())], Stroke::new(1.0_f32, LINE));
-                p.text(Pos2::new(tx + 2.0, ruler_rect.top() + 3.0), Align2::LEFT_TOP, format!("{:.1}s", frac * dur_s), FontId::monospace(9.5), DIM);
-            }
+                let p = ui.painter();
+                p.rect_filled(area_rect, 4.0, BG1);
+                p.rect_filled(ruler_rect, 2.0, BG2);
+                let ticks = 8;
+                for ti in 0..=ticks {
+                    let frac = ti as f32 / ticks as f32;
+                    let tx = lane_left + frac * lane_w;
+                    p.line_segment([Pos2::new(tx, ruler_rect.bottom() - 6.0), Pos2::new(tx, ruler_rect.bottom())], Stroke::new(1.0_f32, LINE));
+                    p.text(Pos2::new(tx + 2.0, ruler_rect.top() + 3.0), Align2::LEFT_TOP, format!("{:.1}s", frac * dur_s), FontId::monospace(9.5), DIM);
+                }
 
-            // Rows + diamonds
-            let def = retrocut_core::motion::Transform::default();
-            for (ri, (rlabel, _diff_fn)) in rows.iter().enumerate() {
-                let ry = area_rect.top() + ruler_h + ri as f32 * row_h;
-                let row_rect = Rect::from_min_size(Pos2::new(area_rect.left(), ry), Vec2::new(area_rect.width(), row_h));
-                let bg = if ri % 2 == 0 { BG0 } else { BG1 };
-                p.rect_filled(row_rect, 0.0, bg);
-                p.line_segment([Pos2::new(area_rect.left(), row_rect.bottom()), Pos2::new(area_rect.right(), row_rect.bottom())], Stroke::new(1.0_f32, LINE));
-                p.text(
-                    Pos2::new(area_rect.left() + 8.0, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    *rlabel,
-                    FontId::proportional(if ri == 0 { 11.5 } else { 11.0 }),
-                    if ri == 0 { TEXT } else { DIM },
-                );
-                let _ = def;
-            }
-            // Draw & interact with diamonds on the All Keyframes row and property rows
-            let mut del_idx: Option<usize> = None;
-            let mut drag_move: Option<(usize, f64)> = None;
-            for (ki, key) in m.keys.iter().enumerate() {
-                let kx = x_of(key.at.secs() as f32);
-                let at_ph = (key.at.secs() - local.secs()).abs() < 0.04;
-                let col = if at_ph { Color32::from_rgb(255, 215, 90) } else { accent() };
-                for ri in 0..rows.len() {
-                    let show = ri == 0
-                        || (ri == 1 && (key.value.pos != def.pos || m.keys.iter().any(|o| o.value.pos != key.value.pos)))
-                        || (ri == 2 && (key.value.scale != def.scale || key.value.stretch != def.stretch || m.keys.iter().any(|o| o.value.scale != key.value.scale)))
-                        || (ri == 3 && (key.value.rotation != def.rotation || m.keys.iter().any(|o| o.value.rotation != key.value.rotation)))
-                        || (ri == 4 && (key.value.opacity != def.opacity || m.keys.iter().any(|o| o.value.opacity != key.value.opacity)))
-                        || (ri == 5 && (key.value.crop != def.crop || m.keys.iter().any(|o| o.value.crop != key.value.crop)));
-                    if !show {
-                        continue;
+                // Rows + diamonds
+                let def = retrocut_core::motion::Transform::default();
+                for (ri, (rlabel, _diff_fn)) in rows.iter().enumerate() {
+                    let ry = area_rect.top() + ruler_h + ri as f32 * row_h;
+                    let row_rect = Rect::from_min_size(Pos2::new(area_rect.left(), ry), Vec2::new(area_rect.width(), row_h));
+                    let bg = if ri % 2 == 0 { BG0 } else { BG1 };
+                    p.rect_filled(row_rect, 0.0, bg);
+                    p.line_segment([Pos2::new(area_rect.left(), row_rect.bottom()), Pos2::new(area_rect.right(), row_rect.bottom())], Stroke::new(1.0_f32, LINE));
+                    p.text(
+                        Pos2::new(area_rect.left() + 8.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        *rlabel,
+                        FontId::proportional(if ri == 0 { 11.5 } else { 11.0 }),
+                        if ri == 0 { TEXT } else { DIM },
+                    );
+                    let _ = def;
+                }
+                for (fi, &fx_idx) in fx_rows.iter().enumerate() {
+                    let ri = rows.len() + fi;
+                    let ry = area_rect.top() + ruler_h + ri as f32 * row_h;
+                    let row_rect = Rect::from_min_size(Pos2::new(area_rect.left(), ry), Vec2::new(area_rect.width(), row_h));
+                    let bg = if ri % 2 == 0 { BG0 } else { BG1 };
+                    p.rect_filled(row_rect, 0.0, bg);
+                    p.line_segment([Pos2::new(area_rect.left(), row_rect.bottom()), Pos2::new(area_rect.right(), row_rect.bottom())], Stroke::new(1.0_f32, LINE));
+                    let fx = &effects[fx_idx];
+                    let has_keys = !fx.keys.is_empty();
+                    p.text(
+                        Pos2::new(area_rect.left() + 8.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("FX · {}", fx.name()),
+                        FontId::proportional(11.0),
+                        if has_keys { Color32::from_rgb(196, 152, 255) } else { DIM },
+                    );
+                }
+
+                // Draw & interact with diamonds on the All Keyframes row and property rows
+                let mut del_idx: Option<usize> = None;
+                let mut drag_move: Option<(usize, f64)> = None;
+                for (ki, key) in m.keys.iter().enumerate() {
+                    let kx = x_of(key.at.secs() as f32);
+                    let at_ph = (key.at.secs() - local.secs()).abs() < 0.04;
+                    let col = if at_ph { Color32::from_rgb(255, 215, 90) } else { accent() };
+                    for ri in 0..rows.len() {
+                        let show = ri == 0
+                            || (ri == 1 && (key.value.pos != def.pos || m.keys.iter().any(|o| o.value.pos != key.value.pos)))
+                            || (ri == 2 && (key.value.scale != def.scale || key.value.stretch != def.stretch || m.keys.iter().any(|o| o.value.scale != key.value.scale)))
+                            || (ri == 3 && (key.value.rotation != def.rotation || m.keys.iter().any(|o| o.value.rotation != key.value.rotation)))
+                            || (ri == 4 && (key.value.opacity != def.opacity || m.keys.iter().any(|o| o.value.opacity != key.value.opacity)))
+                            || (ri == 5 && (key.value.crop != def.crop || m.keys.iter().any(|o| o.value.crop != key.value.crop)));
+                        if !show {
+                            continue;
+                        }
+                        let cy = area_rect.top() + ruler_h + ri as f32 * row_h + row_h * 0.5;
+                        let r = if ri == 0 { 6.5 } else { 5.0 };
+                        let drect = Rect::from_center_size(Pos2::new(kx, cy), Vec2::splat(r * 2.4));
+                        let resp = ui.interact(drect, ui.id().with(("dope-k", ki, ri)), egui::Sense::click_and_drag());
+                        if resp.clicked() {
+                            seek_to = Some(start + key.at);
+                        }
+                        if resp.secondary_clicked() {
+                            del_idx = Some(ki);
+                        }
+                        if resp.dragged() {
+                            if let Some(pos) = resp.interact_pointer_pos() {
+                                drag_move = Some((ki, secs_of(pos.x) as f64));
+                            }
+                        }
+                        resp.on_hover_text(format!(
+                            "Keyframe at {:.2}s ({})\nPos: ({:.2}, {:.2}) · Scale: {:.2} · Rot: {:.1}° · Opacity: {:.0}%\nClick to jump · Drag to retime · Right-click to delete",
+                            key.at.secs(),
+                            key.ease.name(),
+                            key.value.pos[0],
+                            key.value.pos[1],
+                            key.value.scale,
+                            key.value.rotation,
+                            key.value.opacity * 100.0
+                        ));
+                        p.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(kx, cy - r),
+                                Pos2::new(kx + r, cy),
+                                Pos2::new(kx, cy + r),
+                                Pos2::new(kx - r, cy),
+                            ],
+                            col,
+                            Stroke::new(1.0_f32, Color32::BLACK),
+                        ));
                     }
+                }
+                if let Some(i) = del_idx {
+                    if i < m.keys.len() {
+                        m.keys.remove(i);
+                        changed = true;
+                    }
+                } else if let Some((i, ns)) = drag_move {
+                    if let Some(k) = m.keys.get_mut(i) {
+                        k.at = Time::from_secs(ns);
+                        m.keys.sort_by(|a, b| a.at.cmp(&b.at));
+                        changed = true;
+                    }
+                }
+
+                // Draw & interact with FX keyframe diamonds on FX rows + All Keyframes summary row
+                let mut fx_del: Option<(usize, usize)> = None;
+                let mut fx_drag: Option<(usize, usize, f64)> = None;
+                for (fi, &fx_idx) in fx_rows.iter().enumerate() {
+                    let ri = rows.len() + fi;
                     let cy = area_rect.top() + ruler_h + ri as f32 * row_h + row_h * 0.5;
-                    let r = if ri == 0 { 6.5 } else { 5.0 };
-                    let drect = Rect::from_center_size(Pos2::new(kx, cy), Vec2::splat(r * 2.4));
-                    let resp = ui.interact(drect, ui.id().with(("dope-k", ki, ri)), egui::Sense::click_and_drag());
-                    if resp.clicked() {
-                        seek_to = Some(start + key.at);
-                    }
-                    if resp.secondary_clicked() {
-                        del_idx = Some(ki);
-                    }
-                    if resp.dragged() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            drag_move = Some((ki, secs_of(pos.x) as f64));
+                    let summary_cy = area_rect.top() + ruler_h + row_h * 0.5;
+                    let fx = &effects[fx_idx];
+                    for (ki, key) in fx.keys.iter().enumerate() {
+                        let kx = x_of(key.at.secs() as f32);
+                        let at_ph = (key.at.secs() - local.secs()).abs() < 0.04;
+                        let col = if at_ph { Color32::from_rgb(255, 215, 90) } else { Color32::from_rgb(168, 120, 240) };
+                        for (draw_cy, r, tag) in [(summary_cy, 5.0_f32, 0usize), (cy, 5.5_f32, 1usize)] {
+                            let drect = Rect::from_center_size(Pos2::new(kx, draw_cy), Vec2::splat(r * 2.4));
+                            let resp = ui.interact(drect, ui.id().with(("dope-fx", fx_idx, ki, tag)), egui::Sense::click_and_drag());
+                            if resp.clicked() {
+                                seek_to = Some(start + key.at);
+                            }
+                            if resp.secondary_clicked() {
+                                fx_del = Some((fx_idx, ki));
+                            }
+                            if resp.dragged() {
+                                if let Some(pos) = resp.interact_pointer_pos() {
+                                    fx_drag = Some((fx_idx, ki, secs_of(pos.x) as f64));
+                                }
+                            }
+                            resp.on_hover_text(format!(
+                                "{} · {:.0}% ({})\n{:.2}s · Click to jump · Drag to retime · Right-click to delete",
+                                fx.name(),
+                                key.amount * 100.0,
+                                key.ease.name(),
+                                key.at.secs()
+                            ));
+                            p.add(egui::Shape::convex_polygon(
+                                vec![
+                                    Pos2::new(kx, draw_cy - r),
+                                    Pos2::new(kx + r, draw_cy),
+                                    Pos2::new(kx, draw_cy + r),
+                                    Pos2::new(kx - r, draw_cy),
+                                ],
+                                col,
+                                Stroke::new(1.0_f32, Color32::BLACK),
+                            ));
                         }
                     }
-                    resp.on_hover_text(format!(
-                        "Keyframe at {:.2}s ({})\nPos: ({:.2}, {:.2}) · Scale: {:.2} · Rot: {:.1}° · Opacity: {:.0}%\nClick to jump · Drag to retime · Right-click to delete",
-                        key.at.secs(),
-                        key.ease.name(),
-                        key.value.pos[0],
-                        key.value.pos[1],
-                        key.value.scale,
-                        key.value.rotation,
-                        key.value.opacity * 100.0
-                    ));
-                    p.add(egui::Shape::convex_polygon(
-                        vec![
-                            Pos2::new(kx, cy - r),
-                            Pos2::new(kx + r, cy),
-                            Pos2::new(kx, cy + r),
-                            Pos2::new(kx - r, cy),
-                        ],
-                        col,
-                        Stroke::new(1.0_f32, Color32::BLACK),
-                    ));
                 }
-            }
-            if let Some(i) = del_idx {
-                if i < m.keys.len() {
-                    m.keys.remove(i);
-                    changed = true;
+                if let Some((fi, ki)) = fx_del {
+                    if let Some(fx) = effects.get_mut(fi) {
+                        if ki < fx.keys.len() {
+                            let at = fx.keys[ki].at;
+                            fx.remove_key(at);
+                            fx_changed = true;
+                        }
+                    }
+                } else if let Some((fi, ki, ns)) = fx_drag {
+                    if let Some(fx) = effects.get_mut(fi) {
+                        if let Some(k) = fx.keys.get_mut(ki) {
+                            k.at = Time::from_secs(ns);
+                            fx.keys.sort_by_key(|k| k.at);
+                            fx_changed = true;
+                        }
+                    }
                 }
-            } else if let Some((i, ns)) = drag_move {
-                if let Some(k) = m.keys.get_mut(i) {
-                    k.at = Time::from_secs(ns);
-                    m.keys.sort_by(|a, b| a.at.cmp(&b.at));
-                    changed = true;
-                }
-            }
 
-            // Playhead vertical line
-            let px = x_of(local.secs() as f32);
-            p.line_segment([Pos2::new(px, area_rect.top()), Pos2::new(px, area_rect.bottom())], Stroke::new(1.5_f32, PLAYHEAD));
+                // Playhead vertical line
+                let px = x_of(local.secs() as f32);
+                p.line_segment([Pos2::new(px, area_rect.top()), Pos2::new(px, area_rect.bottom())], Stroke::new(1.5_f32, PLAYHEAD));
+            });
         });
 
         if changed {
             self.edit("Edited motion keyframes", |t| {
                 if let Some(target_m) = t.motion_mut(id) {
                     *target_m = m;
+                }
+                Ok(())
+            });
+        }
+        if fx_changed {
+            self.edit("Edited effect keyframes", |t| {
+                if let Some(list) = t.effects_mut(id) {
+                    *list = effects;
                 }
                 Ok(())
             });
@@ -504,6 +599,10 @@ impl App {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 self.motion_sections(ui, id, true);
+                if self.project.timeline.effects(id).is_some_and(|l| !l.is_empty()) {
+                    ui.add_space(4.0);
+                    self.effects_sections(ui, id);
+                }
             });
         });
     }

@@ -163,6 +163,7 @@ pub fn key_at(m: &Motion, local: Time) -> Option<Motion> {
 /// from the timeline as it was when the drag began, like a trim.
 pub struct KeyDrag {
     clip: ClipId,
+    effect: Option<usize>,
     track: Track,
     /// The keyframe's time in the clip when the drag began, and now.
     from: Time,
@@ -341,7 +342,7 @@ pub struct SubOutcome {
 
 /// What a click on a sub-layer row landed on.
 enum Hit {
-    Key(ClipId, Time, Time),
+    Key(ClipId, Time, Time, Option<usize>),
     Effects(ClipId),
     Caption(usize),
 }
@@ -937,6 +938,7 @@ impl App {
                                 }
                             }
                             hits.push((bar, Hit::Effects(c.id)));
+
                         }
                     }
                     SubRow::Keys(prop) => {
@@ -964,7 +966,7 @@ impl App {
                                 };
                                 let size = if m.keys[k].ease == Ease::Hold { 4.0 } else { 5.0 };
                                 diamond(p, Pos2::new(x, cy), size, fill);
-                                hits.push((Rect::from_center_size(Pos2::new(x, cy), Vec2::new(12.0, h)), Hit::Key(c.id, at, c.start)));
+                                hits.push((Rect::from_center_size(Pos2::new(x, cy), Vec2::new(12.0, h)), Hit::Key(c.id, at, c.start, None)));
                             }
                         }
                     }
@@ -972,7 +974,7 @@ impl App {
                         for c in &clips {
                             let fx_layer = self.project.media(c.media).is_some_and(|m| retrocut_core::effects::is_layer(&m.path));
                             let effects = self.project.timeline.clip(c.id).map(|x| &x.effects).or_else(|| self.project.timeline.connected.iter().find(|x| x.id == c.id).map(|x| &x.effects));
-                            let Some(effects) = effects.filter(|e| !e.is_empty() || fx_layer) else { continue };
+                            let Some(effects) = effects.filter(|e| !e.is_empty() || fx_layer).cloned() else { continue };
                             let names: Vec<&str> = effects.iter().map(|e| retrocut_core::effects::name(&e.kind)).filter(|n| !n.is_empty()).collect();
                             let on = effects.iter().any(|e| e.on);
                             let label = match (fx_layer, names.is_empty()) {
@@ -994,6 +996,18 @@ impl App {
                                 if on { Color32::WHITE } else { Color32::from_gray(150) },
                             );
                             hits.push((bar, Hit::Effects(c.id)));
+                            if bar.width() >= 4.0 {
+                                for (index, effect) in effects.iter().enumerate() {
+                                    let cy = bar.top() + (index as f32+1.0)*bar.height()/(effects.len() as f32+1.0);
+                                    for key in &effect.keys {
+                                        if key.at < Time::ZERO || key.at > c.len { continue; }
+                                        let centre = Pos2::new(x_of(c.start+key.at),cy);
+                                        diamond(&p.with_clip_rect(bar.intersect(rows_view)),centre,4.0,accent());
+                                        let hit = Rect::from_center_size(centre,Vec2::new(12.0,h)).intersect(bar);
+                                        hits.push((hit,Hit::Key(c.id,key.at,c.start,Some(index))));
+                                    }
+                                }
+                            }
                         }
                     }
                     SubRow::Captions => {
@@ -1027,19 +1041,26 @@ impl App {
 
         // ---- the pointer ----
         let hit_at = |pos: Pos2| hits.iter().rev().find(|(r, _)| r.contains(pos) && rows_view.contains(pos)).map(|(_, h)| h);
-        if let Some(Hit::Key(..)) = ui.ctx().pointer_hover_pos().and_then(hit_at) {
+        if let Some(Hit::Key(id,at,_,effect)) = ui.ctx().pointer_hover_pos().and_then(hit_at) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            if let Some(index) = effect {
+                if let Some(fx) = self.project.timeline.effects(*id).and_then(|fx| fx.get(*index)) {
+                    if let Some(key) = fx.keys.iter().find(|k| k.at == *at) {
+                        resp.clone().on_hover_text(format!("{} · {:.0}% · {}\n{:.2}s · Drag to retime; right-click for easing or delete",fx.name(),key.amount*100.0,key.ease.name(),at.secs()));
+                    }
+                }
+            }
         }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if let Some(pos) = from.filter(|p| rows_view.contains(*p)) {
-                if let Some(Hit::Key(id, at, start)) = hit_at(pos) {
+                if let Some(Hit::Key(id, at, start, effect)) = hit_at(pos) {
                     out.claimed = true;
                     if self.clip_locked(*id) {
                         self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
                     } else if let Some(track) = self.clip_track(*id) {
                         let len = self.clips_on(track).iter().find(|c| c.id == *id).map_or(Time::ZERO, |c| c.len);
-                        self.tracks.key_drag = Some(KeyDrag { clip: *id, track, from: *at, now: *at, clip_start: *start, clip_len: len, start_x: pos.x, snapshot: self.project.timeline.clone() });
+                        self.tracks.key_drag = Some(KeyDrag { clip: *id, effect:*effect, track, from: *at, now: *at, clip_start: *start, clip_len: len, start_x: pos.x, snapshot: self.project.timeline.clone() });
                         self.click_clip(Some(*id), false);
                     }
                 } else if layout.sub_at(pos.y - rows_top).is_some() {
@@ -1056,6 +1077,13 @@ impl App {
                     let mut at = raw.secs();
                     if snapping {
                         let mut points = tracks::snap_points(&drag.snapshot, Some(self.playhead), None);
+                        for c in self.clips_on(drag.track) {
+                            if let Some(fx) = drag.snapshot.effects(c.id) {
+                                for (index,effect) in fx.iter().enumerate() {
+                                    points.extend(effect.keys.iter().filter(|k| c.id != drag.clip || Some(index) != drag.effect || k.at != drag.from).map(|k| (c.start+k.at).secs()));
+                                }
+                            }
+                        }
                         // Other diamonds on the same track.
                         for c in self.clips_on(drag.track) {
                             if let Some(m) = drag.snapshot.motion(c.id) {
@@ -1068,12 +1096,22 @@ impl App {
                         }
                     }
                     let local = Time::from_secs(at - drag.clip_start.secs()).max(Time::ZERO).min(drag.clip_len);
-                    let moved = drag.snapshot.motion(drag.clip).and_then(|m| retime_key(m, drag.from, local));
-                    if let Some(m) = moved {
-                        let mut next = drag.snapshot.clone();
-                        if let Some(slot) = next.motion_mut(drag.clip) {
-                            *slot = m;
-                        }
+                    let mut next = drag.snapshot.clone();
+                    let moved = if let Some(index) = drag.effect {
+                        next.effects_mut(drag.clip).and_then(|fx| fx.get_mut(index)).is_some_and(|effect| {
+                            let key = effect.keys.iter().find(|k| k.at == drag.from).copied();
+                            let collision = effect.keys.iter().any(|k| k.at != drag.from && (k.at-local).secs().abs()<SAME);
+                            if let Some(key) = key.filter(|_| !collision) {
+                                effect.keys.retain(|k| k.at != drag.from);
+                                effect.set_key(local,key.amount,key.ease);
+                                true
+                            } else { false }
+                        })
+                    } else if let Some(m) = drag.snapshot.motion(drag.clip).and_then(|m| retime_key(m, drag.from, local)) {
+                        *next.motion_mut(drag.clip).unwrap() = m;
+                        true
+                    } else { false };
+                    if moved {
                         self.project.timeline = next;
                         self.rev += 1;
                         self.status = format!("Keyframe {:+.2}s", (local - drag.from).secs());
@@ -1093,7 +1131,7 @@ impl App {
         let clicked = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.double_clicked()).filter(|p| rows_view.contains(*p));
         if let Some(pos) = clicked {
             match hit_at(pos) {
-                Some(Hit::Key(id, at, start)) => {
+                Some(Hit::Key(id, at, start, _)) => {
                     out.claimed = true;
                     self.click_clip(Some(*id), false);
                     self.t.selected = None;
@@ -1133,8 +1171,8 @@ impl App {
             }
         }
         if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()).filter(|p| rows_view.contains(*p)) {
-            if let Some(Hit::Key(id, at, _)) = hit_at(pos) {
-                out.menu = Some(MenuTarget::Keyframe(*id, *at));
+            if let Some(Hit::Key(id, at, _, effect)) = hit_at(pos) {
+                out.menu = Some(match effect { Some(index) => MenuTarget::EffectKeyframe(*id,*index,*at), None => MenuTarget::Keyframe(*id,*at) });
             }
         }
 

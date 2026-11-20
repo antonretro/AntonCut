@@ -33,6 +33,12 @@ pub struct State {
     pub view_width: f32,
     pub show: bool,
     renaming: Option<(GroupId, String)>,
+    /// Focus mode: the section opened on its own (double-click it). The
+    /// timeline zooms to it, dims the rest, and shows its start and end
+    /// lines, which can be dragged to make it shorter or longer.
+    pub focus: Option<GroupId>,
+    /// While a focus line is dragged: is it the end line, and how far (s).
+    pub focus_drag: Option<(bool, f64)>,
 }
 
 /// Seconds of silence kept after a section's voice before the next one.

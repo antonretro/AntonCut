@@ -11,3 +11,5 @@ retrocut-core = { path = "../retrocut-core" }
 retrocut-media = { path = "../retrocut-media" }
 cpal = "0.15"
 serde_json.workspace = true
+png = "0.18"
+tempfile = "3"

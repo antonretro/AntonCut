@@ -59,19 +59,23 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("search_library", "Footage in the linked library folders, newest first. Query matches folder and file names.", &["query?:string", "limit?:number"]),
     ("import_media", "Import video, audio or image files into the project. Returns their media ids.", &["paths:array"]),
     ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
+    ("add_avatar", "Add a built-in avatar at timeline time at. x/y are fractional frame coordinates and scale is relative to frame height. speech accepts consecutive start/end pairs in seconds relative to the avatar, so different characters can respond to different lines in a shared transcript. Eyes: Friendly, Relaxed, Creepy Stare. Expression: smile or neutral.", &["look:string", "at:number", "duration?:number", "x?:number", "y?:number", "scale?:number", "eyes?:string", "expression?:string", "flip?:boolean", "speak?:boolean", "speech?:numbers"]),
     ("append_clip", "Add media to the main storyline. At the end, or at `index`. Optional source range.", &["media_id:number", "index?:number", "source_in?:number", "duration?:number"]),
-    ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover). linked=true locks it to the clip's picture: it is trimmed and split with it (for voice recorded with the clip).", &["media_id:number", "at:number", "source_in?:number", "duration?:number", "linked?:boolean"]),
+    ("connect_clip", "Attach media at a timeline time: video above the storyline (b-roll), audio below (music, voiceover). lane sets the track row (1 = V2, 2 = V3..., -1 = A2, -2 = A3...). linked=true locks it to the clip's picture: it is trimmed and split with it (for voice recorded with the clip).", &["media_id:number", "at:number", "source_in?:number", "duration?:number", "lane?:number", "linked?:boolean"]),
     ("list_transition_kinds", "Every transition look, by id and name, grouped (dissolves, pushes and slides, wipes, shapes, blinds, zooms).", &[]),
     ("add_transition", "Put a transition on a cut: the cut after `after_clip_id`, or the cut nearest time `at`. kind defaults to \"fade\" (cross dissolve), duration to 1 s. It is centred on the cut; the timeline keeps its length. audio=false leaves the sound as a hard cut.", &["after_clip_id?:number", "at?:number", "kind?:string", "duration?:number", "audio?:boolean"]),
     ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
     ("list_title_presets", "Ready-made title looks (basic, big, lower third, Top 10 number, boxed, chapter card, subscribe, retro pixel, typewriter) and the fonts installed for titles.", &[]),
-    ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line.", &["text:string", "at:number", "duration?:number", "preset?:string"]),
-    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "impact?:string", "impact_travel?:number", "impact_secs?:number", "impact_bounce?:number", "duration?:number", "at?:number"]),
+    ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line. lane is the title layer row (1 = T1, 2 = T2...; default packs automatically).", &["text:string", "at:number", "duration?:number", "preset?:string", "lane?:number"]),
+    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side. lane moves it to title layer T1, T2... (1, 2...).", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "impact?:string", "impact_travel?:number", "impact_secs?:number", "impact_bounce?:number", "duration?:number", "at?:number", "lane?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
-    ("set_look", "Colour grade and retro look of a video clip (storyline or connected); the viewer and export both show it. Only the values given change. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
+    ("set_look", "Colour grade and retro look of one or more video clips (storyline or connected); the viewer and export both show it. Only the values given change. Pass clip_id, clip_ids (array), or all=true. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
-    ("add_effect", "Add an effect to the end of a video clip's effect list (storyline or connected). effect is an id or name from list_effects, e.g. crt, glitch, blur, \"Soft glow\". amount 0..1 (how strong; each effect has its own usual strength). The viewer and export both show it; effects run in list order after the look.", &["clip_id:number", "effect:string", "amount?:number"]),
-    ("set_sound", "A clip's sound (storyline or connected): volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
+    ("add_effect", "Add an effect to the end of one or more video clips' effect lists (storyline or connected). Pass clip_id or clip_ids (array). effect is an id or name from list_effects, e.g. crt, glitch, blur, \"Soft glow\". amount 0..1 (how strong; each effect has its own usual strength). The viewer and export both show it; effects run in list order after the look.", &["clip_id?:number", "clip_ids?:numbers", "effect:string", "amount?:number"]),
+    ("stabilize_clip", "Stabilize a real video clip by making a new source copy and replacing only that clip. Original remains available through Undo. Two-pass analysis by default; quick uses single-pass deshake. smoothing 1..120 frames, shakiness 1..10, accuracy 1..15, auto_zoom hides moving edges. Can take several minutes; preview and export both use the result.", &["clip_id:number", "smoothing?:number", "shakiness?:number", "accuracy?:number", "auto_zoom?:boolean", "quick?:boolean"]),
+    ("edit_effect", "Change an effect by name or index. amount 0..1, on toggles it. key_at adds/updates a clip-local strength keyframe; ease: linear, ease in, ease out, ease in out, hold, or bezier [x1,y1,x2,y2]. remove_key_at deletes a nearby key; clear_keys freezes the strength. Keyframes use a wet/dry blend. Special compositing and timing effects cannot be keyframed.", &["clip_id:number", "effect?:string", "index?:number", "amount?:number", "on?:boolean", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
+    ("remove_effect", "Remove an effect from a video clip (by effect id/name, index, or all=true to clear all effects on that clip).", &["clip_id:number", "effect?:string", "index?:number", "all?:boolean"]),
+    ("set_sound", "One or more clips' sound (storyline or connected): pass clip_id, clip_ids (array), or all=true. volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
     ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo. master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
@@ -84,14 +88,14 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("ungroup", "Remove a section label. Its clips stay.", &["group_id:number"]),
     ("delete_group", "Delete a section and every clip in it. Later clips close up.", &["group_id:number"]),
     ("split_at", "Cut the storyline clip at a timeline time.", &["time:number"]),
-    ("trim_clip", "Trim a storyline clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Later clips close up.", &["clip_id:number", "start_delta?:number", "end_delta?:number"]),
-    ("delete_clip", "Delete a clip. Later clips close the space.", &["clip_id:number"]),
-    ("move_clip", "Move a storyline clip to a new position (0 = first).", &["clip_id:number", "index:number"]),
+    ("trim_clip", "Trim a storyline or connected clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Storyline clips ripple later clips; connected clips trim in place.", &["clip_id:number", "start_delta?:number", "end_delta?:number"]),
+    ("delete_clip", "Delete one or more clips (pass clip_id or clip_ids array). Later storyline clips close the space.", &["clip_id?:number", "clip_ids?:numbers"]),
+    ("move_clip", "Move a storyline clip to a new position (0 = first), or move a connected clip to timeline time `at` and/or track `lane` (1 = V2, 2 = V3..., -1 = A2...).", &["clip_id:number", "index?:number", "at?:number", "lane?:number"]),
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
     ("set_backdrop", "What shows behind footage that doesn't fill the frame: a picture (path), or kind \"anton-retro\" (the moving pattern) or \"blurred-clip\" (the clip itself, blurred). Leave both out to clear it.", &["path?:string", "kind?:string"]),
     ("add_background", "Add a built-in background to the end of the storyline (or above the storyline at time `at`). kind: anton-retro (the moving antonretro.com pattern; size 400-3000, default 1200), one of the abstract moving looks aurora (warm flowing gradient), glass (teal and blue flowing gradient), orbs (glowing balls on dark), ribbons (neon wave bands), prism (turning wireframe shape) or dotwave (rolling field of dots), which fit any format and repeat seamlessly every 24 s, or black, white, red (Anton Retro red), or colour with colour=#RRGGBB. duration defaults to 10 s and can be anything. Returns the clip id and media id.", &["kind:string", "colour?:string", "size?:number", "duration?:number", "at?:number"]),
     ("list_scripts", "The Scripts tab: built-in one-click scripts (Intro fade, Outro fade, Short infinite loop, Music under voice ...) and the user's own, with what each does.", &[]),
-    ("run_script", "Run a script from list_scripts on the whole project, by id or name, e.g. intro_fade (0.5 s black, picture fades in, music at 0.25 s, voice at 0.5 s). impact_entrance works on title_ids, or the titles showing at time `at`. One undo step.", &["name:string", "title_ids?:numbers", "at?:number"]),
+    ("run_script", "Run a script from list_scripts on the whole project, by id or name, e.g. intro_fade (0.5 s black, picture fades in, music at 0.25 s, voice at 0.5 s). impact_entrance works on title_ids, or the titles showing at time `at`. One undo step.", &["name:string", "title_ids?:numbers", "clip_ids?:numbers", "at?:number"]),
     ("save_script", "Save a new script for the Scripts tab. steps: a list of {\"script\": id} or {\"tool\": name, \"args\": {...}} using these tools; avoid ids that differ between projects. Ask the user before saving.", &["name:string", "about?:string", "steps:array"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
@@ -102,7 +106,12 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
-    ("render_frame", "Render the finished frame at a time to a PNG and return it, to check an edit by eye.", &["time:number", "path?:string"]),
+    ("render_frame", "Render the finished frame at a time (`time` in seconds, or exact `frame` number) to a PNG and return it, to check an edit by eye. full=true renders at native project resolution instead of half size.", &["time?:number", "frame?:number", "path?:string", "full?:boolean"]),
+    ("viewer_control", "Inspect or control the open AntonCut window: read its active project, playhead time/frame, selected clips/title, and preview quality, or seek to `time` (seconds) or exact `frame`, toggle `play` (true/false), switch preview `quality` (\"fast\", \"high\" / \"720p\", \"full\" / \"1080p\"), or trigger `undo` / `redo`.", &["time?:number", "frame?:number", "play?:boolean", "quality?:string", "undo?:boolean", "redo?:boolean"]),
+    ("add_marker", "Add a timeline marker / chapter at `at` seconds (or `frame`). color is 0..5. Returns the marker id and YouTube chapter list.", &["at?:number", "frame?:number", "name:string", "color?:number"]),
+    ("remove_marker", "Remove a timeline marker by `marker_id`, or `all=true` to clear all markers.", &["marker_id?:number", "all?:boolean"]),
+    ("export_chapters", "Return the timeline's markers formatted as YouTube chapter timestamps (`0:00 Intro`).", &[]),
+    ("create_graphic", "Generate a custom transparent PNG graphic/banner (or run a custom Pillow/Python drawing `script` that writes to `OUT_PATH`), import it into the project, and optionally place it as an overlay at timeline time `at` with an entrance animation (`preset`: \"Slide in from left\", \"Pop in\", \"Fade in\", \"Top left\", \"Bottom left\", etc.). Built-in styles (`style`): \"metacritic\" (Critics badge + Players badge + title + subtitle), \"switch_banner\" (Nintendo Switch red/white lower third with rank badge), \"pill_banner\" (glass pill banner with accent stripe). Or pass `script` (Python/Pillow code using `OUT_PATH`, `WIDTH`, `HEIGHT`) so Claude/ChatGPT can design any custom graphic from scratch!", &["name?:string", "style?:string", "title?:string", "subtitle?:string", "rank?:string", "critics?:string", "players?:string", "accent?:string", "script?:string", "at?:number", "duration?:number", "lane?:number", "preset?:string", "x?:number", "y?:number", "scale?:number"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: the fastest this PC has by default (the graphics card's), or \"x264\" for the processor's.", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
 ];
@@ -149,6 +158,92 @@ pub fn run() {
     server.tell_windows("bye");
 }
 
+/// Run a single MCP tool from the command line (`AntonCut --cli <tool> [json]`,
+/// `AntonCut --cli --project <file.acproj> <tool> [json]`, or `AntonCut --tools`).
+/// Automatically syncs with the open AntonCut window if the project is open there.
+pub fn run_cli(args: Vec<String>) -> i32 {
+    retrocut_playback::export::clean_leftovers();
+    let mut server = Server::new(Registry::real());
+    server.client = std::env::var("ANTONCUT_AI").unwrap_or_else(|_| "claude-code".into());
+    let mut idx = 0;
+    let mut tool_name: Option<String> = None;
+    let mut json_arg: Option<String> = None;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--tools" => {
+                let list: Vec<Value> = TOOLS.iter().map(schema).collect();
+                println!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
+                return 0;
+            }
+            "--cli" | "--call" => {
+                idx += 1;
+            }
+            "--project" | "-p" if idx + 1 < args.len() => {
+                server.path = Some(PathBuf::from(&args[idx + 1]));
+                idx += 2;
+            }
+            "--ai" if idx + 1 < args.len() => {
+                server.client = args[idx + 1].clone();
+                idx += 2;
+            }
+            s if tool_name.is_none() => {
+                tool_name = Some(s.to_string());
+                idx += 1;
+            }
+            s if json_arg.is_none() => {
+                json_arg = Some(s.to_string());
+                idx += 1;
+            }
+            _ => {
+                idx += 1;
+            }
+        }
+    }
+    let Some(name) = tool_name else {
+        let names: Vec<&str> = TOOLS.iter().map(|t| t.0).collect();
+        eprintln!("Usage: AntonCut --cli [--project <file.acproj>] <tool> ['{{\"arg\":val}}']\n       AntonCut --tools\nAvailable tools ({}): {}", names.len(), names.join(", "));
+        return 2;
+    };
+    let parsed_args: Value = match json_arg.as_deref() {
+        None | Some("") => json!({}),
+        Some(raw) => match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("Invalid JSON arguments for {name}: {e}");
+                return 2;
+            }
+        },
+    };
+    if let Some(p) = server.path.clone() {
+        if server.windows.owner_of(&p).is_none() {
+            if let Ok(proj) = Project::load(&p) {
+                server.project = proj;
+                server.stamp = modified(&p);
+            }
+        }
+    }
+    match server.call_synced(&name, &parsed_args) {
+        Ok(content) => {
+            if let Some(arr) = content.as_array() {
+                for item in arr {
+                    if let Some(t) = item["text"].as_str() {
+                        println!("{t}");
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(item).unwrap_or_default());
+                    }
+                }
+            } else {
+                println!("{}", serde_json::to_string_pretty(&content).unwrap_or_default());
+            }
+            0
+        }
+        Err(why) => {
+            eprintln!("Error: {why}");
+            1
+        }
+    }
+}
+
 fn schema(tool: &(&str, &str, &[&str])) -> Value {
     let (mut props, mut required) = (serde_json::Map::new(), Vec::new());
     for arg in tool.2 {
@@ -188,6 +283,25 @@ fn id(args: &Value, key: &str) -> Result<u64, String> {
     args[key].as_u64().ok_or_else(|| format!("`{key}` (a whole number) is required"))
 }
 
+/// Accepts either `clip_ids: [1, 2, ...]` or `clip_id: 1`, deduplicating while
+/// preserving order.
+fn target_clip_ids(args: &Value) -> Result<Vec<u64>, String> {
+    if let Some(arr) = args["clip_ids"].as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            let cid = v.as_u64().ok_or_else(|| "`clip_ids` must be an array of whole numbers".to_string())?;
+            if !out.contains(&cid) {
+                out.push(cid);
+            }
+        }
+        if out.is_empty() {
+            return Err("`clip_ids` must not be empty".into());
+        }
+        return Ok(out);
+    }
+    Ok(vec![id(args, "clip_id")?])
+}
+
 fn string(args: &Value, key: &str) -> Result<String, String> {
     args[key].as_str().map(str::to_string).ok_or_else(|| format!("`{key}` (text) is required"))
 }
@@ -200,8 +314,138 @@ fn secs(t: Time) -> f64 {
 fn effects_json(effects: &[retrocut_core::Effect]) -> Value {
     effects
         .iter()
-        .map(|e| json!({ "effect": e.kind, "name": e.name(), "amount": (e.amount * 100.0).round() / 100.0, "on": e.on }))
+        .map(|e| json!({ "effect": e.kind, "name": e.name(), "amount": (e.amount * 100.0).round() / 100.0, "on": e.on, "keys": e.keys.iter().map(|k| json!({"at": k.at.secs(), "amount": k.amount, "ease": k.ease})).collect::<Vec<_>>() }))
         .collect()
+}
+
+/// Builds the Python/Pillow script for `create_graphic`: either runs a custom
+/// AI-written drawing script (with `OUT_PATH`, `WIDTH`, `HEIGHT`, `ARGS` defined),
+/// or draws one of the built-in broadcast templates (`metacritic`, `switch_banner`,
+/// `pill_banner`).
+pub(crate) fn build_graphic_python(a: &Value, out_png: &Path, (w, h): (u32, u32)) -> String {
+    let out_str = out_png.to_string_lossy().replace('\\', "/");
+    let args_json = serde_json::to_string(a).unwrap_or_else(|_| "{}".into());
+    let header = format!(
+        "import json\nfrom PIL import Image, ImageDraw, ImageFont, ImageFilter\n\
+         OUT_PATH = {out_str:?}\nWIDTH = {w}\nHEIGHT = {h}\nARGS = json.loads({args_json:?})\n"
+    );
+    if let Some(custom) = a["script"].as_str().filter(|s| !s.trim().is_empty()) {
+        return format!("{header}\n{custom}\n");
+    }
+    let body = r##"
+def load_font(names, size):
+    for n in names:
+        for p in [f"C:/Windows/Fonts/{n}", f"C:/Users/Anthony/AppData/Local/Microsoft/Windows/Fonts/{n}"]:
+            try:
+                return ImageFont.truetype(p, int(size))
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+def hex_rgb(s, default=(230, 0, 18)):
+    if not s:
+        return default
+    s = s.lstrip('#')
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except Exception:
+            pass
+    return default
+
+img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+shadow = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+sdraw = ImageDraw.Draw(shadow)
+draw = ImageDraw.Draw(img)
+
+style = (ARGS.get("style") or "switch_banner").lower()
+title = ARGS.get("title") or ARGS.get("name") or "NINTENDO SWITCH"
+subtitle = ARGS.get("subtitle") or ""
+rank = ARGS.get("rank") or ""
+critics = str(ARGS.get("critics") or "")
+players = str(ARGS.get("players") or "")
+accent = hex_rgb(ARGS.get("accent"), (230, 0, 18))
+
+f_title = load_font(["LEMONMILK-Bold.otf", "Poppins-Black.ttf", "arialbd.ttf", "segoeuib.ttf"], HEIGHT * 0.044)
+f_sub = load_font(["OpenSans-ExtraBold.ttf", "segoeuib.ttf", "arialbd.ttf"], HEIGHT * 0.025)
+f_rank = load_font(["LEMONMILK-BoldItalic.otf", "LEMONMILK-Bold.otf", "arialbd.ttf"], HEIGHT * 0.055)
+f_score = load_font(["LEMONMILK-Bold.otf", "arialbd.ttf"], HEIGHT * 0.036)
+f_label = load_font(["segoeuib.ttf", "arialbd.ttf"], HEIGHT * 0.017)
+
+bx = int(WIDTH * 0.05)
+by = int(HEIGHT * 0.77)
+bh = int(HEIGHT * 0.13)
+pad_x = 34
+
+tb_t = draw.textbbox((0, 0), title, font=f_title)
+th_t = tb_t[3] - tb_t[1]
+tw_t = tb_t[2] - tb_t[0]
+tb_s = draw.textbbox((0, 0), subtitle, font=f_sub) if subtitle else (0, 0, 0, 0)
+th_s = (tb_s[3] - tb_s[1]) if subtitle else 0
+tw_s = (tb_s[2] - tb_s[0]) if subtitle else 0
+text_w = max(tw_t, tw_s)
+
+if rank:
+    rb = draw.textbbox((0, 0), rank, font=f_rank)
+    rw = max(int(bh * 1.05), (rb[2] - rb[0]) + 48)
+else:
+    rw = 14
+
+badges_n = (1 if critics else 0) + (1 if players else 0)
+badge_gap = 14
+badge_w = int(HEIGHT * 0.115)
+badges_total_w = (badges_n * badge_w + (badges_n - 1) * badge_gap + pad_x) if badges_n > 0 else 0
+bw = rw + pad_x + text_w + pad_x + badges_total_w
+
+sdraw.rounded_rectangle([bx + 6, by + 10, bx + bw + 6, by + bh + 10], radius=22, fill=(0, 0, 0, 165))
+shadow = shadow.filter(ImageFilter.GaussianBlur(12))
+img = Image.alpha_composite(img, shadow)
+draw = ImageDraw.Draw(img)
+
+draw.rounded_rectangle([bx, by, bx + bw, by + bh], radius=22, fill=(18, 20, 28, 238), outline=(255, 255, 255, 45), width=2)
+
+if rank:
+    draw.rounded_rectangle([bx, by, bx + rw, by + bh], radius=22, fill=(*accent, 255))
+    draw.rectangle([bx + rw - 22, by, bx + rw, by + bh], fill=(*accent, 255))
+    rb = draw.textbbox((0, 0), rank, font=f_rank)
+    rx_txt = bx + (rw - (rb[2] - rb[0])) / 2 - rb[0]
+    ry_txt = by + (bh - (rb[3] - rb[1])) / 2 - rb[1]
+    draw.text((rx_txt, ry_txt), rank, font=f_rank, fill=(255, 255, 255, 255))
+else:
+    draw.rounded_rectangle([bx, by, bx + rw, by + bh], radius=7, fill=(*accent, 255))
+
+tx = bx + rw + pad_x
+if subtitle:
+    line_gap = int(bh * 0.10)
+    block_h = th_t + line_gap + th_s
+    top_y = by + (bh - block_h) / 2
+    draw.text((tx - tb_t[0], top_y - tb_t[1]), title, font=f_title, fill=(255, 255, 255, 255))
+    draw.text((tx - tb_s[0], top_y + th_t + line_gap - tb_s[1]), subtitle, font=f_sub, fill=(200, 210, 228, 255))
+else:
+    draw.text((tx - tb_t[0], by + (bh - th_t) / 2 - tb_t[1]), title, font=f_title, fill=(255, 255, 255, 255))
+
+rx = bx + bw - pad_x
+for (label_txt, val, col) in [("PLAYERS", players, (46, 184, 114)), ("CRITICS", critics, (255, 204, 51))]:
+    if not val:
+        continue
+    cw = badge_w
+    ch = int(bh * 0.76)
+    cx = rx - cw
+    cy = by + (bh - ch) // 2
+    draw.rounded_rectangle([cx, cy, cx + cw, cy + ch], radius=14, fill=(*col, 245))
+    vb = draw.textbbox((0, 0), val, font=f_score)
+    lb = draw.textbbox((0, 0), label_txt, font=f_label)
+    vh = vb[3] - vb[1]
+    lh = lb[3] - lb[1]
+    bgap = int(ch * 0.11)
+    btop = cy + (ch - (vh + bgap + lh)) / 2
+    draw.text((cx + (cw - (vb[2] - vb[0])) / 2 - vb[0], btop - vb[1]), val, font=f_score, fill=(18, 20, 24, 255))
+    draw.text((cx + (cw - (lb[2] - lb[0])) / 2 - lb[0], btop + vh + bgap - lb[1]), label_txt, font=f_label, fill=(18, 20, 24, 220))
+    rx = cx - badge_gap
+
+img.save(OUT_PATH, "PNG")
+"##;
+    format!("{header}\n{body}\n")
 }
 
 /// An effect's id from its id or name ("crt", "CRT TV", "soft glow").
@@ -290,9 +534,19 @@ impl Server {
     }
 
     /// Before a tool runs: take the project from the window that has it
-    /// open, or read the file again if something else changed it.
+    /// open, or read the file again if something else changed it. If no project
+    /// path was chosen yet, attach to the active project in the open window.
     fn sync(&mut self) -> Result<(), String> {
         self.window = None;
+        if self.path.is_none() {
+            if let Some(w) = self.windows.windows().into_iter().next() {
+                if let Ok(st) = w.ask(json!({ "op": "state", "path": "", "ai": self.client }), crate::instances::SHORT) {
+                    if let Some(p) = st["path"].as_str().filter(|s| !s.is_empty()) {
+                        self.path = Some(PathBuf::from(p));
+                    }
+                }
+            }
+        }
         let Some(path) = self.path.clone() else { return Ok(()) };
         if let Some(window) = self.windows.owner_of(&path) {
             let got = window.ask(json!({ "op": "get", "path": path, "ai": self.client, "label": self.label }), LONG).map_err(|e| format!("The project is open in AntonCut, but {e}. Try again in a moment."))?;
@@ -389,7 +643,7 @@ impl Server {
                 let start = tl.connected_start(c)?;
                 let mut v = json!({ "clip_id": c.id, "name": c.name, "media_id": c.media, "attached_to": c.anchor,
                              "start": secs(start), "end": secs(start + c.duration), "source_in": secs(c.source_in),
-                             "layer": if retrocut_core::timeline::is_picture_lane(c.lane) { "video above" } else { "audio below" }, "linked": c.linked });
+                             "lane": c.lane, "layer": if retrocut_core::timeline::is_picture_lane(c.lane) { "video above" } else { "audio below" }, "linked": c.linked });
                 if !c.grade.is_neutral() {
                     v["look"] = serde_json::to_value(&c.grade).unwrap_or_default();
                 }
@@ -424,11 +678,16 @@ impl Server {
             .iter()
             .filter_map(|t| {
                 let start = tl.title_start(t)?;
-                Some(json!({ "title_id": t.id, "text": t.text, "start": secs(start), "end": secs(start + t.duration), "font": t.look.font,
+                Some(json!({ "title_id": t.id, "text": t.text, "start": secs(start), "end": secs(start + t.duration), "lane": t.lane, "font": t.look.font,
                              "size": (t.look.size * 1000.0).round() / 10.0, "animation": t.look.anim.name() }))
             })
             .collect();
-        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups, "transitions": transitions, "titles": titles })
+        let markers: Vec<Value> = tl
+            .markers
+            .iter()
+            .map(|m| json!({ "marker_id": m.id, "at": secs(m.at), "name": m.name, "color": m.color }))
+            .collect();
+        json!({ "duration": secs(tl.duration()), "storyline": clips, "connected": connected, "sections": groups, "transitions": transitions, "titles": titles, "markers": markers })
     }
 
     fn captions(&self) -> Value {
@@ -664,6 +923,69 @@ impl Server {
                 text(json!(done))
             }
             "list_timeline" => text(self.timeline()),
+            "add_avatar" => {
+                use retrocut_core::avatars::{Expression, Eyes, Look};
+                let choice = string(a, "look")?;
+                let look = Look::CHARACTERS.iter().flat_map(|family| {
+                    std::iter::once(family).chain(family.styles())
+                }).copied().find(|look| {
+                    look.name().eq_ignore_ascii_case(&choice)
+                        || serde_json::to_value(look).ok().and_then(|v| v.as_str().map(str::to_owned))
+                            .is_some_and(|s| s.eq_ignore_ascii_case(&choice))
+                }).ok_or("unknown avatar look")?;
+                let at = Time::from_secs(num(a, "at")?);
+                let end = self.project.timeline.duration();
+                if at < Time::ZERO || at >= end {
+                    return Err("avatar start must fall within the timeline".into());
+                }
+                let duration = a["duration"].as_f64().map(Time::from_secs)
+                    .unwrap_or(Time::from_secs(5.0)).min(end - at);
+                if duration <= Time::ZERO {
+                    return Err("avatar duration must be positive".into());
+                }
+                let eyes = if let Some(name) = a["eyes"].as_str() {
+                    Eyes::ALL.into_iter().find(|eyes| eyes.name().eq_ignore_ascii_case(name))
+                        .ok_or("unknown eye style")?
+                } else {
+                    Eyes::Friendly
+                };
+                let expression = match a["expression"].as_str().unwrap_or("smile").to_ascii_lowercase().as_str() {
+                    "smile" => Expression::Smile,
+                    "neutral" => Expression::Neutral,
+                    _ => return Err("unknown expression: use smile or neutral".into()),
+                };
+                let mut windows = Vec::new();
+                if let Some(cues) = a["speech"].as_array() {
+                    for pair in cues.chunks(2) {
+                        let [start, stop] = pair else { return Err("speech needs start/end pairs".into()) };
+                        let start = Time::from_secs(start.as_f64().ok_or("speech needs seconds")?);
+                        let stop = Time::from_secs(stop.as_f64().ok_or("speech needs seconds")?);
+                        if start < Time::ZERO || stop <= start || stop > duration {
+                            return Err("speech window falls outside the avatar clip".into());
+                        }
+                        windows.push([start, stop]);
+                    }
+                }
+                let id = self.edit(|timeline| {
+                    let id = timeline.add_avatar(at, look)?;
+                    let mut clip = timeline.avatars.last().expect("added avatar").clone();
+                    clip.duration = duration;
+                    clip.position = [
+                        a["x"].as_f64().unwrap_or(f64::from(clip.position[0])).clamp(0.0, 1.0) as f32,
+                        a["y"].as_f64().unwrap_or(f64::from(clip.position[1])).clamp(0.0, 1.0) as f32,
+                    ];
+                    clip.scale = a["scale"].as_f64().unwrap_or(f64::from(clip.scale)).clamp(0.08, 1.25) as f32;
+                    clip.flip = a["flip"].as_bool().unwrap_or(false);
+                    clip.speak = a["speak"].as_bool().unwrap_or(true);
+                    clip.speech_windows = windows;
+                    clip.eyes = eyes;
+                    clip.expression = expression;
+                    timeline.update_avatar(clip, at)?;
+                    Ok(id)
+                })?;
+                self.changed(format!("Added avatar {}", look.name()))?;
+                text(json!({ "avatar_id": id, "look": look.name() }))
+            }
             "append_clip" | "connect_clip" => {
                 let m = self.project.media(id(a, "media_id")?).cloned().ok_or("no media with that id (see project_info)")?;
                 let source_in = Time::from_secs(a["source_in"].as_f64().unwrap_or(0.0));
@@ -681,7 +1003,8 @@ impl Server {
                 } else {
                     let at = Time::from_secs(num(a, "at")?);
                     let span = self.project.timeline.span_at(at).ok_or("no storyline clip at that time to attach to")?;
-                    let lane = if m.has_video { 1 } else { -1 };
+                    let default_lane = if m.has_video { 1 } else { -1 };
+                    let lane = a["lane"].as_i64().map(|l| l as i32).filter(|&l| l != 0).unwrap_or(default_lane);
                     let linked = a["linked"].as_bool().unwrap_or(false);
                     self.edit(|t| {
                         let id = t.connect(span.id, at - span.start, m.id, &m.name, source_in, duration, lane)?;
@@ -718,25 +1041,57 @@ impl Server {
             "trim_clip" => {
                 let clip = id(a, "clip_id")?;
                 let (front, back) = (a["start_delta"].as_f64().unwrap_or(0.0), a["end_delta"].as_f64().unwrap_or(0.0));
+                let is_conn = self.project.timeline.connected.iter().any(|c| c.id == clip);
+                let max_len = self.project.timeline.connected.iter().find(|c| c.id == clip)
+                    .and_then(|c| self.project.media(c.media))
+                    .map(|m| if m.still || retrocut_media::background::is_generated(&m.path) || retrocut_core::effects::is_layer(&m.path) { Time::from_secs(24.0 * 3600.0) } else { m.duration })
+                    .unwrap_or(Time::from_secs(24.0 * 3600.0));
                 self.edit(|t| {
-                    if front != 0.0 {
-                        t.trim_start(clip, Time::from_secs(front))?;
-                    }
-                    if back != 0.0 {
-                        t.trim_end(clip, Time::from_secs(back))?;
+                    if is_conn {
+                        if front != 0.0 {
+                            t.trim_connected_start(clip, Time::from_secs(front))?;
+                        }
+                        if back != 0.0 {
+                            t.trim_connected_end(clip, Time::from_secs(back), max_len)?;
+                        }
+                    } else {
+                        if front != 0.0 {
+                            t.trim_start(clip, Time::from_secs(front))?;
+                        }
+                        if back != 0.0 {
+                            t.trim_end(clip, Time::from_secs(back))?;
+                        }
                     }
                     Ok(())
                 })?;
                 self.changed("Trimmed")
             }
             "delete_clip" => {
-                let clip = id(a, "clip_id")?;
-                self.edit(|t| t.remove(clip).map(|_| ()).or_else(|_| t.remove_connected(clip).map(|_| ())))?;
-                self.changed("Deleted")
+                let ids = target_clip_ids(a)?;
+                self.edit(|t| {
+                    for clip in &ids {
+                        t.remove(*clip).map(|_| ()).or_else(|_| t.remove_connected(*clip).map(|_| ()))?;
+                    }
+                    Ok(())
+                })?;
+                if ids.len() == 1 {
+                    self.changed("Deleted")
+                } else {
+                    self.changed(format!("Deleted {} clip(s)", ids.len()))
+                }
             }
             "move_clip" => {
-                let (clip, index) = (id(a, "clip_id")?, id(a, "index")? as usize);
-                self.edit(|t| t.move_clip(clip, index))?;
+                let clip = id(a, "clip_id")?;
+                let is_conn = self.project.timeline.connected.iter().any(|c| c.id == clip);
+                if is_conn {
+                    let cur_start = self.project.timeline.connected.iter().find(|c| c.id == clip).and_then(|c| self.project.timeline.connected_start(c)).ok_or("no such connected clip")?;
+                    let at = a["at"].as_f64().map(Time::from_secs).unwrap_or(cur_start);
+                    let lane = a["lane"].as_i64().map(|l| l as i32);
+                    self.edit(|t| t.move_connected(clip, at, lane))?;
+                } else {
+                    let index = id(a, "index")? as usize;
+                    self.edit(|t| t.move_clip(clip, index))?;
+                }
                 self.changed("Moved")
             }
             "set_format" => {
@@ -760,20 +1115,30 @@ impl Server {
             }
             "render_frame" => {
                 let plan = retrocut_playback::plan(&self.project);
-                let t = Time::from_secs(num(a, "time")?).min(plan.duration - plan.frame()).max(Time::ZERO);
+                let f = self.project.format();
+                let raw_t = if let Some(fr) = a["frame"].as_i64() {
+                    Time::from_frames(fr.max(0), f.fps_num.max(1) as i64, f.fps_den.max(1) as i64)
+                } else {
+                    Time::from_secs(num(a, "time")?)
+                };
+                let t = raw_t.min(plan.duration - plan.frame()).max(Time::ZERO);
                 // One frame, keeping its place inside any transition.
                 let one = plan.frame_at(t).ok_or("the timeline is empty")?;
                 let out = match a["path"].as_str() {
                     Some(p) => PathBuf::from(p),
                     None => std::env::temp_dir().join(format!("retrocut-frame-{}.png", std::process::id())),
                 };
-                let f = self.project.format();
-                // Half size is plenty to judge a frame and keeps the reply small.
+                // Half size by default to keep replies small; full=true renders native size.
+                let size = if a["full"].as_bool() == Some(true) {
+                    (f.width.max(2) / 2 * 2, f.height.max(2) / 2 * 2)
+                } else {
+                    (f.width / 4 * 2, f.height / 4 * 2)
+                };
                 let job = ExportJob {
                     plan: one,
-                    size: (f.width / 4 * 2, f.height / 4 * 2),
+                    size,
                     backdrop: self.project.backdrop.clone(),
-                    captions: retrocut_core::captions::script(&self.project, (f.width / 4 * 2, f.height / 4 * 2), &crate::fonts::ass_info),
+                    captions: retrocut_core::captions::script(&self.project, size, &crate::fonts::ass_info),
                     overlay_from: t,
                     out: out.clone(),
                     encoder: Encoder::X264,
@@ -849,11 +1214,18 @@ impl Server {
                 let (_, look) = retrocut_core::titles::preset(preset).ok_or("unknown preset (see list_title_presets)")?;
                 let (body, at) = (string(a, "text")?, Time::from_secs(num(a, "at")?));
                 let len = Time::from_secs(a["duration"].as_f64().unwrap_or(retrocut_core::titles::DEFAULT_SECS));
+                let lane = a["lane"].as_u64().map(|n| (n as usize).max(1));
                 let more = retrocut_core::titles::preset_companions(preset);
                 let tid = self.edit(|t| {
                     let tid = t.add_title(at, len, &body, look)?;
-                    for (text, look) in more {
-                        t.add_title(at, len, text, look)?;
+                    if let Some(l) = lane {
+                        let _ = t.update_title(tid, |x| x.lane = Some(l));
+                    }
+                    for (i, (text, look)) in more.into_iter().enumerate() {
+                        let cid = t.add_title(at, len, text, look)?;
+                        if let Some(l) = lane {
+                            let _ = t.update_title(cid, |x| x.lane = Some(l + i + 1));
+                        }
                     }
                     Ok(tid)
                 })?;
@@ -976,6 +1348,9 @@ impl Server {
                         if let Some(d) = a["duration"].as_f64() {
                             x.duration = Time::from_secs(d);
                         }
+                        if let Some(l) = a["lane"].as_u64() {
+                            x.lane = if l == 0 { None } else { Some(l as usize) };
+                        }
                     })?;
                     if let Some(at) = a["at"].as_f64() {
                         t.move_title(tid, Time::from_secs(at))?;
@@ -994,14 +1369,16 @@ impl Server {
                 text(json!(all))
             }
             "add_effect" => {
-                let clip = id(a, "clip_id")?;
+                let ids = target_clip_ids(a)?;
                 let word = string(a, "effect")?;
                 let kind = effect_kind(&word).ok_or(format!("unknown effect {word} (see list_effects)"))?;
                 let tl = &self.project.timeline;
-                let media = tl.clip(clip).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| (c.media, retrocut_core::timeline::is_picture_lane(c.lane))));
-                let Some((media, picture_lane)) = media else { return Err(format!("no clip {clip}")) };
-                if !picture_lane || !self.project.media(media).is_some_and(|m| m.has_video) {
-                    return Err("effects go on clips with a picture (video, pictures, backgrounds)".into());
+                for &clip in &ids {
+                    let media = tl.clip(clip).map(|c| (c.media, true)).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| (c.media, retrocut_core::timeline::is_picture_lane(c.lane))));
+                    let Some((media, picture_lane)) = media else { return Err(format!("no clip {clip}")) };
+                    if !picture_lane || !self.project.media(media).is_some_and(|m| m.has_video) {
+                        return Err("effects go on clips with a picture (video, pictures, backgrounds)".into());
+                    }
                 }
                 let mut fx = retrocut_core::Effect::new(kind);
                 if let Some(amount) = a["amount"].as_f64() {
@@ -1009,10 +1386,258 @@ impl Server {
                 }
                 let name = fx.name();
                 self.edit(|t| {
-                    t.effects_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))?.push(fx);
+                    for &clip in &ids {
+                        t.effects_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))?.push(fx.clone());
+                    }
                     Ok(())
                 })?;
-                self.changed(format!("Added {name} to clip {clip}"))
+                if ids.len() == 1 {
+                    self.changed(format!("Added {name} to clip {}", ids[0]))
+                } else {
+                    self.changed(format!("Added {name} to {} clip(s)", ids.len()))
+                }
+            }
+            "stabilize_clip" => {
+                let clip = id(a,"clip_id")?;
+                let source = self.project.timeline.clip(clip).map(|c| (c.media,c.source_in,c.duration))
+                    .or_else(|| self.project.timeline.connected.iter().find(|c| c.id == clip).map(|c| (c.media,c.source_in,c.duration))).ok_or("No such clip")?;
+                let item = self.project.media(source.0).filter(|m| m.has_video && !m.still && m.path.is_file()).ok_or("Select a real video clip to stabilize")?;
+                let copy = crate::stabilization_ui::stabilized_copy(item.path.clone(),clip,source.1,source.2,crate::stabilization_ui::clip_speed(&self.project,clip),
+                    a["smoothing"].as_u64().unwrap_or(30).min(120) as u32,
+                    a["shakiness"].as_u64().unwrap_or(5).min(10) as u32,
+                    a["accuracy"].as_u64().unwrap_or(9).min(15) as u32,
+                    a["auto_zoom"].as_bool().unwrap_or(true),a["quick"].as_bool().unwrap_or(false))?;
+                let media_duration = copy.duration;
+                let media = crate::stabilization_ui::register_copy(&mut self.project,source.0,source.1,source.2,copy);
+                self.edit(|timeline| {
+                    if let Some(c) = timeline.clips.iter_mut().find(|c| c.id == clip) { c.media = media; c.source_in = Time::ZERO; c.media_duration = media_duration; }
+                    else if let Some(c) = timeline.connected.iter_mut().find(|c| c.id == clip) { c.media = media; c.source_in = Time::ZERO; }
+                    Ok(())
+                })?;
+                self.changed(format!("Stabilized clip {clip}; original preserved"))
+            }
+            "edit_effect" => {
+                let clip = id(a, "clip_id")?;
+                let kind = a["effect"].as_str().and_then(effect_kind);
+                let idx = a["index"].as_u64().map(|i| i as usize);
+                let amount = a["amount"].as_f64().map(|v| v.clamp(0.0, 1.0) as f32);
+                let on = a["on"].as_bool();
+                let key_at = a["key_at"].as_f64().map(Time::from_secs);
+                let remove_at = a["remove_key_at"].as_f64().map(Time::from_secs);
+                let clear = a["clear_keys"].as_bool().unwrap_or(false);
+                let ease = if let Some(points) = a["bezier"].as_array() {
+                    let values: Vec<f32> = points.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect();
+                    if values.len() != 4 || values.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) { return Err("bezier must contain four numbers from 0 to 1".into()); }
+                    retrocut_core::Ease::Bezier([values[0], values[1], values[2], values[3]])
+                } else {
+                    match a["ease"].as_str().unwrap_or("ease in out").to_lowercase().replace(['&','-','_'], " ").split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
+                        "linear" => retrocut_core::Ease::Linear,
+                        "ease in" | "in" => retrocut_core::Ease::EaseIn,
+                        "ease out" | "out" => retrocut_core::Ease::EaseOut,
+                        "ease in out" | "in out" | "ease" => retrocut_core::Ease::EaseInOut,
+                        "hold" => retrocut_core::Ease::Hold,
+                        _ => return Err("Unknown effect easing".into()),
+                    }
+                };
+                if key_at.is_some_and(|t| t < Time::ZERO) { return Err("key_at must be nonnegative".into()); }
+                let can_key = self.project.timeline.effects(clip).and_then(|list| idx.and_then(|i| list.get(i)).or_else(|| kind.and_then(|k| list.iter().rev().find(|e| e.kind == k))).or_else(|| if idx.is_none() && kind.is_none() { list.last() } else { None })).is_some_and(|e| e.supports_keys());
+                if key_at.is_some() && !can_key { return Err("This effect does not support strength keyframes".into()); }
+                self.edit(|t| {
+                    let list = t.effects_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))?;
+                    let fx = if let Some(i) = idx {
+                        list.get_mut(i)
+                    } else if let Some(k) = kind {
+                        list.iter_mut().rev().find(|e| e.kind == k)
+                    } else {
+                        list.last_mut()
+                    };
+                    let Some(fx) = fx else { return Err(retrocut_core::EditError::NothingThere) };
+                    if clear { fx.amount = fx.amount_at(key_at.unwrap_or(Time::ZERO)); fx.keys.clear(); }
+                    if let Some(at) = remove_at {
+                        if let Some(time) = fx.keys.iter().find(|k| (k.at - at).secs().abs() <= 0.04).map(|k| k.at) { fx.remove_key(time); }
+                    }
+                    if let Some(at) = key_at {
+                        let value = amount.unwrap_or_else(|| fx.amount_at(at));
+                        if fx.keys.is_empty() && at > Time::ZERO { fx.set_key(Time::ZERO, fx.amount, ease); }
+                        fx.set_key(at, value, ease);
+                    } else if let Some(amt) = amount {
+                        if fx.keys.is_empty() { fx.amount = amt; }
+                        else { fx.set_key(Time::ZERO, amt, ease); }
+                    }
+                    if let Some(b) = on {
+                        fx.on = b;
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!("Updated effect on clip {clip}"))
+            }
+            "remove_effect" => {
+                let clip = id(a, "clip_id")?;
+                let all = a["all"].as_bool() == Some(true);
+                let kind = a["effect"].as_str().and_then(effect_kind);
+                let idx = a["index"].as_u64().map(|i| i as usize);
+                self.edit(|t| {
+                    let list = t.effects_mut(clip).ok_or(retrocut_core::EditError::NoSuchClip(clip))?;
+                    if all {
+                        list.clear();
+                    } else if let Some(i) = idx {
+                        if i >= list.len() {
+                            return Err(retrocut_core::EditError::NothingThere);
+                        }
+                        list.remove(i);
+                    } else if let Some(k) = kind {
+                        let Some(pos) = list.iter().rposition(|e| e.kind == k) else {
+                            return Err(retrocut_core::EditError::NothingThere);
+                        };
+                        list.remove(pos);
+                    } else {
+                        return Err(retrocut_core::EditError::NothingThere);
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!("Removed effect from clip {clip}"))
+            }
+            "viewer_control" => {
+                let has_cmd = a.get("time").is_some()
+                    || a.get("frame").is_some()
+                    || a.get("play").is_some()
+                    || a.get("quality").is_some()
+                    || a.get("undo").is_some()
+                    || a.get("redo").is_some();
+                let target_win = self.path.as_ref().and_then(|p| self.windows.owner_of(p)).or_else(|| self.windows.windows().into_iter().next());
+                let Some(w) = target_win else {
+                    return Err("no open AntonCut window found".into());
+                };
+                let path_str = self.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                let msg = if has_cmd {
+                    json!({
+                        "op": "control",
+                        "path": path_str,
+                        "ai": self.client,
+                        "seek": a["time"],
+                        "frame": a["frame"],
+                        "play": a["play"],
+                        "quality": a["quality"],
+                        "undo": a["undo"],
+                        "redo": a["redo"],
+                    })
+                } else {
+                    json!({ "op": "state", "path": path_str, "ai": self.client })
+                };
+                let reply = w.ask(msg, crate::instances::SHORT)?;
+                text(reply)
+            }
+            "add_marker" => {
+                let title = string(a, "name")?;
+                let f = self.project.format();
+                let at = if let Some(fr) = a["frame"].as_i64() {
+                    Time::from_frames(fr.max(0), f.fps_num.max(1) as i64, f.fps_den.max(1) as i64)
+                } else {
+                    Time::from_secs(num(a, "at")?)
+                };
+                let color = a["color"].as_u64().unwrap_or(0).min(5) as u8;
+                let mid = self.edit(|t| Ok(t.add_marker(at, &title, color)))?;
+                self.changed(format!("Added marker {mid} ({title})"))
+            }
+            "remove_marker" => {
+                let all = a["all"].as_bool() == Some(true);
+                let mid = a["marker_id"].as_u64();
+                self.edit(|t| {
+                    if all {
+                        t.markers.clear();
+                        Ok(())
+                    } else if let Some(id) = mid {
+                        if t.remove_marker(id) {
+                            Ok(())
+                        } else {
+                            Err(retrocut_core::EditError::NoSuchClip(id))
+                        }
+                    } else {
+                        Err(retrocut_core::EditError::NothingThere)
+                    }
+                })?;
+                self.changed("Removed marker")
+            }
+            "export_chapters" => {
+                text(json!({
+                    "chapters": self.project.timeline.youtube_chapters(),
+                    "count": self.project.timeline.markers.len(),
+                }))
+            }
+            "create_graphic" => {
+                let f = self.project.format();
+                let (w, h) = (f.width.max(64), f.height.max(64));
+                let raw_name = a["name"].as_str().or_else(|| a["title"].as_str()).unwrap_or("Custom Graphic");
+                let safe: String = raw_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .collect();
+                let base_dir = self
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(|d| d.join("graphics")))
+                    .unwrap_or_else(|| std::env::temp_dir().join("antoncut_graphics"));
+                std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                let out_png = base_dir.join(format!("{safe}_{stamp}.png"));
+                let py_script = build_graphic_python(a, &out_png, (w, h));
+                let py_file = std::env::temp_dir().join(format!("antoncut_gen_{}.py", std::process::id()));
+                std::fs::write(&py_file, py_script).map_err(|e| e.to_string())?;
+                let output = retrocut_media::command("python")
+                    .arg("-I")
+                    .arg(&py_file)
+                    .output()
+                    .map_err(|e| format!("failed to run python for graphic generation: {e}"))?;
+                let _ = std::fs::remove_file(&py_file);
+                if !output.status.success() || !out_png.is_file() {
+                    let err = String::from_utf8_lossy(&output.stderr);
+                    return Err(format!("create_graphic script failed: {err}"));
+                }
+                let mut item = crate::media_item(out_png.clone()).map_err(|(_, e)| e)?;
+                item.name = raw_name.to_string();
+                let media_id = self.project.add_media(item);
+                let mut clip_id = None;
+                if let Some(at_s) = a["at"].as_f64() {
+                    let at = Time::from_secs(at_s.max(0.0));
+                    let dur = Time::from_secs(a["duration"].as_f64().unwrap_or(4.0).max(0.1));
+                    let lane = a["lane"].as_i64().map(|l| l as i32).filter(|&l| l != 0).unwrap_or(2);
+                    let span = self
+                        .project
+                        .timeline
+                        .span_at(at)
+                        .or_else(|| self.project.timeline.spans().last().copied())
+                        .ok_or("no storyline clip on timeline to attach graphic to")?;
+                    let cid = self.edit(|t| {
+                        let id = t.connect(span.id, (at - span.start).max(Time::ZERO), media_id, raw_name, Time::ZERO, dur, lane)?;
+                        if let Some(m) = t.motion_mut(id) {
+                            if let Some(p) = a["preset"].as_str() {
+                                if let Some(pm) = retrocut_core::motion::Motion::preset(p, dur) {
+                                    *m = pm;
+                                }
+                            }
+                            if let Some(x) = a["x"].as_f64() {
+                                m.base.pos[0] = x as f32;
+                            }
+                            if let Some(y) = a["y"].as_f64() {
+                                m.base.pos[1] = y as f32;
+                            }
+                            if let Some(sc) = a["scale"].as_f64() {
+                                m.base.scale = (sc as f32).max(0.02);
+                            }
+                        }
+                        Ok(id)
+                    })?;
+                    clip_id = Some(cid);
+                }
+                self.changed(format!("Created graphic \"{raw_name}\" (media {media_id}{})", clip_id.map_or(String::new(), |c| format!(", clip {c}"))))?;
+                text(json!({
+                    "path": out_png,
+                    "media_id": media_id,
+                    "clip_id": clip_id,
+                }))
             }
             "set_look" => {
                 use retrocut_core::{Grade, Palette};
@@ -1132,7 +1757,7 @@ impl Server {
                     let video = |m| p.media(m).is_some_and(|x| x.has_video);
                     p.timeline.clips.iter().filter(|c| video(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && video(c.media)).map(|c| c.id)).collect()
                 } else {
-                    vec![id(a, "clip_id")?]
+                    target_clip_ids(a)?
                 };
                 if ids.is_empty() {
                     return Err("there are no video clips".into());
@@ -1168,7 +1793,7 @@ impl Server {
                     let audio = |m| p.media(m).is_some_and(|x| x.has_audio);
                     p.timeline.clips.iter().filter(|c| audio(c.media)).map(|c| c.id).chain(p.timeline.connected.iter().filter(|c| audio(c.media)).map(|c| c.id)).collect()
                 } else {
-                    vec![id(a, "clip_id")?]
+                    target_clip_ids(a)?
                 };
                 if ids.is_empty() {
                     return Err("there are no clips with sound".into());
@@ -1381,7 +2006,9 @@ impl Server {
                 let name = string(a, "name")?;
                 let before = self.project.clone();
                 let picked = crate::user_scripts::Picked {
-                    selected: a["title_ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default(),
+                    selected: ["title_ids", "clip_ids"].iter().flat_map(|key| {
+                        a[*key].as_array().into_iter().flatten().filter_map(Value::as_u64)
+                    }).collect(),
                     playhead: Time::from_secs(a["at"].as_f64().unwrap_or(0.0)),
                 };
                 match crate::user_scripts::run_on(&mut self.project, &name, &picked) {
@@ -1616,5 +2243,15 @@ mod tests {
         assert_eq!(fx[1]["amount"], 1.0);
         assert!(s.call("add_effect", &json!({ "clip_id": 1, "effect": "laser eyes" })).is_err());
         assert!(s.call("add_effect", &json!({ "clip_id": 99, "effect": "blur" })).is_err());
+        s.call("edit_effect", &json!({"clip_id":1,"index":0,"key_at":0.0,"amount":0.0,"ease":"linear"})).unwrap();
+        s.call("edit_effect", &json!({"clip_id":1,"index":0,"key_at":2.0,"amount":1.0,"ease":"ease out"})).unwrap();
+        let fx = &s.project.timeline.clips[0].effects[0];
+        assert!((fx.amount_at(Time::from_secs(1.0))-0.5).abs()<0.001);
+        assert_eq!(s.timeline()["storyline"][0]["effects"][0]["keys"].as_array().unwrap().len(),2);
+        s.call("edit_effect", &json!({"clip_id":1,"index":0,"remove_key_at":2.0})).unwrap();
+        assert_eq!(s.project.timeline.clips[0].effects[0].keys.len(),1);
+        s.call("edit_effect", &json!({"clip_id":1,"index":0,"clear_keys":true,"amount":0.3})).unwrap();
+        assert!(s.project.timeline.clips[0].effects[0].keys.is_empty());
+
     }
 }

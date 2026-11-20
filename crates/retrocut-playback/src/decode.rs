@@ -316,13 +316,14 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         "[{input}:v]{spd}fps={}/{},trim=duration={},setpts=PTS-STARTPTS",
         fps.0, fps.1, secs(len)
     );
+    let orig_under = under;
     let backdrop_under = format!("o{input}under");
     let under = if let Some(amount) = retrocut_core::effects::backdrop_blur(&o.src.effects) {
         let background = backdrop_chain(size, amount);
         f += &format!(
             ",split[o{input}back][o{input}front];\
              [o{input}back]{background}[o{input}blur];\
-             [{under}][o{input}blur]overlay=format=rgb,format=rgba[{backdrop_under}];[o{input}front]"
+             [{orig_under}][o{input}blur]overlay=format=rgb,format=rgba[{backdrop_under}];[o{input}front]"
         );
         &backdrop_under
     } else {
@@ -371,10 +372,15 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
     let (sx, sy) = (now.scale.max(0.01), now.scale.max(0.01) * now.stretch.max(0.01));
     // A still picture zoomed far past the screen: enlarge only the part that
     // shows, so a 16x zoom doesn't make a frame gigabytes big.
-    let moves = animated || now.rotation.abs() > 1e-3 || o.src.effects.iter().any(|e| e.on && e.moves_overlay());
+    let geometry_changes = animated && m.keys.iter().any(|k| {
+        let first = &m.keys[0].value;
+        k.value.pos != first.pos || k.value.scale != first.scale || k.value.stretch != first.stretch
+            || k.value.rotation != first.rotation || k.value.crop != first.crop || k.value.flip != first.flip
+    });
+    let moves = geometry_changes || now.rotation.abs() > 1e-3 || o.src.effects.iter().any(|e| e.on && e.moves_overlay());
     let shadowed = retrocut_core::effects::shadow_filter(&o.src.effects, size, "x").is_some();
     let mut placed = None;
-    if !moves && !shadowed && (cw * sx > 2.0 * w as f32 || ch * sy > 2.0 * h as f32) {
+    if !moves && !shadowed && (cw * sx > w as f32 + 1.0 || ch * sy > h as f32 + 1.0) {
         let (big_w, big_h) = (cw * sx, ch * sy);
         let left = w as f32 / 2.0 + now.pos[0] * w as f32 - big_w / 2.0;
         let top = h as f32 / 2.0 + now.pos[1] * h as f32 - big_h / 2.0;
@@ -386,9 +392,54 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         };
         let (x0, x1) = span(left, w as f32, sx, cw);
         let (y0, y1) = span(top, h as f32, sy, ch);
-        f += &format!(",crop={}:{}:{}:{}", (x1 - x0) as u32, (y1 - y0) as u32, x0 as u32, y0 as u32);
-        f += &format!(",scale={}:{}:flags={flags}", ((x1 - x0) * sx).round().max(2.0) as u32, ((y1 - y0) * sy).round().max(2.0) as u32);
-        placed = Some((left + x0 * sx, top + y0 * sy));
+        if o.src.width > 0
+            && o.src.height > 0
+            && (cl + ct + cr + cb == 0.0)
+            && !now.flip[0]
+            && !now.flip[1]
+            && o.src.effects.iter().all(|e| !e.on || !e.is_chroma_key())
+        {
+            // Crop directly from the native-resolution (or proxy-scaled) input using
+            // FFmpeg `iw`/`ih` expressions before scaling or running grade/blur effects,
+            // so any zoomed clip (>100%, including 200%) keeps full source sharpness and
+            // smooth blur instead of blurring a tiny fitted preview and upscaling it.
+            let fx0 = (x0 / fw.max(1) as f32).clamp(0.0, 1.0);
+            let fy0 = (y0 / fh.max(1) as f32).clamp(0.0, 1.0);
+            let fw_frac = ((x1 - x0) / fw.max(1) as f32).clamp(1e-4, (1.0 - fx0).max(1e-4));
+            let fh_frac = ((y1 - y0) / fh.max(1) as f32).clamp(1e-4, (1.0 - fy0).max(1e-4));
+            let out_w = even((x1 - x0) * sx);
+            let out_h = even((y1 - y0) * sy);
+            f = format!(
+                "[{input}:v]{spd}fps={}/{},trim=duration={},setpts=PTS-STARTPTS",
+                fps.0, fps.1, secs(len)
+            );
+            if let Some(amount) = retrocut_core::effects::backdrop_blur(&o.src.effects) {
+                let background = backdrop_chain(size, amount);
+                f += &format!(
+                    ",split[o{input}back][o{input}front];\
+                     [o{input}back]{background}[o{input}blur];\
+                     [{orig_under}][o{input}blur]overlay=format=rgb,format=rgba[{backdrop_under}];[o{input}front]"
+                );
+            } else {
+                f += ",";
+            }
+            f += &format!(
+                "crop=w='max(2,min(iw,trunc(iw*{fw_frac:.6}/2)*2))':h='max(2,min(ih,trunc(ih*{fh_frac:.6}/2)*2))':x='min(iw-ow,trunc(iw*{fx0:.6}/2)*2)':y='min(ih-oh,trunc(ih*{fy0:.6}/2)*2)',scale={out_w}:{out_h}:flags={flags},setsar=1,{grade}format=rgba"
+            );
+            if animated && m.keys.iter().any(|k| k.value.opacity != m.keys[0].value.opacity) {
+                match whole_fades(m, o.offset) {
+                    Some(fade) => f += &fade,
+                    None => f += &format!(",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*clip({opacity},0,1)'"),
+                }
+            } else if now.opacity < 0.999 {
+                f += &format!(",colorchannelmixer=aa={:.4}", now.opacity.clamp(0.0, 1.0));
+            }
+            placed = Some((left + x0 * sx, top + y0 * sy));
+        } else {
+            f += &format!(",crop={}:{}:{}:{}", (x1 - x0) as u32, (y1 - y0) as u32, x0 as u32, y0 as u32);
+            f += &format!(",scale={}:{}:flags={flags}", ((x1 - x0) * sx).round().max(2.0) as u32, ((y1 - y0) * sy).round().max(2.0) as u32);
+            placed = Some((left + x0 * sx, top + y0 * sy));
+        }
     } else if animated && m.keys.iter().any(|k| k.value.scale != m.keys[0].value.scale || k.value.stretch != m.keys[0].value.stretch) {
         // The size changes every frame, but the filters after this one (the
         // shadow, the turn, the overlay) are set up for the first frame's
@@ -580,7 +631,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
                 let foreground = format!(
                     "scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},setsar=1,{grade}format=rgba{foreground_shadow}"
                 );
-                let input = format!("[{n}:v]{spd}fps={fps_n}/{fps_d},setsar=1");
+                let input = format!("[{n}:v]{spd}fps={fps_n}/{fps_d},setpts=PTS-STARTPTS,setsar=1");
                 let fitted = fitted_backdrop(&input, &format!("v{n}bg"), &foreground, size, amount);
                 graph += &format!("{fitted},trim=duration={l},setpts=PTS-STARTPTS[{base}]");
             } else {
@@ -588,7 +639,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
                 // on what is around it, and is cut back to the frame.
                 let shadow = shadow.map(|s| format!("{s},crop={w}:{h},")).unwrap_or_default();
                 graph += &format!(
-                    "[{n}:v]{spd}fps={fps_n}/{fps_d},scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
+                    "[{n}:v]{spd}fps={fps_n}/{fps_d},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:flags={flags},\
                      setsar=1,{grade}format=rgba,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,{shadow}\
                      trim=duration={l},setpts=PTS-STARTPTS[{base}]"
                 );
@@ -610,7 +661,7 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
         if retrocut_core::effects::is_layer(&o.src.path) {
             // An FX layer has no picture: everything drawn so far, below it,
             // goes through its effects; nothing above it does.
-            let fx = retrocut_core::effects::filter_at(&o.src.effects, size, fps, o.offset, &format!("l{first}k{k}")).unwrap_or_else(|| "null".into());
+            let fx = retrocut_core::effects::filter_at(&o.src.effects, size, fps, o.src.source_in.secs(), &format!("l{first}k{k}")).unwrap_or_else(|| "null".into());
             graph += &format!("[{under}]{fx},format=rgba[{next}]");
         } else if let Some(ob) = &o.blend {
             let (inputs, g, used) = overlay_with_blend(o, ob, size, fps, len, n, &under, &next);
@@ -703,7 +754,7 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     cmd.args(["-t", &format!("{:.6}", job.length.secs())]);
     // A graded source is scaled the way the export scales it, so it matches.
     // Moving effects read the source's own time, as in the export.
-    let start = if job.still { 0.0 } else { job.source_time.secs() };
+    let start = job.source_time.secs();
     let look: Vec<String> = [job.grade.and_then(|g| g.filter(job.out, "g")), retrocut_core::effects::filter_at(job.effects, job.out, job.fps, start, "g")].into_iter().flatten().collect();
     let (flags, grade) = if look.is_empty() {
         ("", String::new())
@@ -715,7 +766,7 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     } else {
         String::new()
     };
-    cmd.args(["-an", "-sn", "-vf", &format!("{spd}fps={}/{},scale={}:{}:force_original_aspect_ratio=decrease{flags},pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1, job.out.0, job.out.1)]);
+    cmd.args(["-an", "-sn", "-vf", &format!("{spd}fps={}/{},setpts=PTS-STARTPTS,scale={}:{}:force_original_aspect_ratio=decrease{flags},pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black@0{grade}", job.fps.0, job.fps.1, job.out.0, job.out.1, job.out.0, job.out.1)]);
     cmd.args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
     run_frames(cmd, job.out, on_frame)
 }
@@ -1089,4 +1140,145 @@ mod tests {
         assert_eq!(fit(400, 240, (960, 540)), (400, 240));
         assert_eq!(fit(0, 0, (960, 540)), (960, 540));
     }
+
+    #[test]
+    fn zoomed_200_percent_blurred_overlay_crops_natively_and_works_on_proxies() {
+        use crate::plan::{Overlay, VideoSeg, VideoSource};
+        use retrocut_core::motion::{Motion, Transform};
+        use retrocut_core::{Effect, Time};
+        let dir = std::env::temp_dir().join(format!("antoncut-zoomblur-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, colour: &str, size: &str| {
+            let path = dir.join(name);
+            let ok = retrocut_media::command("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=c={colour}:s={size}"), "-frames:v", "1"])
+                .arg(&path)
+                .status()
+                .is_ok_and(|s| s.success());
+            ok.then_some(path)
+        };
+        let (Some(bg), Some(full), Some(proxy)) = (
+            make("bg.png", "black", "1920x1080"),
+            make("full.png", "blue", "1920x1080"),
+            make("proxy.png", "blue", "960x540"),
+        ) else {
+            eprintln!("ffmpeg not found; skipped");
+            return;
+        };
+        let mut blur = Effect::new("blur");
+        blur.amount = 0.1;
+        let motion = Motion { base: Transform { scale: 2.0, ..Default::default() }, keys: Vec::new() };
+        let run_case = |path: std::path::PathBuf, motion: Motion| {
+            let seg = VideoSeg {
+                start: Time::ZERO,
+                end: Time::from_secs(0.5),
+                source: Some(VideoSource { path: bg.clone(), source_in: Time::ZERO, still: true, width: 1920, height: 1080, grade: None, effects: Vec::new() }),
+                blend: None,
+                overlays: vec![Overlay {
+                    clip_id: 125,
+                    src: VideoSource { path, source_in: Time::ZERO, still: true, width: 1920, height: 1080, grade: None, effects: vec![blur.clone()] },
+                    motion: motion.clone(),
+                    offset: 0.0,
+                    blend: None,
+                }],
+                blur_behind: false,
+            };
+            let (inputs, graph, _) = super::segment_graph(&seg, (768, 432), (30, 1), 0, "out");
+            let overlay_part = graph.split("[1:v]").nth(1).expect(&graph);
+            let crop_pos = overlay_part.find("crop=w='max(2,min(iw,").expect(&graph);
+            let blur_pos = overlay_part.find("gblur=sigma=").expect(&graph);
+            assert!(crop_pos < blur_pos, "crop must run before blur:\n{graph}");
+            assert!(!overlay_part.contains("scale=768:432:force_original_aspect_ratio=decrease"), "{graph}");
+            let out = retrocut_media::command("ffmpeg")
+                .args(["-v", "error"])
+                .args(inputs)
+                .args(["-filter_complex", &graph, "-map", "[out]", "-frames:v", "1", "-f", "null", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}\n{graph}", String::from_utf8_lossy(&out.stderr));
+        };
+        run_case(full.clone(), motion.clone());
+        run_case(proxy.clone(), motion.clone());
+        let mut opacity_only = motion.clone();
+        opacity_only.keys = vec![
+            retrocut_core::Keyframe { at: Time::ZERO, value: Transform { opacity:0.0, ..opacity_only.base }, ease: retrocut_core::Ease::Linear },
+            retrocut_core::Keyframe { at: Time::from_secs(0.5), value: opacity_only.base, ease: retrocut_core::Ease::Linear },
+        ];
+        run_case(full.clone(), opacity_only.clone());
+        run_case(proxy.clone(), opacity_only);
+
+        let mut anim_blur = Effect::new("blur");
+        anim_blur.amount = 0.53;
+        anim_blur.set_key(Time::ZERO, 0.0, retrocut_core::Ease::Hold);
+        anim_blur.set_key(Time::from_secs(0.2), 0.0, retrocut_core::Ease::EaseInOut);
+        anim_blur.set_key(Time::from_secs(0.4), 0.53, retrocut_core::Ease::Hold);
+        anim_blur.set_key(Time::from_secs(0.8), 0.53, retrocut_core::Ease::Linear);
+        let seg = VideoSeg {
+            start: Time::ZERO,
+            end: Time::from_secs(0.8),
+            source: Some(VideoSource { path: bg, source_in: Time::ZERO, still: true, width: 1920, height: 1080, grade: None, effects: Vec::new() }),
+            blend: None,
+            overlays: vec![Overlay {
+                clip_id: 125,
+                src: VideoSource { path: full, source_in: Time::ZERO, still: true, width: 1920, height: 1080, grade: None, effects: vec![anim_blur] },
+                motion: Motion { base: Transform { scale: 2.1, ..Default::default() }, keys: Vec::new() },
+                offset: 0.0,
+                blend: None,
+            }],
+            blur_behind: false,
+        };
+        let (inputs, graph, _) = super::segment_graph(&seg, (768, 432), (30, 1), 0, "out");
+        let overlay_part = graph.split("[1:v]").nth(1).expect(&graph);
+        assert!(overlay_part.contains("crop=w='max(2,min(iw,"), "{graph}");
+        assert!(overlay_part.contains("maskedmerge"), "{graph}");
+        let out = retrocut_media::command("ffmpeg")
+            .args(["-v", "error"])
+            .args(inputs)
+            .args(["-filter_complex", &graph, "-map", "[out]", "-frames:v", "1", "-f", "null", "-"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}\n{graph}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod animated_fx_render_tests {
+    use retrocut_core::{effects::{self, Effect}, Ease, Time};
+    fn render(e: &[Effect], offset: f64) -> Vec<u8> {
+        let graph = effects::filter_at(e,(64,64),(10,1),offset,"test").unwrap_or_else(|| "null".into());
+        let out = retrocut_media::command("ffmpeg").args(["-v","error","-filter_complex_threads","1","-f","lavfi","-i","testsrc=s=64x64:r=10:d=1", "-filter_complex", &format!("[0:v]{graph},format=rgba[out]"),"-map","[out]","-f","rawvideo","-"]).output().unwrap();
+        assert!(out.status.success(),"{}\n{graph}",String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    }
+    #[test]
+    fn animated_strength_renders_dry_and_wet_frames_at_source_offsets() {
+        let mut e = Effect::new("blur");
+        e.amount = 0.4;
+        e.set_key(Time::from_secs(5.0),0.0,Ease::Hold);
+        e.set_key(Time::from_secs(5.2),0.0,Ease::EaseInOut);
+        e.set_key(Time::from_secs(5.5),0.4,Ease::Linear);
+        e.set_key(Time::from_secs(6.0),0.4,Ease::Linear);
+        let frames = render(&[e],5.0);
+        let dry = render(&[],5.0);
+        let wet = render(&[Effect { amount:0.4, ..Effect::new("blur") }],5.0);
+        let frame = 64*64*4;
+        assert_eq!(&frames[..frame],&dry[..frame]);
+        // Format conversion is allowed a rounding step per channel.
+        let diff: usize = frames[frame*7..frame*8].iter().zip(&wet[frame*7..frame*8]).map(|(a,b)| a.abs_diff(*b) as usize).sum();
+        assert!(diff < frame*2,"wet render differs: {diff}");
+        assert_ne!(&frames[frame*7..frame*8],&dry[frame*7..frame*8]);
+    }
+    #[test]
+    fn every_advertised_keyframe_effect_renders_a_real_animated_graph() {
+        for (kind, ..) in effects::EFFECTS {
+            let mut e = Effect::new(kind);
+            if !e.supports_keys() { continue; }
+            e.set_key(Time::ZERO,0.2,Ease::Linear);
+            e.set_key(Time::from_secs(1.0),0.8,Ease::Linear);
+            let output = render(&[e],0.0);
+            assert!(output.len()>=64*64*4,"{kind} produced no picture");
+        }
+    }
+
 }

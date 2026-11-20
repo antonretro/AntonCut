@@ -6,13 +6,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod avatars_ui;
 mod backgrounds_ui;
 mod blocks_ui;
 mod proxy_ui;
+mod stabilization_ui;
+mod fx_keys_ui;
 mod my_elements_ui;
 mod ready_ui;
 mod voice_ui;
 mod voice_editor_ui;
+mod footage_picker_ui;
 mod learn_ui;
 mod presets_ui;
 mod prompter_ui;
@@ -250,6 +254,7 @@ struct App {
     player: Player,
     /// The frame on screen in the viewer.
     texture: Option<egui::TextureHandle>,
+    viewer_frame_time: Option<Time>,
     /// Goes up on every timeline change, so the viewer knows to refresh.
     rev: u64,
     /// The (playhead, rev) the viewer last asked a frame for.
@@ -313,10 +318,12 @@ struct App {
     ready: ready_ui::State,
     /// Editing copies made in the background (see `proxy_ui.rs`).
     proxies: proxy_ui::State,
+    stabilization: stabilization_ui::State,
     /// "Make my voice sound good" while it measures (see `voice_ui.rs`).
     voice: voice_ui::State,
     /// Your own reusable files (see `my_elements_ui.rs`).
     my_elements: my_elements_ui::State,
+    av: avatars_ui::State,
     /// Interactive Learn & Documentation Hub + Retro Buddy (see `learn_ui.rs`).
     learn: learn_ui::State,
     preview_quality: PreviewQuality,
@@ -366,6 +373,7 @@ struct App {
     monitor_vol: f32,
     /// Timeline skimming time when hovering over clips (like DaVinci Resolve).
     skim: Option<Time>,
+    skim_paused_for_step: bool,
     splash: anton_ui::splash::SplashState,
     splash_steps: Vec<String>,
     /// The other open projects, and the clips last copied (see `tabs.rs`).
@@ -408,6 +416,11 @@ fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--mcp") {
         mcp::run();
         return Ok(());
+    }
+    // `AntonCut --cli <tool> [json-args]` or `AntonCut --tools`: run any AI
+    // tool directly from a terminal or script, synced live with the open window.
+    if std::env::args().any(|a| a == "--cli" || a == "--call" || a == "--tools") {
+        std::process::exit(mcp::run_cli(std::env::args().skip(1).collect()));
     }
     // One window per project: a project already open in another AntonCut
     // window brings that window forward instead of opening a second copy.
@@ -498,6 +511,7 @@ impl App {
                 Player::silent(Arc::new(move || ctx.request_repaint()))
             },
             texture: None,
+            viewer_frame_time: None,
             rev: 0,
             shown: None,
             motion_preview: None,
@@ -532,8 +546,10 @@ impl App {
         blocks: Default::default(),
         ready: Default::default(),
         proxies: Default::default(),
+        stabilization: Default::default(),
         voice: Default::default(),
         my_elements: Default::default(),
+        av: Default::default(),
         learn: Default::default(),
         preview_quality: PreviewQuality::Fast,
         viewer_scale: ViewerScale::Fit,
@@ -562,6 +578,7 @@ impl App {
             meter: Default::default(),
             monitor_vol: 1.0,
             skim: None,
+            skim_paused_for_step: false,
             splash: Default::default(),
             splash_steps: splash_steps(),
             tabs: Default::default(),
@@ -613,7 +630,10 @@ impl App {
         let inspect = flag("--inspect");
         let select_first = flag("--select-first");
         let colour_tab = flag("--colour-tab");
+        let effects_tab = flag("--effects-tab");
         let voice_editor = flag("--voice-editor");
+        let footage_picker = flag("--footage-picker");
+        let focus_first = flag("--focus-first");
         let prompter = flag("--prompter");
         // Dev flags: open the command search, the History or the
         // Versions window at start, to picture them.
@@ -667,6 +687,21 @@ impl App {
         if voice_editor {
             self.open_voice_editor(None);
         }
+        // Dev flag: open the first section on its own (focus mode).
+        if focus_first {
+            if let Some(gid) = self.project.timeline.groups.first().map(|g| g.id) {
+                self.s.focus = Some(gid);
+                self.s.view_width = 960.0;
+                self.jump_to_group(gid, true);
+            }
+        }
+        // Dev flag: open the footage picker on the first clip with video.
+        if footage_picker {
+            let ids: Vec<ClipId> = self.project.timeline.connected.iter().map(|c| c.id).chain(self.project.timeline.clips.iter().map(|c| c.id)).collect();
+            if let Some(id) = ids.into_iter().find(|id| self.clip_footage(*id).is_some_and(|f| self.project.media(f.0).is_some_and(|m| m.has_video && !m.still))) {
+                self.open_footage_picker(&ctx, id);
+            }
+        }
         // Dev flag: open the Prompter on the project's script.
         if prompter {
             self.open_prompter();
@@ -674,6 +709,9 @@ impl App {
         // Dev flag: start the Inspector on a video clip's Colour tab.
         if colour_tab {
             inspector_ui::remember_tab(&ctx, inspector_ui::Kind::VideoClip, inspector_ui::Tab::Colour);
+        }
+        if effects_tab {
+            inspector_ui::remember_tab(&ctx, inspector_ui::Kind::VideoClip, inspector_ui::Tab::Effects);
         }
     }
 }
@@ -1348,6 +1386,39 @@ impl App {
         self.tracks.range_anchor = None;
     }
 
+    pub(crate) fn insert_gap_at_playhead(&mut self, secs: f64) {
+        let secs = secs.clamp(0.05, 3600.0);
+        let dur = Time::from_secs(secs);
+        let max_dur = Time::from_secs(24.0 * 3600.0);
+        let gap_media = self.add_background(retrocut_media::background::Background::Color([0, 0, 0]));
+        let at = self.playhead;
+        let new_id = self.edit("Inserted gap (blank silence)", |t| {
+            let idx = if t.clips.is_empty() || at >= t.storyline_duration() - Time::from_secs(0.005) {
+                t.clips.len()
+            } else if at <= Time::from_secs(0.005) {
+                0
+            } else {
+                let spans = t.spans();
+                if let Some(s) = spans.iter().find(|s| (s.start.secs() - at.secs()).abs() <= 0.005) {
+                    s.index
+                } else if let Some(s) = spans.iter().find(|s| (s.end.secs() - at.secs()).abs() <= 0.005) {
+                    s.index + 1
+                } else {
+                    t.split_at(at)?;
+                    t.spans()
+                        .into_iter()
+                        .find(|s| (s.start.secs() - at.secs()).abs() < 0.02)
+                        .map_or(t.clips.len(), |s| s.index)
+                }
+            };
+            t.insert(idx, gap_media, "Gap", Time::ZERO, dur, max_dur)
+        });
+        if new_id.is_some() {
+            self.selected = new_id;
+            self.status = format!("Inserted {secs:.1}s gap (black + silence) — drag its edge to resize");
+        }
+    }
+
     pub(crate) fn freeze_frame_at_playhead(&mut self, hold_secs: f64) {
         self.freeze_frame_for_clip(self.selected, self.playhead, hold_secs);
     }
@@ -1830,6 +1901,8 @@ impl App {
         self.tracks.multi.clear();
         self.version_since = None;
         self.playhead = Time::ZERO;
+        self.shown = None;
+        self.viewer_frame_time = None;
         self.rev += 1;
         self.status = "New project".into();
     }
@@ -1838,6 +1911,7 @@ impl App {
     fn stop_playback(&mut self) {
         if let Some(at) = self.player.pause() {
             self.playhead = at;
+            self.shown = None;
         }
     }
 
@@ -1851,16 +1925,27 @@ impl App {
         let mut plan = retrocut_playback::plan(project);
         let fmt = project.format();
         plan.size = match self.preview_quality {
-            PreviewQuality::Fast => plan.size,
+            PreviewQuality::Fast => retrocut_playback::decode::fit(fmt.width, fmt.height, retrocut_playback::PREVIEW_MAX),
             PreviewQuality::High => retrocut_playback::decode::fit_inside(fmt.width, fmt.height, (1280, 720)),
             PreviewQuality::Full => (fmt.width.max(16), fmt.height.max(16)),
         };
         let use_proxy = self.preview_quality == PreviewQuality::Fast;
         let live_span = self.lk.live_target.map(|(_, a, b)| (a, b));
-        let swap_proxy = |s: &mut retrocut_playback::VideoSource| {
+        // `len` is how long the segment plays, to find a chunk copy of a long
+        // capture that holds all of it (see proxy_ui).
+        let swap_proxy = |s: &mut retrocut_playback::VideoSource, len: f64| {
             if use_proxy && !s.still {
                 if let Some(proxy) = retrocut_media::cache::existing_proxy(&s.path) {
                     s.path = proxy;
+                } else {
+                    let speed = s.effects.iter().find(|e| e.on && e.kind == "speed").map_or(1.0, |e| (e.amount as f64).abs());
+                    let from = s.source_in.secs();
+                    let chunk = retrocut_media::cache::chunk_for(from, from + len * speed)
+                        .and_then(|k| Some((k, retrocut_media::cache::existing_chunk_proxy(&s.path, k)?)));
+                    if let Some((k, proxy)) = chunk {
+                        s.path = proxy;
+                        s.source_in = s.source_in - Time::from_secs(k as f64 * retrocut_media::cache::CHUNK_STEP);
+                    }
                 }
             }
             if self.lk.compare {
@@ -1869,19 +1954,20 @@ impl App {
         };
         for seg in &mut plan.video {
             let is_live = live_span.is_some_and(|(a, b)| seg.start >= a && seg.end <= b);
+            let len = (seg.end - seg.start).secs();
             if let Some(s) = &mut seg.source {
-                swap_proxy(s);
+                swap_proxy(s, len);
                 if is_live {
                     s.grade = None;
                 }
             }
             if let Some(to) = seg.blend.as_mut().and_then(|b| b.to.as_mut()) {
-                swap_proxy(to);
+                swap_proxy(to, len);
             }
             for o in &mut seg.overlays {
-                swap_proxy(&mut o.src);
+                swap_proxy(&mut o.src, len);
                 if let Some(to) = o.blend.as_mut().and_then(|b| b.to.as_mut()) {
-                    swap_proxy(&mut to.src);
+                    swap_proxy(&mut to.src, len);
                 }
             }
         }
@@ -1961,7 +2047,10 @@ impl App {
         self.settle_sound_edits(ctx);
         self.settle_motion_edits(ctx);
         self.background(ctx);
-        if let Some(frame) = self.player.poll() {
+        if let Some(frame) = self.player.poll().filter(|frame| {
+            self.player.is_playing() || self.shown == Some((frame.time, self.rev))
+        }) {
+            self.viewer_frame_time = Some(frame.time);
             if frame.is_blank() {
                 self.texture = None;
                 self.lk.scope = None;
@@ -2034,7 +2123,7 @@ impl App {
             self.lk.compare = !self.lk.compare;
             self.rev += 1;
         }
-        let (group, link, fit, transition, copy_attrs, paste_attrs) = ctx.input(|i| {
+        let (group, link, fit, transition, copy_attrs, paste_attrs, insert_gap) = ctx.input(|i| {
             let m = i.modifiers;
             (
                 !m.command && !m.alt && i.key_pressed(Key::G),
@@ -2043,6 +2132,7 @@ impl App {
                 m.command && !m.shift && i.key_pressed(Key::T),
                 m.command && m.alt && i.key_pressed(Key::C),
                 m.command && m.alt && i.key_pressed(Key::V),
+                m.alt && !m.command && !m.shift && i.key_pressed(Key::W),
             )
         });
         // Ctrl+C / Ctrl+V reach the app as Copy and Paste events, not keys.
@@ -2081,6 +2171,9 @@ impl App {
         }
         if transition {
             self.add_default_transition();
+        }
+        if insert_gap {
+            self.insert_gap_at_playhead(1.0);
         }
         if group {
             self.group_selection();
@@ -2316,6 +2409,20 @@ impl App {
                 self.freeze_frame_at_playhead(2.0);
                 ui.close_menu();
             }
+            if ui.button("Insert gap / blank silence (0.5s)")
+                .on_hover_text("Inserts 0.5s of black video and silence at the playhead, pushing later clips down")
+                .clicked()
+            {
+                self.insert_gap_at_playhead(0.5);
+                ui.close_menu();
+            }
+            if ui.button("Insert gap / blank silence (1s)   Alt+W")
+                .on_hover_text("Inserts 1s of black video and silence at the playhead, pushing later clips down")
+                .clicked()
+            {
+                self.insert_gap_at_playhead(1.0);
+                ui.close_menu();
+            }
             if ui.button("Add marker   M").clicked() {
                 self.add_marker_at_playhead();
                 ui.close_menu();
@@ -2458,6 +2565,20 @@ impl App {
                 self.paste_last_copy();
                 ui.close_menu();
             }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy Attributes   Ctrl+Alt+C")).on_hover_text("Copy Motion, Colour Look, Effects and Sound from the selected clip").clicked() {
+                if let Some(id) = self.selected {
+                    self.copy_attributes(id);
+                }
+                ui.close_menu();
+            }
+            let paste_attr_label = match &self.lk.copied_attrs {
+                Some(a) => format!("Paste Attributes (from \"{}\")   Ctrl+Alt+V", a.from_name),
+                None => "Paste Attributes   Ctrl+Alt+V".into(),
+            };
+            if ui.add_enabled(self.lk.copied_attrs.is_some() && self.selected.is_some(), egui::Button::new(paste_attr_label)).on_hover_text("Apply copied Motion, Colour, Effects and Sound to the selected clip(s)").clicked() {
+                self.paste_attributes(self.selected);
+                ui.close_menu();
+            }
             if ui.add_enabled(self.selected.is_some(), egui::Button::new(commands::with_keys("Delete the selected clip", commands::Cmd::Delete))).clicked() {
                 self.delete_selected();
                 ui.close_menu();
@@ -2598,16 +2719,21 @@ impl App {
                         .color(if rec { Color32::WHITE } else { Color32::from_rgb(245, 110, 105) }),
                 )
                 .fill(if rec { Color32::from_rgb(185, 42, 42) } else { BG2 });
-                if ui.add(btn).on_hover_text(commands::with_keys("Start / stop low-lag GPU game & mic recording", commands::Cmd::Record)).clicked() {
+                // No separate gear: the recorder will be its own app
+                // (AntonRecord). Its settings are a right-click away.
+                let rec_btn = ui.add(btn).on_hover_text(commands::with_keys(
+                    "Start / stop low-lag GPU game & mic recording. Right-click for recorder settings.",
+                    commands::Cmd::Record,
+                ));
+                if rec_btn.clicked() {
                     self.toggle_game_recording();
                 }
-                if ui
-                    .selectable_label(self.cap.open, egui::RichText::new("⚙").size(12.0))
-                    .on_hover_text("Game & Audio Recorder settings")
-                    .clicked()
-                {
-                    self.cap.open = !self.cap.open;
-                }
+                rec_btn.context_menu(|ui| {
+                    if ui.button("Recorder settings…").clicked() {
+                        self.cap.open = true;
+                        ui.close_menu();
+                    }
+                });
                 self.ai_button(ui);
                 let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let fmt = self.project.format().clone();
@@ -2711,11 +2837,15 @@ impl App {
             if home_resp.on_hover_text("Home: your projects").clicked() {
                 self.page = Page::Home;
             }
-            if let Some(ms) = self.first_frame_ms.filter(|_| bar.right() - (x0 + total_tabs_w) > 190.0) {
+            if bar.right() - (x0 + total_tabs_w) > 190.0 {
+                let version_label = match self.first_frame_ms {
+                    Some(ms) => format!("v{} ({}) · opened in {ms} ms", updates::VERSION, env!("ANTONCUT_BUILD_STAMP")),
+                    None => format!("v{} ({})", updates::VERSION, env!("ANTONCUT_BUILD_STAMP")),
+                };
                 p.text(
                     home.left_center() - Vec2::new(10.0, 0.0),
                     Align2::RIGHT_CENTER,
-                    format!("opened in {ms} ms"),
+                    version_label,
                     FontId::proportional(11.0),
                     Color32::from_gray(90),
                 );
@@ -2759,10 +2889,40 @@ impl App {
         self.h.areas.insert("pages", pages.response.rect);
     }
 
-    /// Elements tab: visual cards for channel overlays, crumpled paper stills (1-8), FX layer, and Retro SFX.
+    /// Elements tab: avatars, your own files (like green screens), and saved blocks.
     fn elements_browser(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Elements");
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.label(egui::RichText::new("Blank Space / Silence (Gap)").color(TEXT).strong());
+                ui.horizontal(|ui| {
+                    for (label, secs) in [("+ 0.5s", 0.5), ("+ 1s", 1.0), ("+ 2s", 2.0)] {
+                        if ui
+                            .small_button(label)
+                            .on_hover_text("Insert black video + silence at the playhead and ripple everything later")
+                            .clicked()
+                        {
+                            self.insert_gap_at_playhead(secs);
+                        }
+                    }
+                });
+                ui.label(egui::RichText::new("Alt+W · black + silence on main track (drag edge to resize)").small().color(DIM));
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                // Avatars, your own files (like green screens), and blocks of several clips.
+                self.avatar_section(ui);
+                self.my_elements_section(ui, ctx);
+                self.blocks_section(ui);
+            });
+        });
+    }
+
+    /// Presets tab: reusable Element Presets (keyed, resized & styled clips synced across instances).
+    fn presets_browser(&mut self, ui: &mut egui::Ui) {
+        let head = strip(ui, crate::theme::HEADER_H, BG2);
+        crate::theme::panel_title(ui.painter(), head, "Presets");
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             let avail = ui.available_width();
             let spacing = 6.0;
@@ -2772,12 +2932,8 @@ impl App {
             let card_h = thumb_h + 20.0;
 
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // Your own files, then blocks of several clips, to use again.
-                self.my_elements_section(ui, ctx);
-                self.blocks_section(ui);
-                // Saved Element Presets (user-created reusable configured clips)
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Saved Presets").color(TEXT).strong());
+                    ui.label(egui::RichText::new("Saved Element Presets").color(TEXT).strong());
                     if let Some(sel_id) = self.selected {
                         if self.project.timeline.clips.iter().any(|c| c.id == sel_id)
                             || self.project.timeline.connected.iter().any(|c| c.id == sel_id)
@@ -2790,7 +2946,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 if self.presets.presets.is_empty() {
-                    ui.label(egui::RichText::new("No saved presets yet. Right-click any configured clip on the timeline → \"★ Save as Element Preset...\"").small().color(DIM));
+                    ui.label(egui::RichText::new("Key out, resize or style any clip on the timeline, then click ★ Save Selected above or right-click the clip → \"★ Save as Element Preset...\"").small().color(DIM));
                 } else {
                     let presets_snapshot = self.presets.presets.clone();
                     let mut insert_id: Option<String> = None;
@@ -2852,7 +3008,6 @@ impl App {
                     }
                 }
                 ui.add_space(10.0);
-
             });
         });
     }
@@ -3255,6 +3410,7 @@ impl App {
                 }
             }
         }
+        self.paint_avatars(&p, canvas);
         self.mo.canvas = Some(canvas);
         match self.page {
             Page::Look => self.mask_on_canvas(ui),
@@ -3348,7 +3504,12 @@ impl App {
                     _ => ht.timecode(),
                 };
                 let tw = (label.len() as f32 * 6.8 + 16.0).max(58.0);
-                let tip_r = Rect::from_center_size(Pos2::new(hp.x.clamp(track.left() + tw * 0.5, track.right() - tw * 0.5), track.top() - 18.0), Vec2::new(tw, 22.0));
+                let tip_x = if track.width() > tw {
+                    hp.x.clamp(track.left() + tw * 0.5, track.right() - tw * 0.5)
+                } else {
+                    track.center().x
+                };
+                let tip_r = Rect::from_center_size(Pos2::new(tip_x, track.top() - 18.0), Vec2::new(tw, 22.0));
                 fg.rect_filled(tip_r, 4.0, Color32::from_rgba_unmultiplied(15, 15, 20, 235));
                 fg.text(tip_r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), Color32::WHITE);
             }
@@ -3580,6 +3741,8 @@ impl App {
     /// One frame of the whole editor. Needs no window, so the windowless
     /// mode can run it to take pictures and replay drags in tests.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) {
+        self.trim_avatar_texture_cache();
+        self.avatar_builder(ctx);
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_millis());
             if !self.windowless {
@@ -3596,8 +3759,10 @@ impl App {
         }
         self.collect_imports();
         self.collect_proxies();
+        self.collect_stabilization();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);
+        self.footage_picker_window(ctx);
         self.prompter_window(ctx);
         self.collect_my_elements(ctx);
         self.refresh_captions();
@@ -3632,9 +3797,11 @@ impl App {
         self.tick(ctx);
         self.update_meter(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{}{} — AntonCut",
+            "{}{} — AntonCut v{} ({})",
             self.project.name,
-            if self.dirty { " •" } else { "" }
+            if self.dirty { " •" } else { "" },
+            updates::VERSION,
+            env!("ANTONCUT_BUILD_STAMP"),
         )));
 
         if !self.viewer_fullscreen {
@@ -3685,6 +3852,8 @@ impl App {
                                 self.fx_browser(ui);
                             } else if self.el_browsing {
                                 self.elements_browser(ui, ctx);
+                            } else if self.presets.browsing {
+                                self.presets_browser(ui);
                             } else if self.c.browsing {
                                 self.captions_browser(ui);
                             } else {
@@ -4238,34 +4407,64 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
     let (job_tx, job_rx) = channel::<AssetJob>();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        for job in job_rx {
-            let stale = || live.load(Relaxed) != job.epoch;
+        // Two passes. First every file gets its first picture (one quick
+        // seek each), so the media pool fills in within seconds. Only then
+        // the slow work, file by file: the waveform (reads the whole sound,
+        // minutes for a long capture on a slow drive) and the rest of the
+        // strip. New files that arrive meanwhile get their picture first.
+        let mut first: std::collections::VecDeque<AssetJob> = Default::default();
+        let mut rest: std::collections::VecDeque<AssetJob> = Default::default();
+        let thumb = |job: &AssetJob, index: usize| {
             let count = if job.still { 1 } else { thumbs_for(job.secs) };
             let size = thumbs::thumb_size(job.size.0, job.size.1, THUMB_HEIGHT);
-            let thumb = |index: usize| {
-                let at = (index as f64 + 0.5) / count as f64 * job.secs;
-                if let Some(rgba) = thumbs::thumbnail(&job.path, job.still, at, size) {
-                    tx.send(Asset::Thumb { epoch: job.epoch, id: job.id, index, count, size, rgba }).ok();
-                    ctx.request_repaint();
-                }
-            };
-            // First picture, then the waveform, then the rest of the strip,
-            // so something useful shows up quickly.
-            if job.has_video && !stale() {
-                thumb(0);
+            let at = (index as f64 + 0.5) / count as f64 * job.secs;
+            if let Some(rgba) = thumbs::thumbnail(&job.path, job.still, at, size) {
+                tx.send(Asset::Thumb { epoch: job.epoch, id: job.id, index, count, size, rgba }).ok();
+                ctx.request_repaint();
             }
-            if job.has_audio && !stale() {
+        };
+        loop {
+            // Wait for work only when there is none queued.
+            if first.is_empty() && rest.is_empty() {
+                match job_rx.recv() {
+                    Ok(job) => first.push_back(job),
+                    Err(_) => break,
+                }
+            }
+            first.extend(job_rx.try_iter());
+            let stale = |job: &AssetJob| live.load(Relaxed) != job.epoch;
+            if let Some(job) = first.pop_front() {
+                if !stale(&job) {
+                    if job.has_video {
+                        thumb(&job, 0);
+                    }
+                    rest.push_back(job);
+                }
+                continue;
+            }
+            let Some(job) = rest.pop_front() else { continue };
+            if job.has_audio && !stale(&job) {
                 if let Some(peaks) = thumbs::waveform(&job.path) {
                     tx.send(Asset::Wave { epoch: job.epoch, id: job.id, peaks }).ok();
                     ctx.request_repaint();
                 }
             }
-            if job.has_video {
-                for index in 1..count {
-                    if stale() {
+            if job.has_video && !job.still {
+                for index in 1..thumbs_for(job.secs) {
+                    if stale(&job) {
                         break;
                     }
-                    thumb(index);
+                    // A newly imported file's first picture goes ahead of this strip.
+                    first.extend(job_rx.try_iter());
+                    if let Some(new) = first.pop_front() {
+                        if !stale(&new) {
+                            if new.has_video {
+                                thumb(&new, 0);
+                            }
+                            rest.push_back(new);
+                        }
+                    }
+                    thumb(&job, index);
                 }
             }
         }

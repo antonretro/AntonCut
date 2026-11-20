@@ -104,6 +104,8 @@ fn cache_key_at(src: &VideoSource, source_t: Time, canvas: (u32, u32)) -> u64 {
     // Quantize to ~1ms so slight float differences still hit the cache.
     (source_t.0 / 1_000).hash(&mut h);
     canvas.hash(&mut h);
+    serde_json::to_string(&src.grade).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&src.effects).unwrap_or_default().hash(&mut h);
     h.finish()
 }
 
@@ -352,108 +354,118 @@ impl Player {
             std::thread::spawn(move || mix(p, from, rate, shared, stop));
         }
 
-        // Keep about half a second ready across cuts, with a bounded RGBA queue.
+        // Keep about a second ready across cuts, with a bounded RGBA queue and
+        // one lookahead segment worker so cold-starting the next ffmpeg process
+        // happens while the current segment is still playing.
         let rate = f64::from(plan.fps.0) / f64::from(plan.fps.1.max(1));
-        let frames_ahead = ((rate * 0.5).ceil() as usize).clamp(12, 32);
+        let frames_ahead = ((rate * 0.75).ceil() as usize).clamp(16, 48);
         let (tx, frames) = sync_channel::<Frame>(frames_ahead);
         let (wake, stop_v) = (self.wake.clone(), stop.clone());
         let (segs, fps) = (plan.video.clone(), plan.fps);
-        let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
+        let canvas = (plan.size.0.max(2), plan.size.1.max(2));
         std::thread::spawn(move || {
-            for seg in segs {
-                if stop_v.load(Relaxed) {
-                    return;
-                }
-                if seg.end <= from {
-                    continue;
-                }
-                let a = seg.start.max(from);
-                if seg.layered() {
-                    // Moved clips on top: the whole frame drawn by ffmpeg.
-                    let one = seg.from_offset(a - seg.start);
-                    let mut gone = false;
+            let active_segs: Vec<VideoSeg> = segs.into_iter().filter(|s| s.end > from).collect();
+            let mut lookahead: Option<(Receiver<Frame>, std::thread::JoinHandle<()>)> = None;
+            let spawn_seg = |seg: VideoSeg, stop_s: Arc<AtomicBool>| -> (Receiver<Frame>, std::thread::JoinHandle<()>) {
+                let (stx, srx) = sync_channel::<Frame>(frames_ahead);
+                let handle = std::thread::spawn(move || {
+                    if stop_s.load(Relaxed) {
+                        return;
+                    }
+                    let a = seg.start.max(from);
+                    if seg.layered() {
+                        // Moved clips on top: the whole frame drawn by ffmpeg.
+                        let one = seg.from_offset(a - seg.start);
+                        let _ = decode_video(
+                            &VideoJob {
+                                path: std::path::Path::new(""),
+                                still: false,
+                                source_time: Time::ZERO,
+                                length: seg.end - a,
+                                source_size: (0, 0),
+                                out: canvas,
+                                fps,
+                                blend: None,
+                                grade: None,
+                                effects: &[],
+                                layered: Some(&one),
+                            },
+                            |i, rgba| {
+                                let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
+                                if time >= seg.end || stop_s.load(Relaxed) {
+                                    return false;
+                                }
+                                stx.send(Frame { time, width: canvas.0, height: canvas.1, rgba }).is_ok()
+                            },
+                        );
+                        return;
+                    }
+                    if seg.source.is_none() && seg.blend.is_none() {
+                        let _ = stx.send(Frame::blank(a));
+                        return;
+                    }
+                    let blend = seg.blend.clone().map(|mut b| {
+                        b.skip += a - seg.start;
+                        b
+                    });
+                    let out = if blend.is_some() { canvas } else { seg.source.as_ref().unwrap().preview_size(canvas) };
+                    let (path, still, source_time, source_size, grade, effects) = if let Some(src) = &seg.source {
+                        (
+                            src.path.as_path(),
+                            src.still,
+                            if blend.is_some() { src.source_in } else { src.source_in + (a - seg.start) },
+                            (src.width, src.height),
+                            src.grade.as_ref(),
+                            src.effects.as_slice(),
+                        )
+                    } else {
+                        (std::path::Path::new(""), false, Time::ZERO, canvas, None, &[][..])
+                    };
                     let _ = decode_video(
                         &VideoJob {
-                            path: std::path::Path::new(""),
-                            still: false,
-                            source_time: Time::ZERO,
+                            path,
+                            still,
+                            source_time,
                             length: seg.end - a,
-                            source_size: (0, 0),
-                            out: canvas,
+                            source_size,
+                            out,
                             fps,
-                            blend: None,
-                            grade: None, effects: &[],
-                            layered: Some(&one),
+                            blend: blend.as_ref().map(|b| (seg.source.as_ref(), b)),
+                            grade,
+                            effects,
+                            layered: None,
                         },
                         |i, rgba| {
                             let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
-                            if time >= seg.end || stop_v.load(Relaxed) {
+                            if time >= seg.end || stop_s.load(Relaxed) {
                                 return false;
                             }
-                            gone = tx.send(Frame { time, width: canvas.0, height: canvas.1, rgba }).is_err();
-                            wake();
-                            !gone
+                            stx.send(Frame { time, width: out.0, height: out.1, rgba }).is_ok()
                         },
                     );
-                    if gone || stop_v.load(Relaxed) {
-                        return;
-                    }
-                    continue;
+                });
+                (srx, handle)
+            };
+
+            for (idx, seg) in active_segs.iter().enumerate() {
+                if stop_v.load(Relaxed) {
+                    return;
                 }
-                if seg.source.is_none() && seg.blend.is_none() {
-                    if tx.send(Frame::blank(a)).is_err() {
+                let (srx, handle) = match lookahead.take() {
+                    Some(prev) => prev,
+                    None => spawn_seg(seg.clone(), stop_v.clone()),
+                };
+                if let Some(next_seg) = active_segs.get(idx + 1) {
+                    lookahead = Some(spawn_seg(next_seg.clone(), stop_v.clone()));
+                }
+                while let Ok(frame) = srx.recv() {
+                    if stop_v.load(Relaxed) || tx.send(frame).is_err() {
+                        let _ = handle.join();
                         return;
                     }
                     wake();
-                    continue;
                 }
-                let blend = seg.blend.clone().map(|mut b| {
-                    b.skip += a - seg.start;
-                    b
-                });
-                let out = if blend.is_some() { canvas } else { seg.source.as_ref().unwrap().preview_size(canvas) };
-                let (path, still, source_time, source_size, grade, effects) = if let Some(src) = &seg.source {
-                    (
-                        src.path.as_path(),
-                        src.still,
-                        if blend.is_some() { src.source_in } else { src.source_in + (a - seg.start) },
-                        (src.width, src.height),
-                        src.grade.as_ref(),
-                        src.effects.as_slice(),
-                    )
-                } else {
-                    (std::path::Path::new(""), false, Time::ZERO, canvas, None, &[][..])
-                };
-                let mut gone = false;
-                let _ = decode_video(
-                    &VideoJob {
-                        path,
-                        still,
-                        source_time,
-                        length: seg.end - a,
-                        source_size,
-                        out,
-                        fps,
-                        blend: blend.as_ref().map(|b| (seg.source.as_ref(), b)),
-                        grade,
-                        effects,
-                        layered: None,
-                    },
-                    |i, rgba| {
-                        let time = a + Time::from_frames(i as i64, fps.0 as i64, fps.1 as i64);
-                        if time >= seg.end || stop_v.load(Relaxed) {
-                            return false;
-                        }
-                        // Blocks while the UI has enough frames; fails once
-                        // playback has been stopped.
-                        gone = tx.send(Frame { time, width: out.0, height: out.1, rgba }).is_err();
-                        wake();
-                        !gone
-                    },
-                );
-                if gone || stop_v.load(Relaxed) {
-                    return;
-                }
+                let _ = handle.join();
             }
         });
 
@@ -468,6 +480,7 @@ impl Player {
         let at = self.session.as_ref().map(|_| self.position());
         if let Some(s) = self.session.take() {
             s.stop.store(true, Relaxed);
+            *self.scrubber.result.lock().unwrap() = None;
             if let Some(audio) = &self.audio {
                 let mut ring = audio.shared.ring.lock().unwrap();
                 ring.clear();
@@ -511,7 +524,7 @@ impl Player {
         }
         // At the very end, show the last frame instead of nothing.
         let t = time.min(plan.duration - plan.frame()).max(Time::ZERO);
-        let canvas = fit(plan.size.0, plan.size.1, PREVIEW_MAX);
+        let canvas = (plan.size.0.max(2), plan.size.1.max(2));
         let job = match plan.video_at(t) {
             Some(seg) => Still {
                 layered: seg.layered().then(|| seg.from_offset(t - seg.start)),

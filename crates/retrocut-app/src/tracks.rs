@@ -537,6 +537,7 @@ pub enum MenuTarget {
     Transition(TransitionId),
     /// A keyframe on a Motion sub-layer: the clip and the key's time in the clip.
     Keyframe(ClipId, Time),
+    EffectKeyframe(ClipId, usize, Time),
     /// Nothing there: the time clicked.
     Empty(Time),
 }
@@ -584,8 +585,9 @@ pub struct State {
     pub layer_props: Option<Track>,
     /// A caption being retyped on the Captions sub-layer: (its line, text so far).
     pub caption_edit: Option<(retrocut_core::captions::Line, String)>,
-    /// A title pill being dragged horizontally on the Titles row: (id, start_x, orig_start, target_time).
-    pub title_drag: Option<(u64, f32, Time, Time)>,
+    /// A title pill being dragged on the Titles rows: `(id, start_x, orig_start, target_time, from_lane, target_lane)`
+    /// where lanes are 0-based (`0 = T1`, `1 = T2`...).
+    pub title_drag: Option<(u64, f32, Time, Time, usize, usize)>,
 }
 
 impl Default for State {
@@ -779,13 +781,10 @@ impl App {
 
     /// One more title layer row (T2, T3...) above the tracks.
     pub(crate) fn add_title_layer(&mut self) {
-        if self.tracks.extra_title >= 5 {
-            self.status = "The timeline shows up to 6 title layers.".into();
-            return;
-        }
-        self.tracks.extra_title += 1;
         let (rows, _) = self.title_lane_layout();
-        self.status = format!("Added title layer T{rows}. Titles that overlap in time stack onto it.");
+        self.tracks.extra_title = (rows as i32).max(self.tracks.extra_title + 1);
+        let (rows, _) = self.title_lane_layout();
+        self.status = format!("Added title layer T{rows}. Drag any title onto T1..T{rows} to place it on that row.");
     }
 
     pub(crate) fn add_bg_track(&mut self) {
@@ -875,7 +874,7 @@ impl App {
             MenuTarget::Storyline(id, _) if self.selection().contains(&id) => {}
             // Right-clicking one of several selected clips keeps them all selected.
             MenuTarget::Connected(id) if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) => {}
-            MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) | MenuTarget::Keyframe(id, _) => {
+            MenuTarget::Storyline(id, _) | MenuTarget::Connected(id) | MenuTarget::Keyframe(id, _) | MenuTarget::EffectKeyframe(id, _, _) => {
                 self.click_clip(Some(id), false);
                 self.t.selected = None;
                 self.ti.selected = None;
@@ -891,81 +890,111 @@ impl App {
 
     /// The right-click menu: only the items that apply to what was clicked.
     /// Every item calls the same action as the menus and shortcuts.
+    /// "Speed & Footage" in a clip's right-click menu: the things done most
+    /// often to a clip without opening the Inspector.
+    fn speed_footage_menu(&mut self, ui: &mut egui::Ui, id: ClipId, has_video: bool) -> bool {
+        let mut done = false;
+        let speed = self
+            .project
+            .timeline
+            .effects(id)
+            .and_then(|fx| fx.iter().find(|e| e.on && e.kind == "speed"))
+            .map_or(1.0_f32, |e| e.amount);
+        ui.menu_button("Speed & Footage", |ui| {
+            ui.set_min_width(220.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            if has_video && ui.button("Pick another part of the footage…").on_hover_text("Same as double-clicking the clip: slide or trim to another moment").clicked() {
+                self.open_footage_picker(ui.ctx(), id);
+                done = true;
+            }
+            if has_video {
+                ui.separator();
+            }
+            let ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
+            for (label, mult) in [("Half speed (0.5×)", 0.5_f32), ("Normal speed (1×)", 1.0), ("Double speed (2×)", 2.0), ("Fast-forward (4×)", 4.0)] {
+                let now = (speed.abs() - mult).abs() < 0.03;
+                if ui.selectable_label(now, label).clicked() {
+                    let signed = if speed < 0.0 && mult != 1.0 { -mult } else { mult };
+                    self.set_speed_of(&ids, signed);
+                    done = true;
+                }
+            }
+            let reversed = speed < 0.0;
+            if ui.selectable_label(reversed, "Play backwards").clicked() {
+                self.set_speed_of(&ids, -speed);
+                done = true;
+            }
+        });
+        done
+    }
+
+    /// Set the speed of clips as one undo step (1× removes the speed effect).
+    fn set_speed_of(&mut self, ids: &[ClipId], speed: f32) {
+        let ids = ids.to_vec();
+        let what = if speed < 0.0 { "Played backwards".to_string() } else { format!("Speed {}×", speed) };
+        self.edit(&what, |t| {
+            for cid in ids {
+                if let Some(fx) = t.effects_mut(cid) {
+                    if (speed - 1.0).abs() < 0.01 {
+                        fx.retain(|e| e.kind != "speed");
+                    } else if let Some(e) = fx.iter_mut().find(|e| e.kind == "speed") {
+                        e.amount = speed;
+                        e.on = true;
+                    } else {
+                        fx.push(retrocut_core::Effect { kind: "speed".into(), amount: speed, on: true, ..Default::default() });
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+
     pub(crate) fn timeline_menu(&mut self, ui: &mut egui::Ui) {
         let Some(target) = self.tracks.menu else {
             ui.close_menu();
             return;
         };
+        ui.set_min_width(235.0);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         let mut done = false;
         match target {
             MenuTarget::Storyline(id, at) => {
-                done |= self.caption_clip_menu(ui, id);
                 let has_video = self.project.timeline.clip(id)
                     .filter(|clip| clip.name != "Gap")
                     .and_then(|clip| self.project.media(clip.media))
                     .is_some_and(|media| media.has_video);
-                if has_video {
-                    if ui.button("Add linked blurred background").clicked() {
-                        if let Some(background) = self.add_linked_blurred_background(id, false) {
-                            self.click_clip(Some(background), false);
-                        }
-                        done = true;
-                    }
-                    if ui
-                        .button("Add linked blurred background + drop shadow")
-                        .on_hover_text("Adds a blurred background on BG1 and a Drop shadow on this clip")
-                        .clicked()
-                    {
-                        if let Some(background) = self.add_linked_blurred_background(id, true) {
-                            self.click_clip(Some(background), false);
-                        }
-                        done = true;
-                    }
+                let has_audio = self.project.timeline.clip(id)
+                    .and_then(|clip| self.project.media(clip.media))
+                    .is_some_and(|media| media.has_audio);
+                if has_video && ui.button("Edit animation…").on_hover_text("Open this clip in the Motion & FX Keyframe Dope Sheet").clicked() {
+                    self.click_clip(Some(id), false);
+                    self.t.selected = None;
+                    self.ti.selected = None;
+                    self.page = crate::Page::Motion;
+                    done = true;
                 }
+                if ui.button("Show in the Inspector").clicked() {
+                    self.click_clip(Some(id), false);
+                    self.t.selected = None;
+                    self.ti.selected = None;
+                    done = true;
+                }
+                ui.separator();
                 let over = self.project.timeline.span_of(id).is_ok_and(|s| s.start < self.playhead && self.playhead < s.end);
-                let split = ui.add_enabled(over, egui::Button::new("Split at the playhead   Ctrl+B")).on_disabled_hover_text("Put the playhead over this clip first");
+                let split = ui.add_enabled(over, egui::Button::new("Split at playhead   Ctrl+B")).on_disabled_hover_text("Put the playhead over this clip first");
                 if split.clicked() {
                     self.split();
                     done = true;
                 }
-                if ui.button("❄ Freeze frame at playhead (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                if ui.button("Freeze frame (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
-                let sel_count = self.tracks.multi.len();
-                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
-                ui.separator();
-                done |= self.link_and_preset_menu(ui, id);
-                ui.separator();
-                if ui.button("📦 Group into Compound Clip   Alt+G").clicked() {
-                    self.compound_selection();
-                    done = true;
-                }
-                let can_detach = self
-                    .project
-                    .timeline
-                    .clip(id)
-                    .is_some_and(|c| !c.audio_detached && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_audio));
-                if can_detach {
-                    if ui.button("Detach audio to A2").on_hover_text("Moves this clip's sound to A2 so you can edit or delete video and audio separately").clicked() {
-                        self.detach_audio_to_lane(id, -1);
-                        done = true;
-                    }
-                }
-                if can_detach || multi_audio {
-                    let label = if multi_audio {
-                        format!("Delete audio only ({sel_count} selected, keep video)")
-                    } else {
-                        "Delete audio only (keep video)".to_string()
-                    };
-                    if ui.button(label).on_hover_text("Removes sound from the selected clip(s) without deleting their video").clicked() {
-                        self.delete_audio_only(id);
-                        done = true;
-                    }
-                }
                 let is_freeze = self.project.timeline.clip(id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_freeze {
-                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
+                    ui.menu_button("Adjust freeze duration", |ui| {
+                        ui.set_min_width(150.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
                             if ui.button(format!("{secs:.0}s")).clicked() {
                                 self.edit(&format!("Freeze duration {secs:.0}s"), |t| {
@@ -992,16 +1021,34 @@ impl App {
                     done = true;
                 }
                 ui.separator();
-                let cut = self.project.timeline.cut_near(at).map(|(clip, _)| clip);
-                let dissolve = ui.add_enabled(cut.is_some(), egui::Button::new("Add a cross dissolve")).on_hover_text("On the cut nearest where you clicked");
-                if dissolve.clicked() {
-                    if let Some(clip) = cut {
-                        self.apply_transition(clip, DEFAULT_KIND);
-                    }
-                    done = true;
+                done |= self.speed_footage_menu(ui, id, has_video);
+                if has_video {
+                    ui.menu_button("Background", |ui| {
+                        ui.set_min_width(240.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        if ui.button("Add linked blurred background").clicked() {
+                            if let Some(background) = self.add_linked_blurred_background(id, false) {
+                                self.click_clip(Some(background), false);
+                            }
+                            done = true;
+                        }
+                        if ui
+                            .button("Add linked blurred background + drop shadow")
+                            .on_hover_text("Adds a blurred background on BG1 and a Drop shadow on this clip")
+                            .clicked()
+                        {
+                            if let Some(background) = self.add_linked_blurred_background(id, true) {
+                                self.click_clip(Some(background), false);
+                            }
+                            done = true;
+                        }
+                    });
                 }
+                let cut = self.project.timeline.cut_near(at).map(|(clip, _)| clip);
                 if let Some(clip) = cut {
-                    ui.menu_button("Add transition at cut ▸", |ui| {
+                    ui.menu_button("Transitions", |ui| {
+                        ui.set_min_width(180.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         for &(kind, label) in [
                             ("fade", "Cross Dissolve"),
                             ("fadeblack", "Dip to Black"),
@@ -1019,21 +1066,100 @@ impl App {
                         }
                     });
                 }
-                let several = self.selection().len() > 1;
-                let group = if several { "Group the selected clips   G" } else { "Group into a section   G" };
-                if ui.button(group).on_hover_text("Shift+click clips first to group several").clicked() {
-                    self.group_selection();
-                    done = true;
+                ui.menu_button("Copy & Paste", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    let has_copied = self.lk.copied_attrs.is_some();
+                    let paste_attr_label = match &self.lk.copied_attrs {
+                        Some(a) => format!("Paste Attributes (from \"{}\")   Ctrl+Alt+V", a.from_name),
+                        None => "Paste Attributes   Ctrl+Alt+V".into(),
+                    };
+                    if ui.button("Copy Clip & Attributes   Ctrl+C").clicked() {
+                        self.copy_clips(ui.ctx());
+                        done = true;
+                    }
+                    if ui.button("Copy Attributes Only   Ctrl+Alt+C").clicked() {
+                        self.copy_attributes(id);
+                        done = true;
+                    }
+                    if ui.add_enabled(has_copied, egui::Button::new(paste_attr_label)).clicked() {
+                        self.paste_attributes(Some(id));
+                        done = true;
+                    }
+                    ui.separator();
+                    if ui.button("★ Save as Element Preset…").clicked() {
+                        self.open_save_preset_modal(id);
+                        done = true;
+                    }
+                    if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                        if ui.button("Edit Linked Preset (Sync All)").clicked() {
+                            self.enter_preset_editor(&pid);
+                            done = true;
+                        }
+                    }
+                });
+                ui.menu_button("Group & Link", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    let several = self.selection().len() > 1;
+                    let group = if several { "Group selected clips   G" } else { "Group into a section   G" };
+                    if ui.button(group).on_hover_text("Shift+click clips first to group several").clicked() {
+                        self.group_selection();
+                        done = true;
+                    }
+                    if ui.button("Group into Compound Clip   Alt+G").clicked() {
+                        self.compound_selection();
+                        done = true;
+                    }
+                    ui.separator();
+                    done |= self.link_and_preset_menu(ui, id);
+                });
+                let sel_count = self.tracks.multi.len();
+                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
+                let can_detach = self
+                    .project
+                    .timeline
+                    .clip(id)
+                    .is_some_and(|c| !c.audio_detached && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_audio));
+                if has_audio || can_detach || multi_audio {
+                    ui.menu_button("Audio & Voice", |ui| {
+                        ui.set_min_width(230.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        done |= self.caption_clip_menu(ui, id);
+                        if can_detach || multi_audio {
+                            ui.separator();
+                        }
+                        if can_detach {
+                            if ui.button("Detach audio to A2").on_hover_text("Moves this clip's sound to A2 so you can edit or delete video and audio separately").clicked() {
+                                self.detach_audio_to_lane(id, -1);
+                                done = true;
+                            }
+                        }
+                        if can_detach || multi_audio {
+                            let label = if multi_audio {
+                                format!("Delete audio only ({sel_count} selected)")
+                            } else {
+                                "Delete audio only (keep video)".to_string()
+                            };
+                            if ui.button(label).on_hover_text("Removes sound from the selected clip(s) without deleting their video").clicked() {
+                                self.delete_audio_only(id);
+                                done = true;
+                            }
+                        }
+                    });
                 }
-                if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {
-                    self.copy_attributes(id);
-                    done = true;
-                }
-                if ui
-                    .add_enabled(self.lk.copied_attrs.is_some(), egui::Button::new("Paste Attributes   Ctrl+Alt+V"))
-                    .clicked()
-                {
-                    self.paste_attributes(Some(id));
+            }
+            MenuTarget::Connected(id) => {
+                let has_video = self.project.timeline.connected.iter().find(|c| c.id == id)
+                    .is_some_and(|c| retrocut_core::timeline::is_picture_lane(c.lane) && self.project.media(c.media).is_some_and(|m| m.has_video));
+                let has_audio = self.project.timeline.connected.iter().find(|c| c.id == id)
+                    .and_then(|c| self.project.media(c.media))
+                    .is_some_and(|m| m.has_audio);
+                if has_video && ui.button("Edit animation…").on_hover_text("Open this clip in the Motion & FX Keyframe Dope Sheet").clicked() {
+                    self.click_clip(Some(id), false);
+                    self.t.selected = None;
+                    self.ti.selected = None;
+                    self.page = crate::Page::Motion;
                     done = true;
                 }
                 if ui.button("Show in the Inspector").clicked() {
@@ -1042,9 +1168,7 @@ impl App {
                     self.ti.selected = None;
                     done = true;
                 }
-            }
-            MenuTarget::Connected(id) => {
-                done |= self.caption_clip_menu(ui, id);
+                ui.separator();
                 let can_split = self
                     .project
                     .timeline
@@ -1059,45 +1183,21 @@ impl App {
                     })
                     .unwrap_or(false);
                 if ui
-                    .add_enabled(can_split, egui::Button::new("Split at the playhead   Ctrl+B"))
+                    .add_enabled(can_split, egui::Button::new("Split at playhead   Ctrl+B"))
                     .clicked()
                 {
                     self.split_clip_or_playhead(Some(id), self.playhead);
                     done = true;
                 }
-                if ui.button("❄ Freeze frame at playhead (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                if ui.button("Freeze frame (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
-                let sel_count = self.tracks.multi.len();
-                if sel_count > 1
-                    && ui
-                        .button("Bake to one row")
-                        .on_hover_text("Cuts the selected clips wherever one covers another, removes the hidden parts and puts what is left on one row. Clips you can see through (keyed, faded or shrunk) will look different afterwards.")
-                        .clicked()
-                {
-                    let ids = self.tracks.multi.clone();
-                    match self.edit("Baked to one row", |t| t.bake_to_one_row(&ids)) {
-                        Some((pieces, lane)) => {
-                            self.tracks.multi.clear();
-                            self.selected = None;
-                            let row = match retrocut_core::timeline::bg_row(lane) {
-                                Some(n) => format!("BG{n}"),
-                                None => format!("V{}", lane + 1),
-                            };
-                            self.status = format!("Baked into {pieces} clips on {row}.");
-                        }
-                        None => self.status = "Bake needs two or more picture clips selected on the rows above or below the main track.".into(),
-                    }
-                    done = true;
-                }
-                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
-                ui.separator();
-                done |= self.link_and_preset_menu(ui, id);
-                ui.separator();
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
-                    ui.menu_button("❄ Adjust freeze duration ▸", |ui| {
+                    ui.menu_button("Adjust freeze duration", |ui| {
+                        ui.set_min_width(150.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         let max_len = Time::from_secs(24.0 * 3600.0);
                         for secs in [1.0_f64, 2.0, 3.0, 5.0, 10.0] {
                             if ui.button(format!("{secs:.0}s")).clicked() {
@@ -1119,21 +1219,94 @@ impl App {
                         }
                     });
                 }
-                if ui.button("Copy Attributes (Motion, Look, FX, Sound)   Ctrl+Alt+C").clicked() {
-                    self.copy_attributes(id);
-                    done = true;
-                }
-                if ui
-                    .add_enabled(self.lk.copied_attrs.is_some(), egui::Button::new("Paste Attributes   Ctrl+Alt+V"))
-                    .clicked()
-                {
-                    self.paste_attributes(Some(id));
-                    done = true;
-                }
                 if ui.button("Delete   Del").clicked() {
                     self.delete_selected();
                     done = true;
                 }
+                ui.separator();
+                done |= self.speed_footage_menu(ui, id, has_video);
+                ui.menu_button("Copy & Paste", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    let has_copied = self.lk.copied_attrs.is_some();
+                    let paste_attr_label = match &self.lk.copied_attrs {
+                        Some(a) => format!("Paste Attributes (from \"{}\")   Ctrl+Alt+V", a.from_name),
+                        None => "Paste Attributes   Ctrl+Alt+V".into(),
+                    };
+                    if ui.button("Copy Clip & Attributes   Ctrl+C").clicked() {
+                        self.copy_clips(ui.ctx());
+                        done = true;
+                    }
+                    if ui.button("Copy Attributes Only   Ctrl+Alt+C").clicked() {
+                        self.copy_attributes(id);
+                        done = true;
+                    }
+                    if ui.add_enabled(has_copied, egui::Button::new(paste_attr_label)).clicked() {
+                        self.paste_attributes(Some(id));
+                        done = true;
+                    }
+                    ui.separator();
+                    if ui.button("★ Save as Element Preset…").clicked() {
+                        self.open_save_preset_modal(id);
+                        done = true;
+                    }
+                    if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
+                        if ui.button("Edit Linked Preset (Sync All)").clicked() {
+                            self.enter_preset_editor(&pid);
+                            done = true;
+                        }
+                    }
+                });
+                let sel_count = self.tracks.multi.len();
+                ui.menu_button("Track & Link", |ui| {
+                    ui.set_min_width(230.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    if let Some((from, video)) = self.connected_lane(id) {
+                        if ui.add_enabled(lane_move(from, from + 1, video).is_some(), egui::Button::new("Move up a track")).clicked() {
+                            self.step_track(id, true);
+                            done = true;
+                        }
+                        if ui.add_enabled(lane_move(from, from - 1, video).is_some(), egui::Button::new("Move down a track")).clicked() {
+                            self.step_track(id, false);
+                            done = true;
+                        }
+                        ui.separator();
+                    }
+                    let linked = self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
+                    let link = if linked { "Unlink from main track   Ctrl+Alt+L" } else { "Link to main track   Ctrl+Alt+L" };
+                    if ui.button(link).on_hover_text("A linked clip is trimmed and split with its storyline anchor clip").clicked() {
+                        if let Some(now) = self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.linked) {
+                            let what = if now { "Unlinked from its clip" } else { "Linked to its clip: it trims and splits with it now" };
+                            self.edit(what, |t| t.set_linked(id, !now));
+                        }
+                        done = true;
+                    }
+                    done |= self.link_and_preset_menu(ui, id);
+                    if sel_count > 1 {
+                        ui.separator();
+                        if ui
+                            .button("Bake to one row")
+                            .on_hover_text("Cuts the selected clips wherever one covers another, removes the hidden parts and puts what is left on one row.")
+                            .clicked()
+                        {
+                            let ids = self.tracks.multi.clone();
+                            match self.edit("Baked to one row", |t| t.bake_to_one_row(&ids)) {
+                                Some((pieces, lane)) => {
+                                    self.tracks.multi.clear();
+                                    self.selected = None;
+                                    let row = match retrocut_core::timeline::bg_row(lane) {
+                                        Some(n) => format!("BG{n}"),
+                                        None => format!("V{}", lane + 1),
+                                    };
+                                    self.status = format!("Baked into {pieces} clips on {row}.");
+                                }
+                                None => self.status = "Bake needs two or more picture clips selected on the rows above or below the main track.".into(),
+                            }
+                            done = true;
+                        }
+                    }
+                });
+                let multi_audio = self.tracks.multi.contains(&id) && sel_count > 1;
                 let can_detach_conn = self
                     .project
                     .timeline
@@ -1141,47 +1314,39 @@ impl App {
                     .iter()
                     .find(|c| c.id == id)
                     .is_some_and(|c| c.lane > 0 && !c.sound.mute && self.project.media(c.media).is_some_and(|m| m.has_video && m.has_audio));
-                if can_detach_conn {
-                    if ui.button("Unlink / Detach audio").on_hover_text("Separates this video's sound into an independent audio clip so you can move, trim, or delete it on its own").clicked() {
-                        self.detach_connected_audio(id, None, None);
-                        done = true;
-                    }
-                }
-                if can_detach_conn || multi_audio {
-                    let label = if multi_audio {
-                        format!("Delete audio only ({sel_count} selected, keep video)")
-                    } else {
-                        "Delete audio only (keep video)".to_string()
-                    };
-                    if ui.button(label).on_hover_text("Removes the audio from the selected video clip(s) while keeping the video").clicked() {
-                        self.delete_audio_only(id);
-                        done = true;
-                    }
-                }
-                if let Some(parent_id) = self.reattach_target_for(id) {
-                    if ui.button("Re-attach audio to Main (A1)").on_hover_text("Moves this detached audio clip back onto Main aud (A1) with its video").clicked() {
-                        self.reattach_audio_to_main(id, parent_id);
-                        done = true;
-                    }
-                }
-                if let Some((from, video)) = self.connected_lane(id) {
-                    if ui.add_enabled(lane_move(from, from + 1, video).is_some(), egui::Button::new("Move up a track")).clicked() {
-                        self.step_track(id, true);
-                        done = true;
-                    }
-                    if ui.add_enabled(lane_move(from, from - 1, video).is_some(), egui::Button::new("Move down a track")).clicked() {
-                        self.step_track(id, false);
-                        done = true;
-                    }
-                }
-                let linked = self.project.timeline.connected.iter().any(|c| c.id == id && c.linked);
-                let link = if linked { "Unlink from main track   Ctrl+Alt+L" } else { "Link to main track   Ctrl+Alt+L" };
-                if ui.button(link).on_hover_text("A linked clip is trimmed and split with its storyline anchor clip").clicked() {
-                    if let Some(now) = self.project.timeline.connected.iter().find(|c| c.id == id).map(|c| c.linked) {
-                        let what = if now { "Unlinked from its clip" } else { "Linked to its clip: it trims and splits with it now" };
-                        self.edit(what, |t| t.set_linked(id, !now));
-                    }
-                    done = true;
+                let reattach = self.reattach_target_for(id);
+                if has_audio || can_detach_conn || multi_audio || reattach.is_some() {
+                    ui.menu_button("Audio & Voice", |ui| {
+                        ui.set_min_width(230.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        done |= self.caption_clip_menu(ui, id);
+                        if can_detach_conn || multi_audio || reattach.is_some() {
+                            ui.separator();
+                        }
+                        if can_detach_conn {
+                            if ui.button("Unlink / Detach audio").on_hover_text("Separates this video's sound into an independent audio clip").clicked() {
+                                self.detach_connected_audio(id, None, None);
+                                done = true;
+                            }
+                        }
+                        if can_detach_conn || multi_audio {
+                            let label = if multi_audio {
+                                format!("Delete audio only ({sel_count} selected)")
+                            } else {
+                                "Delete audio only (keep video)".to_string()
+                            };
+                            if ui.button(label).on_hover_text("Removes the audio from the selected video clip(s) while keeping the video").clicked() {
+                                self.delete_audio_only(id);
+                                done = true;
+                            }
+                        }
+                        if let Some(parent_id) = reattach {
+                            if ui.button("Re-attach audio to Main (A1)").on_hover_text("Moves this detached audio clip back onto Main audio (A1)").clicked() {
+                                self.reattach_audio_to_main(id, parent_id);
+                                done = true;
+                            }
+                        }
+                    });
                 }
             }
             MenuTarget::Title(id) => {
@@ -1210,6 +1375,7 @@ impl App {
                 }
             }
             MenuTarget::Keyframe(id, at) => done = self.keyframe_menu(ui, id, at),
+            MenuTarget::EffectKeyframe(id, index, at) => done = self.effect_keyframe_menu(ui,id,index,at),
             MenuTarget::Transition(id) => {
                 if ui.button("Remove   Del").clicked() {
                     self.t.selected = Some(id);
@@ -1279,17 +1445,6 @@ impl App {
                 Ok(())
             });
             done = true;
-        }
-        ui.separator();
-        if ui.button("★ Save as Element Preset...").clicked() {
-            self.open_save_preset_modal(id);
-            done = true;
-        }
-        if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-            if ui.button("✎ Edit Linked Preset (Sync All)").clicked() {
-                self.enter_preset_editor(&pid);
-                done = true;
-            }
         }
         done
     }

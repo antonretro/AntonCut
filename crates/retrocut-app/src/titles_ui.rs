@@ -23,6 +23,9 @@ pub struct State {
     /// Viewer drag: where the title's anchor point was when the drag began.
     drag_from: Option<[f32; 2]>,
     focus_text: bool,
+    pub rank_badge: String,
+    pub banner_title: String,
+    pub banner_sub: String,
 }
 
 fn rgb(c: [u8; 3], alpha: f32) -> Color32 {
@@ -184,8 +187,39 @@ impl App {
     pub(crate) fn titles_browser(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width();
         let mut add: Option<&'static str> = None;
+        let mut make_banner: Option<bool> = None;
+        if self.ti.rank_badge.is_empty() && self.ti.banner_title.is_empty() && self.ti.banner_sub.is_empty() {
+            self.ti.rank_badge = "#10".into();
+            self.ti.banner_title = "METROID DREAD".into();
+            self.ti.banner_sub = "Nintendo Switch · 2021".into();
+        }
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_max_width(width - 16.0);
+            egui::Frame::new().fill(crate::BG2).stroke(Stroke::new(1.0_f32, crate::LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                ui.set_width((width - 34.0).max(120.0));
+                ui.label(egui::RichText::new("Switch Lower-Third Banner Preset").color(TEXT).strong().size(12.5));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Rank").color(DIM).small());
+                    ui.add(egui::TextEdit::singleline(&mut self.ti.rank_badge).desired_width(42.0).hint_text("#10"));
+                    ui.label(egui::RichText::new("Title").color(DIM).small());
+                    ui.add(egui::TextEdit::singleline(&mut self.ti.banner_title).desired_width((ui.available_width() - 8.0).max(60.0)).hint_text("GAME TITLE"));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Subtitle").color(DIM).small());
+                    ui.add(egui::TextEdit::singleline(&mut self.ti.banner_sub).desired_width((ui.available_width() - 8.0).max(60.0)).hint_text("Nintendo Switch · 2021"));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new("+ Add Banner at Playhead").color(Color32::WHITE)).fill(accent()).corner_radius(4.0)).clicked() {
+                        make_banner = Some(false);
+                    }
+                    if ui.button("★ Save to Presets").on_hover_text("Also saves this banner into Effects → Presets").clicked() {
+                        make_banner = Some(true);
+                    }
+                });
+            });
+            ui.add_space(8.0);
             ui.add(egui::Label::new(egui::RichText::new("Drag a title onto the timeline, or double-click to add it at the playhead. Then type your text on the right.").color(DIM).small()).wrap());
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -226,33 +260,110 @@ impl App {
         if let Some(id) = add {
             self.add_title_at(id, self.playhead);
         }
+        if let Some(save_preset) = make_banner {
+            self.create_switch_banner_overlay(save_preset);
+        }
+    }
+
+    pub(crate) fn create_switch_banner_overlay(&mut self, save_as_preset: bool) {
+        let f = self.project.format();
+        let (w, h) = (f.width.max(64), f.height.max(64));
+        let rank = self.ti.rank_badge.trim().to_string();
+        let title = self.ti.banner_title.trim().to_string();
+        let subtitle = self.ti.banner_sub.trim().to_string();
+        let label_name = if rank.is_empty() { title.clone() } else { format!("{rank} {title}") };
+        let safe: String = label_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let base_dir = self.path.as_ref().and_then(|p| p.parent().map(|d| d.join("graphics"))).unwrap_or_else(|| crate::settings::Settings::file().with_file_name("graphics"));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let out_png = base_dir.join(format!("{safe}_{stamp}.png"));
+        let args = serde_json::json!({
+            "style": "switch_banner",
+            "rank": rank,
+            "title": title,
+            "subtitle": subtitle,
+        });
+        let py_script = crate::mcp::build_graphic_python(&args, &out_png, (w, h));
+        let py_file = std::env::temp_dir().join(format!("antoncut_banner_{}.py", std::process::id()));
+        if std::fs::write(&py_file, py_script).is_err() {
+            self.status = "Couldn't write banner generator script.".into();
+            return;
+        }
+        let ok = retrocut_media::command("python").arg("-I").arg(&py_file).status().is_ok_and(|s| s.success());
+        let _ = std::fs::remove_file(&py_file);
+        if !ok || !out_png.is_file() {
+            self.status = "Couldn't render banner PNG with Python/Pillow.".into();
+            return;
+        }
+        let Ok(mut item) = crate::media_item(out_png) else {
+            self.status = "Couldn't import generated banner PNG.".into();
+            return;
+        };
+        item.name = label_name.clone();
+        let media_id = self.project.add_media(item);
+        self.queue_assets(media_id);
+        let at = self.playhead;
+        let dur = Time::from_secs(4.0);
+        let span = self.project.timeline.span_at(at).or_else(|| self.project.timeline.spans().last().copied());
+        if let Some(span) = span {
+            let cid = self.edit(&format!("Added banner \"{label_name}\""), |t| {
+                let id = t.connect(span.id, (at - span.start).max(Time::ZERO), media_id, &label_name, Time::ZERO, dur, 2)?;
+                if let Some(m) = t.motion_mut(id) {
+                    if let Some(pm) = retrocut_core::motion::Motion::preset("Slide in from left", dur) {
+                        *m = pm;
+                    }
+                }
+                Ok(id)
+            });
+            if let Some(cid) = cid {
+                self.selected = Some(cid);
+                if save_as_preset {
+                    self.save_clip_as_preset_direct(cid, &label_name);
+                } else {
+                    self.status = format!("Added \"{label_name}\" banner at playhead.");
+                }
+            }
+        } else if save_as_preset {
+            self.status = "Put a clip on the timeline first to place and save the banner.".into();
+        }
     }
 
     // ---- the timeline row ------------------------------------------------
 
-    /// Packs overlapping titles into stacked sub-rows (row 0, 1, 2...).
+    /// Packs overlapping titles into stacked sub-rows (row 0 = T1, 1 = T2...),
+    /// respecting any explicit `Title::lane` set by dragging or tools.
     /// Returns `(total_rows, [(title_id, row_index)])`.
     pub(crate) fn title_lane_layout(&self) -> (usize, Vec<(TitleId, usize)>) {
         let tl = &self.project.timeline;
-        let mut ends: Vec<Time> = Vec::new();
+        let mut spans_by_row: Vec<Vec<(Time, Time)>> = Vec::new();
         let mut placed = Vec::with_capacity(tl.titles.len());
         let mut titles: Vec<_> = tl.titles.iter()
             .filter_map(|title| tl.title_start(title).map(|start| (start, title)))
             .collect();
         titles.sort_by_key(|(start, _)| *start);
-        for (start, t) in titles {
+        for &(start, t) in titles.iter().filter(|(_, t)| t.lane.is_some()) {
+            let row = t.lane.unwrap_or(1).saturating_sub(1);
+            if spans_by_row.len() <= row {
+                spans_by_row.resize_with(row + 1, Vec::new);
+            }
+            spans_by_row[row].push((start, start + t.duration));
+            placed.push((t.id, row));
+        }
+        for &(start, t) in titles.iter().filter(|(_, t)| t.lane.is_none()) {
             let end = start + t.duration;
-            let row = if let Some(idx) = ends.iter().position(|&e| e <= start) {
-                ends[idx] = end;
+            let row = if let Some(idx) = spans_by_row.iter().position(|spans| {
+                spans.iter().all(|&(s, e)| e <= start || end <= s)
+            }) {
+                spans_by_row[idx].push((start, end));
                 idx
             } else {
-                ends.push(end);
-                ends.len() - 1
+                spans_by_row.push(vec![(start, end)]);
+                spans_by_row.len() - 1
             };
             placed.push((t.id, row));
         }
-        // Layers added from the + menu show as empty rows even before a title overlaps.
-        (ends.len().max(1 + self.tracks.extra_title as usize), placed)
+        // Layers added from the + menu show as empty rows even before a title is placed on them.
+        (spans_by_row.len().max(1 + self.tracks.extra_title as usize), placed)
     }
 
     fn title_lane_colour(&self, key: &str) -> Color32 {
@@ -343,10 +454,10 @@ impl App {
 
     // ---- the viewer --------------------------------------------------------
 
-    /// Draw the titles showing at the playhead. The selected one gets a
-    /// frame and can be dragged to move it; clicking a title selects it.
+    /// Draw titles for the frame currently displayed in the viewer.
+    /// The selected one can be dragged to move it.
     pub(crate) fn titles_on_canvas(&mut self, ui: &mut egui::Ui, canvas: Rect) {
-        let t = self.playhead;
+        let Some(t) = self.viewer_frame_time else { return };
         let tl = &self.project.timeline;
         let showing: Vec<(TitleId, f64, f64)> = tl
             .titles
@@ -443,6 +554,24 @@ impl App {
             let mut secs = title.duration.secs() as f32;
             if ui.add(egui::Slider::new(&mut secs, 0.5..=30.0).suffix(" s").max_decimals(1)).changed() {
                 self.tweak(id, |t| t.duration = Time::from_secs(secs as f64));
+            }
+        });
+        let (rows, _) = self.title_lane_layout();
+        let cur_lane = self.title_lane(id).unwrap_or(0).max(0) as usize + 1;
+        let max_lane = rows.max(cur_lane) + 1;
+        crate::theme::prop_row(ui, "Layer", title.lane.is_some(), |ui| {
+            let mut lane = cur_lane;
+            egui::ComboBox::from_id_salt("title-layer-row").selected_text(format!("T{lane}")).width(72.0).show_ui(ui, |ui| {
+                for l in 1..=max_lane {
+                    let label = if l > rows { format!("T{l} (new)") } else { format!("T{l}") };
+                    ui.selectable_value(&mut lane, l, label);
+                }
+            });
+            if lane != cur_lane {
+                self.tweak(id, |t| t.lane = Some(lane));
+            }
+            if ui.small_button("+ Layer").on_hover_text("Add another title layer row").clicked() {
+                self.add_title_layer();
             }
         });
     }

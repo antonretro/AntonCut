@@ -22,6 +22,7 @@ wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
 # Pictures from the windowless mode (windowless.rs).
 png = "0.18"
+tempfile = "3"
 serde.workspace = true
 serde_json.workspace = true
 

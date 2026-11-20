@@ -178,7 +178,7 @@ impl App {
         if !self.project.captions.show {
             return;
         }
-        let t = self.playhead;
+        let Some(t) = self.viewer_frame_time else { return };
         let Some(line) = self.c.lines.iter().find(|l| t >= l.start && t < l.end) else { return };
         let look = self.project.captions.look();
         let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();

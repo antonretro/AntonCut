@@ -330,7 +330,7 @@ impl App {
                     }
                 }
                 ui.add_space(8.0);
-                ui.add(egui::Label::new(egui::RichText::new("Stabilise isn't here: steadying a shot needs the whole clip read twice, so it can't run live.").color(DIM).small()).wrap());
+                ui.add(egui::Label::new(egui::RichText::new("Stabilization and effect keyframes are in the selected clip’s Effects inspector.").color(DIM).small()).wrap());
             });
         });
         match layer {
@@ -356,7 +356,7 @@ impl App {
 
     /// A small change to a clip's effects (a slider); a run of them is one
     /// undo step, settled when the pointer is let go.
-    fn tweak_effects(&mut self, id: ClipId, f: impl FnOnce(&mut Vec<Effect>)) {
+    pub(crate) fn tweak_effects(&mut self, id: ClipId, f: impl FnOnce(&mut Vec<Effect>)) {
         if self.fx.before.is_none() {
             self.fx.before = Some(self.project.timeline.clone());
         }
@@ -387,7 +387,11 @@ impl App {
     /// run, each with an on/off switch, its sliders, and buttons to move or
     /// remove it, then a menu to add another.
     pub(crate) fn effects_sections(&mut self, ui: &mut egui::Ui, id: ClipId) {
+        self.stabilization_section(ui, id);
         let Some(list) = self.project.timeline.effects(id).cloned() else { return };
+        let (start, length) = self.clip_span(id).unwrap_or((Time::ZERO, Time::ZERO));
+        let local = (self.playhead - start).max(Time::ZERO).min(length);
+        let mut jump = None;
         let batch_ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
             self.tracks.multi.iter().copied().filter(|&cid| self.shows_picture(cid)).collect()
         } else {
@@ -418,34 +422,26 @@ impl App {
                     }
                     let name = if effects::is_known(&e.kind) { e.name().to_string() } else { format!("{} (newer version)", e.kind) };
                     ui.label(egui::RichText::new(name).color(if e.on { TEXT } else { DIM }).strong()).on_hover_text(effects::hint(&e.kind));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() {
-                            act = Some(Act::Remove(i));
-                        }
-                        if ui.small_button("★ Default").on_hover_text("Save these current settings as your default whenever you add this effect").clicked() {
-                            save_default = Some(e.clone());
-                        }
-                        if ui.add_enabled(i < last, egui::Button::new("Down").small()).on_hover_text("Run this one later").clicked() {
-                            act = Some(Act::Down(i));
-                        }
-                        if ui.add_enabled(i > 0, egui::Button::new("Up").small()).on_hover_text("Run this one earlier").clicked() {
-                            act = Some(Act::Up(i));
-                        }
-                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new("Up").small()).on_hover_text("Run this one earlier").clicked() {
+                        act = Some(Act::Up(i));
+                    }
+                    if ui.add_enabled(i < last, egui::Button::new("Down").small()).on_hover_text("Run this one later").clicked() {
+                        act = Some(Act::Down(i));
+                    }
+                    if ui.small_button("★ Default").on_hover_text("Save these current settings as your default whenever you add this effect").clicked() {
+                        save_default = Some(e.clone());
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        act = Some(Act::Remove(i));
+                    }
                 });
                 let usual = Effect::new(&e.kind);
                 let mut edited = e.clone();
-                if effects::has_amount(&e.kind) {
-                    // A drop shadow's strength is how dark it is.
-                    let label = if e.is_shadow() { "Opacity" } else { "Amount" };
-                    let mut amount = e.amount * 100.0;
-                    crate::theme::prop_row(ui, label, (e.amount - usual.amount).abs() > 1e-3, |ui| {
-                        if ui.add(egui::Slider::new(&mut amount, 0.0..=100.0).suffix("%").max_decimals(0)).changed() {
-                            edited.amount = amount / 100.0;
-                            slid = Some((i, edited.clone()));
-                        }
-                    });
-                }
+                let (changed, seek) = crate::fx_keys_ui::controls(ui, id, i, &mut edited, local, length);
+                if changed { slid = Some((i, edited.clone())); }
+                if let Some(at) = seek { jump = Some(start + at); }
                 for d in effects::dials(&e.kind) {
                     let mut v = e.dial(d.key);
                     crate::theme::prop_row(ui, d.label, (v - d.usual).abs() > 1e-3, |ui| {
@@ -509,7 +505,7 @@ impl App {
             let mut apply_preset: Option<(String, Vec<Effect>)> = None;
             let mut delete_preset: Option<String> = None;
             ui.horizontal(|ui| {
-                ui.menu_button("★ Attribute Presets ▾", |ui| {
+                ui.menu_button("★ Attribute Presets", |ui| {
                     if !list.is_empty() {
                         ui.label(egui::RichText::new("Save current FX stack as preset:").small().color(DIM));
                         ui.horizontal(|ui| {
@@ -562,6 +558,7 @@ impl App {
                 });
             }
         });
+        if let Some(at) = jump { self.seek(at); }
         if let Some((i, edited)) = slid {
             self.tweak_effects(id, |l| {
                 if let Some(e) = l.get_mut(i) {
@@ -596,7 +593,9 @@ impl App {
                 Ok(())
             });
         }
-        if let Some(def) = save_default {
+        if let Some(mut def) = save_default {
+            def.amount = def.amount_at(local);
+            def.keys.clear();
             let name = def.name().to_string();
             self.fx.defaults.insert(def.kind.clone(), def);
             save_fx_defaults(&self.fx.defaults);

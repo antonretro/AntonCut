@@ -11,7 +11,16 @@
 //! playback starts.
 
 use serde::{Deserialize, Serialize};
+use crate::{Time, Ease, Motion, Keyframe, Transform};
 use std::collections::BTreeMap;
+
+/// A clip-local strength point. Easing runs from this point to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EffectKey {
+    pub at: Time,
+    pub amount: f32,
+    pub ease: Ease,
+}
 
 /// One effect on a clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,11 +39,13 @@ pub struct Effect {
     /// A colour, for the effects that take one (Drop shadow).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<EffectKey>,
 }
 
 impl Default for Effect {
     fn default() -> Effect {
-        Effect { kind: String::new(), amount: 0.5, on: true, dials: BTreeMap::new(), colour: None }
+        Effect { kind: String::new(), amount: 0.5, on: true, dials: BTreeMap::new(), colour: None, keys: Vec::new() }
     }
 }
 
@@ -69,6 +80,9 @@ const GLASS_DIALS: [Dial; 1] = [
 const REDRAW_DIALS: [Dial; 1] = [
     Dial { key: "rate", label: "Redraws", min: 2.0, max: 15.0, usual: 6.0, suffix: " a second", hint: "How many times a second it is drawn again" },
 ];
+const DIRECTIONAL_BLUR_DIALS: [Dial; 1] = [
+    Dial { key: "angle", label: "Angle", min: 0.0, max: 360.0, usual: 0.0, suffix: "°", hint: "Direction of the blur streak in degrees" },
+];
 const SHADOW_DIALS: [Dial; 3] = [
     Dial { key: "softness", label: "Softness", min: 0.0, max: 1.0, usual: 1.0, suffix: "", hint: "How blurred the shadow's edge is" },
     Dial { key: "distance", label: "Distance", min: 0.0, max: 10.0, usual: 0.0, suffix: "%", hint: "How far the shadow falls, as a share of the frame's shorter side" },
@@ -85,6 +99,7 @@ pub fn dials(kind: &str) -> &'static [Dial] {
         "swing3d" => &SWING_DIALS,
         "liquid_glass" => &GLASS_DIALS,
         "redraw" => &REDRAW_DIALS,
+        "directional_blur" => &DIRECTIONAL_BLUR_DIALS,
         _ => &[],
     }
 }
@@ -99,6 +114,46 @@ pub fn usual_colour(kind: &str) -> Option<[u8; 3]> {
 }
 
 impl Effect {
+    /// Filters with their own compositing, dimensions or timing cannot be wet/dry blended.
+    pub fn supports_keys(&self) -> bool {
+        has_amount(&self.kind) && !self.is_shadow() && !self.is_chroma_key()
+            && !self.moves_overlay() && !matches!(self.kind.as_str(), "blurred_backdrop" | "autocrop" | "speed" | "stopmotion")
+    }
+
+    fn curve(&self) -> Motion {
+        Motion {
+            base: Transform { opacity: self.amount, ..Default::default() },
+            keys: self.keys.iter().map(|k| Keyframe {
+                at: k.at, ease: k.ease,
+                value: Transform { opacity: k.amount, ..Default::default() },
+            }).collect(),
+        }
+    }
+
+    pub fn amount_at(&self, at: Time) -> f32 {
+        self.curve().at(at.secs()).opacity.clamp(0.0, 1.0)
+    }
+
+    pub fn amount_expr(&self, offset: f64, var: &str) -> String {
+        self.curve().expr(offset, var, |v| v.opacity)
+    }
+
+    pub fn set_key(&mut self, at: Time, amount: f32, ease: Ease) {
+        self.keys.retain(|k| (k.at - at).secs().abs() > 0.001);
+        self.keys.push(EffectKey { at, amount: amount.clamp(0.0, 1.0), ease });
+        self.keys.sort_by_key(|k| k.at);
+    }
+
+    pub fn remove_key(&mut self, at: Time) {
+        self.amount = self.amount_at(at);
+        self.keys.retain(|k| (k.at - at).secs().abs() > 0.001);
+    }
+
+    /// Preserve the full curve across trims and splits, including off-clip handles.
+    pub fn shift_keys(&mut self, delta: Time) {
+        for key in &mut self.keys { key.at += delta; }
+    }
+
     /// A new effect of `kind` at its usual strength.
     pub fn new(kind: &str) -> Effect {
         let amount = match kind {
@@ -137,9 +192,13 @@ impl Effect {
 
 /// Every effect: (id, name, group, hint). Shown in this order in the FX tab.
 pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
-    ("blur", "Blur", "Blur & sharpen", "Soften the whole picture"),
+    ("blur", "Gaussian blur", "Blur & sharpen", "Smooth bell-curve blur across the whole picture"),
+    ("box_blur", "Box blur", "Blur & sharpen", "Crisper uniform box blur"),
+    ("lens_blur", "Lens / Bokeh blur", "Blur & sharpen", "Soft camera out-of-focus blur"),
+    ("directional_blur", "Directional blur", "Blur & sharpen", "Streak blur at any angle"),
+    ("surface_blur", "Surface blur", "Blur & sharpen", "Smooths flat areas while keeping sharp edges"),
     ("blurred_backdrop", "Blurred backdrop", "Blur & sharpen", "Fill the canvas behind this clip with a blurred copy"),
-    ("zoom_blur", "Zoom blur", "Blur & sharpen", "Streaks out from the middle, like a fast zoom"),
+    ("zoom_blur", "Zoom / Radial blur", "Blur & sharpen", "Streaks out from the middle, like a fast zoom"),
     ("motion_blur", "Motion blur", "Blur & sharpen", "Smear sideways, like a fast pan"),
     ("sharpen", "Sharpen", "Blur & sharpen", "Crisper edges and detail"),
     ("glow", "Soft glow", "Blur & sharpen", "Bright parts bloom softly"),
@@ -243,6 +302,54 @@ fn px(v: f32, min: u32) -> u32 {
     (v.round().max(0.0) as u32).max(min)
 }
 
+/// A Gaussian blur of `sigma` pixels that looks right, not just fast:
+/// - in linear light, so bright things (a visor, an explosion) glow the
+///   way a real lens blurs them instead of going muddy grey;
+/// - in 32-bit float with error-diffusion dither on the way out, so big
+///   blurs over dark, smooth areas have no banding;
+/// - premultiplied, so a transparent overlay gets no dark fringe;
+/// - with mirrored edges, so the frame border is not darkened or smeared;
+/// - three IIR steps (closer to a true Gaussian than two).
+/// Big blurs still run at half or quarter size (a blurred picture has no
+/// fine detail to lose) and come back up with a smooth bilinear scale, which
+/// does not ring like bicubic. About 7 ms a 1080p frame.
+fn gaussian_blur(w: u32, h: u32, sigma: f32) -> String {
+    let (wf, hf) = (w as f32, h as f32);
+    let d = if sigma >= 10.0 && h >= 720 {
+        4.0
+    } else if sigma >= 3.0 && h >= 360 {
+        2.0
+    } else {
+        1.0
+    };
+    let (dw, dh) = if d > 1.0 { (even(wf / d).max(4), even(hf / d).max(4)) } else { (w, h) };
+    let s = (sigma / d).max(0.5);
+    let p = ((3.0 * s).ceil() as u32).clamp(1, (dw.min(dh) / 2).saturating_sub(1).max(1));
+    // Down and back up by the same factor of the input's own size, so the
+    // blur hands back exactly the size it was given (an animated blur is
+    // merged with the sharp copy, which must match).
+    let k = d as u32;
+    let (down, up) = if d > 1.0 {
+        (
+            // iw/k, rounded down to an even number.
+            format!("scale='max(4,trunc(iw/{m})*2)':'max(4,trunc(ih/{m})*2)':flags=area,", m = k * 2),
+            format!(",scale=iw*{k}:ih*{k}:flags=bilinear"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    // Pad and crop follow the input size (an overlay may arrive cropped or
+    // scaled to another size than `w`×`h`).
+    format!(
+        "{down}format=gbrapf32le,zscale=tin=iec61966-2-1:t=linear:npl=100,premultiply=inplace=1,\
+         pad=iw+{pp}:ih+{pp}:{p}:{p},fillborders=left={p}:right={p}:top={p}:bottom={p}:mode=mirror,\
+         gblur=sigma={}:steps=3,crop=iw-{pp}:ih-{pp}:{p}:{p},unpremultiply=inplace=1,\
+         zscale=tin=linear:t=iec61966-2-1:npl=100:dither=error_diffusion,format=gbrap{up}",
+        n(s),
+        pp = 2 * p
+    )
+}
+
 fn even(v: f32) -> u32 {
     (px(v, 2)) & !1
 }
@@ -300,7 +407,28 @@ pub fn filter_at(effects: &[Effect], size: (u32, u32), fps: (u32, u32), start: f
         .iter()
         .enumerate()
         .filter(|(_, e)| e.on && !e.is_shadow() && !e.is_chroma_key() && !e.moves_overlay())
-        .filter_map(|(i, e)| one(e, size, fps, start, &format!("{tag}e{i}")))
+        .filter_map(|(i, e)| {
+            let tag = format!("{tag}e{i}");
+            if e.keys.is_empty() || !e.supports_keys() {
+                return one(e, size, fps, start, &tag);
+            }
+            if let Some(first) = e.keys.first().filter(|first| e.keys.iter().all(|k| (k.amount-first.amount).abs()<1e-5)) {
+                return one(&Effect { amount:first.amount, keys:Vec::new(), ..e.clone() }, size, fps, start, &tag);
+            }
+            let peak = e.keys.iter().map(|k| k.amount).fold(0.0_f32, f32::max).clamp(0.0, 1.0);
+            if peak < 0.005 { return None; }
+            let wet = Effect { amount: peak, keys: Vec::new(), ..e.clone() };
+            let chain = one(&wet, size, fps, start, &tag)?;
+            let weight = format!("clip(({})/{},0,1)", e.amount_expr(start, "T"), n(peak));
+            Some(format!(
+                "split=4[{tag}d][{tag}i][{tag}m][{tag}r];\
+                 [{tag}i]{chain},format=gbrap[{tag}w];\
+                 [{tag}d]format=gbrap[{tag}b];\
+                 [{tag}m]scale=2:2:flags=neighbor,format=gbrap,geq=r='round(255*({weight}))':g='round(255*({weight}))':b='round(255*({weight}))':a='round(255*({weight}))'[{tag}ms];\
+                 [{tag}ms][{tag}r]scale=rw:rh:flags=neighbor[{tag}k];\
+                 [{tag}b][{tag}w][{tag}k]maskedmerge"
+            ))
+        })
         .collect();
     (!parts.is_empty()).then(|| parts.join(","))
 }
@@ -407,7 +535,46 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         )
     };
     let f = match e.kind.as_str() {
-        "blur" => format!("gblur=sigma={}", n(a * hf / 54.0)),
+        "blur" => gaussian_blur(w, h, a * hf / 54.0),
+        "box_blur" => {
+            let r = px(a * hf / 45.0, 1);
+            if r >= 4 && h >= 540 {
+                let (dw, dh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
+                let hr = (r / 2).max(1);
+                format!("scale={dw}:{dh}:flags=area,boxblur=lr='max(0,min({hr},min(w,h)/2-1))':lp=2:cr='max(0,min({hr},min(cw,ch)/2-1))':cp=2,scale={w}:{h}:flags=bilinear")
+            } else {
+                format!("boxblur=lr='max(0,min({r},min(w,h)/2-1))':lp=2:cr='max(0,min({r},min(cw,ch)/2-1))':cp=2")
+            }
+        }
+        "lens_blur" => {
+            let r = px(a * hf / 40.0, 1);
+            if r >= 4 && h >= 540 {
+                let (dw, dh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
+                let hr = (r / 2).max(1);
+                format!("scale={dw}:{dh}:flags=area,avgblur=sizeX={hr}:sizeY={hr},scale={w}:{h}:flags=bicubic")
+            } else {
+                format!("avgblur=sizeX={r}:sizeY={r}")
+            }
+        }
+        "directional_blur" => {
+            let r = px(a * hf / 24.0, 1);
+            if r >= 4 && h >= 540 {
+                let (dw, dh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
+                let hr = (r / 2).max(1);
+                format!("scale={dw}:{dh}:flags=area,dblur=angle={}:radius={hr}:planes=15,scale={w}:{h}:flags=bilinear", n(e.dial("angle")))
+            } else {
+                format!("dblur=angle={}:radius={r}:planes=15", n(e.dial("angle")))
+            }
+        }
+        "surface_blur" => {
+            let s = (a * hf / 54.0).max(0.1);
+            if s >= 2.0 && h >= 540 {
+                let (dw, dh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
+                format!("scale={dw}:{dh}:flags=area,bilateral=sigmaS={}:sigmaR=0.18:planes=7,scale={w}:{h}:flags=bilinear", n((s / 2.0).max(0.1)))
+            } else {
+                format!("bilateral=sigmaS={}:sigmaR=0.18:planes=7", n(s))
+            }
+        }
         "zoom_blur" => {
             // The picture averaged with two copies zoomed in a little more,
             // worked out at half size (it is a blur, so nothing is lost) as
@@ -843,10 +1010,11 @@ mod tests {
 
     #[test]
     fn effects_run_in_list_order() {
+        let b = gaussian_blur(1920, 1080, 20.0);
         let f = filter(&[fx("grain", 1.0), fx("blur", 1.0)], (1920, 1080), (30, 1), "a").unwrap();
-        assert_eq!(f, format!("{},gblur=sigma=20", noise(45, "t+u", 7)));
+        assert_eq!(f, format!("{},{b}", noise(45, "t+u", 7)));
         let f = filter(&[fx("blur", 1.0), fx("grain", 1.0)], (1920, 1080), (30, 1), "a").unwrap();
-        assert_eq!(f, format!("gblur=sigma=20,{}", noise(45, "t+u", 7)));
+        assert_eq!(f, format!("{b},{}", noise(45, "t+u", 7)));
     }
 
     #[test]
@@ -888,9 +1056,18 @@ mod tests {
 
     #[test]
     fn sizes_follow_the_picture_height() {
-        // Blur is the same share of the picture at preview size and full size.
-        assert_eq!(filter(&[fx("blur", 1.0)], (1920, 1080), (30, 1), "a").unwrap(), "gblur=sigma=20");
-        assert_eq!(filter(&[fx("blur", 1.0)], (960, 540), (30, 1), "a").unwrap(), "gblur=sigma=10");
+        // Blur keeps the same proportional radius at preview size and full size
+        // while downsampling proportionally for real-time 1080p60 playback.
+        assert_eq!(
+            filter(&[fx("blur", 1.0)], (1920, 1080), (30, 1), "a").unwrap(),
+            gaussian_blur(1920, 1080, 20.0)
+        );
+        let full = gaussian_blur(1920, 1080, 20.0);
+        // 1080p: a quarter size (iw/4), sigma 5 there, back up by 4.
+        assert!(full.starts_with("scale='max(4,trunc(iw/8)*2)'") && full.contains("gblur=sigma=5:steps=3") && full.ends_with("scale=iw*4:ih*4:flags=bilinear"), "{full}");
+        // 540p preview: half size, the same sigma 5 there, so it looks the same.
+        let half = filter(&[fx("blur", 1.0)], (960, 540), (30, 1), "a").unwrap();
+        assert!(half.starts_with("scale='max(4,trunc(iw/4)*2)'") && half.contains("gblur=sigma=5:steps=3") && half.ends_with("scale=iw*2:ih*2:flags=bilinear"), "{half}");
         // The Game Boy screen is 144 rows at any size.
         for (w, h) in [(1920, 1080), (960, 540)] {
             let f = filter(&[fx("gameboy", 1.0)], (w, h), (30, 1), "a").unwrap();
@@ -948,7 +1125,10 @@ mod tests {
     #[test]
     fn a_drop_shadow_is_left_out_of_the_main_chain_and_follows_the_picture() {
         let list = [Effect::new("shadow"), fx("blur", 1.0)];
-        assert_eq!(filter(&list, (1920, 1080), (30, 1), "a").unwrap(), "gblur=sigma=20");
+        assert_eq!(
+            filter(&list, (1920, 1080), (30, 1), "a").unwrap(),
+            gaussian_blur(1920, 1080, 20.0)
+        );
         let f = shadow_filter(&list, (1920, 1080), "o3").unwrap();
         // 0% distance (ambient centred shadow), 60% dark, from the alpha.
         assert!(f.contains("lutrgb=r=0:g=0:b=0:a='val*0.6'"), "{f}");
@@ -973,5 +1153,61 @@ mod tests {
     fn old_projects_without_effects_still_load() {
         let e: Effect = serde_json::from_str(r#"{"kind":"blur"}"#).unwrap();
         assert_eq!(e, Effect { kind: "blur".into(), ..Effect::default() });
+    }
+
+    #[test]
+    fn blur_family_has_gaussian_box_lens_directional_and_surface_blurs() {
+        assert_eq!(name("blur"), "Gaussian blur");
+        assert_eq!(name("box_blur"), "Box blur");
+        assert_eq!(name("lens_blur"), "Lens / Bokeh blur");
+        assert_eq!(name("directional_blur"), "Directional blur");
+        assert_eq!(name("surface_blur"), "Surface blur");
+        assert_eq!(dials("directional_blur").len(), 1);
+        assert_eq!(dials("directional_blur")[0].key, "angle");
+
+        let g = filter(&[Effect::new("blur")], (1920, 1080), (30, 1), "x").unwrap();
+        let b = filter(&[Effect::new("box_blur")], (1920, 1080), (30, 1), "x").unwrap();
+        let l = filter(&[Effect::new("lens_blur")], (1920, 1080), (30, 1), "x").unwrap();
+        let d = filter(&[Effect::new("directional_blur")], (1920, 1080), (30, 1), "x").unwrap();
+        let s = filter(&[Effect::new("surface_blur")], (1920, 1080), (30, 1), "x").unwrap();
+        assert!(g.contains("gblur=sigma="), "{g}");
+        assert!(b.contains("boxblur="), "{b}");
+        assert!(l.contains("avgblur=sizeX="), "{l}");
+        assert!(d.contains("dblur=angle=0:radius="), "{d}");
+        assert!(s.contains("bilateral=sigmaS="), "{s}");
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+    fn s(t: f64) -> Time { Time::from_secs(t) }
+    #[test]
+    fn old_projects_and_four_point_strength_curves_round_trip() {
+        let mut e: Effect = serde_json::from_str(r#"{"kind":"blur","amount":0.22}"#).unwrap();
+        assert!(e.keys.is_empty());
+        for (at, amount) in [(0.0,0.0), (1.0,0.0), (2.0,0.22), (3.0,0.22)] { e.set_key(s(at), amount, Ease::Linear); }
+        for (at, expected) in [(-1.0,0.0), (0.5,0.0), (1.5,0.11), (2.5,0.22), (8.0,0.22)] { assert!((e.amount_at(s(at))-expected).abs()<1e-5); }
+        assert_eq!(e, serde_json::from_str::<Effect>(&serde_json::to_string(&e).unwrap()).unwrap());
+        e.set_key(s(1.0),0.0,Ease::Hold);
+        assert_eq!(e.amount_at(s(1.9)),0.0);
+        assert!((e.amount_at(s(2.0))-0.22).abs()<1e-5);
+    }
+    #[test]
+    fn split_and_trim_keep_strength_on_the_same_source_frames() {
+        let mut t = crate::Timeline::default();
+        let id = t.append(1,"clip",s(4.0),s(6.0),s(20.0)).unwrap();
+        let mut e = Effect::new("blur");
+        e.set_key(s(0.0),0.0,Ease::EaseInOut);
+        e.set_key(s(6.0),1.0,Ease::Linear);
+        t.effects_mut(id).unwrap().push(e.clone());
+        let (_, right) = t.split_at(s(2.0)).unwrap();
+        for at in [0.0,0.2,1.1,3.0] { assert!((t.effects(right).unwrap()[0].amount_at(s(at))-e.amount_at(s(at+2.0))).abs()<1e-5); }
+        t.trim_start(right,s(0.5)).unwrap();
+        assert!((t.effects(right).unwrap()[0].amount_at(s(1.0))-e.amount_at(s(3.5))).abs()<1e-5);
+        let connected = t.connect(id,s(0.0),1,"overlay",s(4.0),s(4.0),1).unwrap();
+        t.effects_mut(connected).unwrap().push(e.clone());
+        t.trim_connected_start(connected,s(0.5)).unwrap();
+        assert!((t.effects(connected).unwrap()[0].amount_at(s(1.0))-e.amount_at(s(1.5))).abs()<1e-5);
     }
 }

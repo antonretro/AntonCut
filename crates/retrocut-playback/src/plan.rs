@@ -46,7 +46,7 @@ impl VideoSource {
         if self.has_look() {
             crate::decode::fit_inside(self.width, self.height, canvas)
         } else {
-            crate::decode::fit(self.width, self.height, crate::PREVIEW_MAX)
+            crate::decode::fit(self.width, self.height, canvas)
         }
     }
 }
@@ -175,6 +175,7 @@ impl AudioSeg {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub video: Vec<VideoSeg>,
+    pub avatars: crate::avatars::Track,
     pub audio: Vec<AudioSeg>,
     pub duration: Time,
     pub fps: (u32, u32),
@@ -198,7 +199,9 @@ impl Plan {
         let seg = self.video_at(t)?;
         let mut one = seg.from_offset(t - seg.start);
         (one.start, one.end) = (Time::ZERO, self.frame());
-        Some(Plan { video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size, mix: self.mix.clone() })
+        let mut avatars = self.avatars.clone();
+        avatars.origin += t;
+        Some(Plan { avatars, video: vec![one], audio: Vec::new(), duration: self.frame(), fps: self.fps, size: self.size, mix: self.mix.clone() })
     }
 }
 
@@ -379,7 +382,7 @@ pub fn plan(project: &Project) -> Plan {
         width: size_of(l.media).0,
         height: size_of(l.media).1,
         grade: (!l.grade.is_neutral()).then(|| l.grade.clone()),
-        effects: l.effects.to_vec(),
+        effects: l.effects.iter().cloned().map(|mut e| { e.shift_keys(l.source_in - (l.start - l.clip.0)); e }).collect(),
     };
     bounds.sort();
     bounds.dedup();
@@ -418,15 +421,18 @@ pub fn plan(project: &Project) -> Plan {
                 has_background && transition.is_none() &&
                 (layer.media.still || crate::decode::fit_inside(layer.media.width, layer.media.height, frame) != frame)
             )));
-            if layer.motion.is_identity()
-                && !composite
+            let is_plain_visual = !composite
                 && !retrocut_core::effects::is_layer(&layers[*i].media.path)
-                && !layers[*i].effects.iter().any(|effect| effect.on && (effect.is_chroma_key() || effect.moves_overlay()))
-            {
+                && !layers[*i].effects.iter().any(|effect| effect.on && (effect.is_chroma_key() || effect.moves_overlay()));
+            if layer.motion.is_identity() && is_plain_visual {
                 top = Some(*i);
                 break;
             }
             over.push(*i);
+            let fitted = crate::decode::fit_inside(size_of(layer.media).0, size_of(layer.media).1, frame);
+            if is_plain_visual && layer.motion.covers_frame(fitted, frame) {
+                break;
+            }
         }
         over.reverse();
         let mut over_key: Vec<(Option<usize>, Option<u64>)> = Vec::with_capacity(over.len());
@@ -521,7 +527,7 @@ pub fn plan(project: &Project) -> Plan {
         video.push(seg);
     }
 
-    Plan { video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)), mix: tl.mix.clone() }
+    Plan { avatars: crate::avatars::Track::new(project), video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)), mix: tl.mix.clone() }
 }
 
 #[cfg(test)]
@@ -684,4 +690,22 @@ mod tests {
         assert_eq!(one.video[0].blend.as_ref().unwrap().skip, s(0.5));
         assert_eq!(plan.duration, s(8.0));
     }
+    #[test]
+    fn fx_clock_keeps_clip_local_keys_on_trimmed_sources_and_segment_seeks() {
+        let mut p = Project::default();
+        let a = media(&mut p,"clip.mp4",true,false);
+        let clip = p.timeline.append(a,"clip",s(4.0),s(5.0),s(10.0)).unwrap();
+        let mut e = Effect::new("blur");
+        e.set_key(s(0.0),0.0,retrocut_core::Ease::Linear);
+        e.set_key(s(4.0),1.0,retrocut_core::Ease::Linear);
+        p.timeline.effects_mut(clip).unwrap().push(e);
+        let plan = plan(&p);
+        let src = plan.video[0].source.as_ref().unwrap();
+        assert!((src.effects[0].amount_at(src.source_in+s(2.0))-0.5).abs()<0.001);
+        let segment = plan.video[0].from_offset(s(2.0));
+        let src = segment.source.as_ref().unwrap();
+        assert!((src.effects[0].amount_at(src.source_in)-0.5).abs()<0.001);
+        assert_eq!(p.timeline.effects(clip).unwrap()[0].keys[0].at,s(0.0));
+    }
+
 }

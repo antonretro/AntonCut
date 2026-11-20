@@ -40,6 +40,25 @@ impl Transform {
         *self == Transform::default()
     }
 
+    /// True if a picture fitted to `(fw, fh)` and transformed by `self`
+    /// completely covers the `(w, h)` frame with full opacity.
+    pub fn covers_frame(&self, (fw, fh): (u32, u32), (w, h): (u32, u32)) -> bool {
+        if self.opacity < 0.999 || self.rotation.abs() > 1e-3 {
+            return false;
+        }
+        let [cl, ct, cr, cb] = self.crop.map(|c| c.clamp(0.0, 0.98));
+        if cl + cr >= 0.98 || ct + cb >= 0.98 {
+            return false;
+        }
+        let (sx, sy) = (self.scale.max(0.01), self.scale.max(0.01) * self.stretch.max(0.01));
+        let cw = fw as f32 * (1.0 - cl - cr) * sx;
+        let ch = fh as f32 * (1.0 - ct - cb) * sy;
+        let (wf, hf) = (w as f32, h as f32);
+        let cx = wf * (0.5 + self.pos[0]);
+        let cy = hf * (0.5 + self.pos[1]);
+        cx - cw * 0.5 <= 0.5 && cx + cw * 0.5 >= wf - 0.5 && cy - ch * 0.5 <= 0.5 && cy + ch * 0.5 >= hf - 0.5
+    }
+
     fn lerp(a: &Transform, b: &Transform, k: f32) -> Transform {
         let l = |x: f32, y: f32| x + (y - x) * k;
         Transform {
@@ -153,6 +172,16 @@ impl Motion {
         self.keys.is_empty() && self.base.is_identity()
     }
 
+    /// True if this motion completely and opaquely covers the `(w, h)` frame
+    /// throughout the whole picture when the fitted picture size is `(fw, fh)`.
+    pub fn covers_frame(&self, fitted: (u32, u32), frame: (u32, u32)) -> bool {
+        if self.keys.is_empty() {
+            self.base.covers_frame(fitted, frame)
+        } else {
+            self.keys.iter().all(|k| k.value.covers_frame(fitted, frame))
+        }
+    }
+
     pub fn is_animated(&self) -> bool {
         self.keys.len() > 1 && self.keys.windows(2).any(|w| w[0].value != w[1].value)
     }
@@ -223,6 +252,10 @@ impl Motion {
             if a.ease == Ease::Hold {
                 pts.push((ta, get(&a.value)));
                 pts.push((tb - 1e-4, get(&a.value)));
+                continue;
+            }
+            if a.ease == Ease::Linear {
+                pts.push((ta, get(&a.value)));
                 continue;
             }
             for i in 0..PIECES {

@@ -9,11 +9,12 @@
 //! lands. Each takes under a second and never holds up editing. Preferences:
 //! AI edit effects Full, Subtle or Off.
 
+use crate::inspector_ui::Tab;
 use crate::tracks::{Spots, Track};
 use crate::theme::{BG0, BG1, DIM, LINE, TEXT, WINDOW};
 use crate::{App, Page};
 use eframe::egui::{self, Align2, Color32, FontId, Id, LayerId, Mesh, Order, Pos2, Rect, Shape, Stroke, Vec2};
-use retrocut_core::{Project, Time};
+use retrocut_core::{ClipId, Effect, Grade, Motion, Project, Sound, Time, TitleId, TransitionId};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -21,9 +22,60 @@ use std::time::{Duration, Instant};
 /// How long the cursor takes to reach the change, and the change to play.
 const TRAVEL: f32 = 0.35;
 const ACT: f32 = 0.5;
+const SLIDER_STEP: f32 = 0.6;
 const SETTLE: f32 = 0.3;
 /// An AI not heard from for this long is no longer shown as connected.
 const FORGET: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum InspectItem {
+    Clip(ClipId),
+    Title(TitleId),
+    Transition(TransitionId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SliderMove {
+    pub row_label: String,
+    pub occurrence: usize,
+    pub from_frac: f32,
+    pub to_frac: f32,
+    pub value_text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InspectorEdit {
+    pub item: InspectItem,
+    pub tab: Tab,
+    pub section: Option<(&'static str, &'static str)>,
+    pub track: Option<Track>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub sliders: Vec<SliderMove>,
+}
+
+#[derive(Clone)]
+struct InspectorSpots {
+    panel: Rect,
+    rows: Vec<(String, Rect, Rect)>,
+}
+
+pub(crate) fn begin_inspector_frame(ctx: &egui::Context, panel: Rect) {
+    ctx.data_mut(|d| {
+        d.insert_temp(Id::new("ai-inspector-spots"), InspectorSpots { panel, rows: Vec::new() });
+    });
+}
+
+pub(crate) fn record_inspector_row(ctx: &egui::Context, label: &str, row: Rect, track: Rect) {
+    ctx.data_mut(|d| {
+        let mut spots = d.get_temp::<InspectorSpots>(Id::new("ai-inspector-spots")).unwrap_or(InspectorSpots {
+            panel: Rect::NOTHING,
+            rows: Vec::new(),
+        });
+        spots.rows.push((label.to_string(), row, track));
+        d.insert_temp(Id::new("ai-inspector-spots"), spots);
+    });
+}
 
 /// Where on the timeline a change happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,12 +86,19 @@ pub(crate) enum Target {
     Clip { track: Track, start: Time, end: Time, name: String },
     /// A cut: it flashes where it lands.
     Cut { at: Time },
+    /// A clip or title that was already there and was changed (a fade, its
+    /// sound, moved): it lights up where it is. `track` None is the title row.
+    Changed { track: Option<Track>, start: Time, end: Time },
+    /// Inspector property or slider edits: open Inspector, switch tab/section, animate sliders.
+    Inspector(InspectorEdit),
     /// Something without a place of its own (a look, the mix, the script).
     Whole,
 }
 
 struct Anim {
     label: String,
+    /// Its own glow colours (a script's), else the connected AI's.
+    cols: Option<(Color32, Color32)>,
     target: Target,
     start: Option<Instant>,
     /// The timeline glides from one scroll to the other first, when the
@@ -51,8 +110,9 @@ impl Target {
     /// When on the timeline it is, if it has a place.
     fn time(&self) -> Option<Time> {
         match self {
-            Target::Title { start, .. } | Target::Clip { start, .. } => Some(*start),
+            Target::Title { start, .. } | Target::Clip { start, .. } | Target::Changed { start, .. } => Some(*start),
             Target::Cut { at } => Some(*at),
+            Target::Inspector(edit) => edit.start,
             Target::Whole => None,
         }
     }
@@ -73,6 +133,13 @@ pub(crate) fn colours(name: &str) -> (Color32, Color32) {
     }
 }
 
+/// The glow of a script run from the Scripts tab: the app's accent into white,
+/// so it reads as AntonCut's own, not an AI's.
+pub(crate) fn script_colours() -> (Color32, Color32) {
+    let a = crate::theme::accent();
+    (a, mix(a, Color32::WHITE, 0.55, 1.0))
+}
+
 /// The name to show for an AI client ("claude-code" -> "Claude").
 pub(crate) fn display_name(client: &str) -> String {
     let n = client.to_lowercase();
@@ -87,6 +154,401 @@ pub(crate) fn display_name(client: &str) -> String {
     } else {
         client.trim().to_string()
     }
+}
+
+fn lin_frac(v: f32, min: f32, max: f32) -> f32 {
+    ((v - min) / (max - min).max(1e-6)).clamp(0.0, 1.0)
+}
+
+fn log_frac(v: f32, min: f32, max: f32) -> f32 {
+    let v = v.max(min);
+    ((v.ln() - min.ln()) / (max.ln() - min.ln()).max(1e-6)).clamp(0.0, 1.0)
+}
+
+fn fx_sliders(old: &[Effect], new: &[Effect]) -> Vec<SliderMove> {
+    let mut sliders = Vec::new();
+    for (i, nfx) in new.iter().enumerate() {
+        let ofx = old.get(i).filter(|o| o.kind == nfx.kind);
+        if ofx.is_some_and(|o| o == nfx) {
+            continue;
+        }
+        if retrocut_core::effects::has_amount(&nfx.kind) {
+            let label = if nfx.is_shadow() { "Opacity" } else { "Amount" };
+            let occurrence = new[..i]
+                .iter()
+                .filter(|e| retrocut_core::effects::has_amount(&e.kind) && e.is_shadow() == nfx.is_shadow())
+                .count();
+            if ofx.map(|o| &o.keys) != Some(&nfx.keys) && !nfx.keys.is_empty() {
+                let key = ofx
+                    .and_then(|o| nfx.keys.iter().find(|k| !o.keys.contains(k)))
+                    .or_else(|| nfx.keys.last())
+                    .unwrap();
+                let from = ofx.map_or(0.0, |o| o.amount_at(key.at)).clamp(0.0, 1.0);
+                let to = key.amount.clamp(0.0, 1.0);
+                sliders.push(SliderMove {
+                    row_label: label.into(),
+                    occurrence,
+                    from_frac: from,
+                    to_frac: to,
+                    value_text: format!("{} ◆ {:.0}%", nfx.name(), to * 100.0),
+                });
+            } else if ofx.is_none_or(|o| (o.amount - nfx.amount).abs() > 1e-4) {
+                let from = ofx.map_or(0.0, |o| o.amount).clamp(0.0, 1.0);
+                let to = nfx.amount.clamp(0.0, 1.0);
+                sliders.push(SliderMove {
+                    row_label: label.into(),
+                    occurrence,
+                    from_frac: from,
+                    to_frac: to,
+                    value_text: format!("{} {:.0}% → {:.0}%", nfx.name(), from * 100.0, to * 100.0),
+                });
+            }
+        }
+        for d in retrocut_core::effects::dials(&nfx.kind) {
+            let old_v = ofx.map_or(d.usual, |o| o.dial(d.key));
+            let new_v = nfx.dial(d.key);
+            if (old_v - new_v).abs() > 1e-3 {
+                let occurrence = new[..i]
+                    .iter()
+                    .filter(|e| retrocut_core::effects::dials(&e.kind).iter().any(|x| x.label == d.label))
+                    .count();
+                sliders.push(SliderMove {
+                    row_label: d.label.into(),
+                    occurrence,
+                    from_frac: lin_frac(old_v, d.min, d.max),
+                    to_frac: lin_frac(new_v, d.min, d.max),
+                    value_text: format!("{} {:.1}{}", d.label, new_v, d.suffix),
+                });
+            }
+        }
+        if sliders.len() >= 3 {
+            break;
+        }
+    }
+    sliders.truncate(3);
+    sliders
+}
+
+fn motion_edit(item: InspectItem, track: Track, start: Time, end: Time, old: &Motion, new: &Motion) -> InspectorEdit {
+    let (ov, nv) = if new.keys != old.keys && !new.keys.is_empty() {
+        let key = new.keys.iter().find(|k| !old.keys.contains(k)).or_else(|| new.keys.last()).unwrap();
+        (old.at(key.at.secs()), key.value)
+    } else {
+        (old.at(0.0), new.at(0.0))
+    };
+    let mut sliders = Vec::new();
+    let transform_changed = (ov.scale - nv.scale).abs() > 1e-4
+        || (ov.stretch - nv.stretch).abs() > 1e-4
+        || (ov.rotation - nv.rotation).abs() > 1e-3
+        || (ov.pos[0] - nv.pos[0]).abs() > 1e-4
+        || (ov.pos[1] - nv.pos[1]).abs() > 1e-4;
+    let section = if transform_changed {
+        if (ov.scale - nv.scale).abs() > 1e-4 {
+            sliders.push(SliderMove {
+                row_label: "Size".into(),
+                occurrence: 0,
+                from_frac: log_frac(ov.scale * 100.0, 2.0, 300.0),
+                to_frac: log_frac(nv.scale * 100.0, 2.0, 300.0),
+                value_text: format!("Size {:.0}% → {:.0}%", ov.scale * 100.0, nv.scale * 100.0),
+            });
+        }
+        if (ov.stretch - nv.stretch).abs() > 1e-4 {
+            sliders.push(SliderMove {
+                row_label: "Stretch".into(),
+                occurrence: 0,
+                from_frac: log_frac(ov.stretch * 100.0, 25.0, 400.0),
+                to_frac: log_frac(nv.stretch * 100.0, 25.0, 400.0),
+                value_text: format!("Stretch {:.0}% → {:.0}%", ov.stretch * 100.0, nv.stretch * 100.0),
+            });
+        }
+        if (ov.rotation - nv.rotation).abs() > 1e-3 {
+            sliders.push(SliderMove {
+                row_label: "Turn".into(),
+                occurrence: 0,
+                from_frac: lin_frac(ov.rotation, -180.0, 180.0),
+                to_frac: lin_frac(nv.rotation, -180.0, 180.0),
+                value_text: format!("Turn {:.0}°", nv.rotation),
+            });
+        }
+        if (ov.pos[0] - nv.pos[0]).abs() > 1e-4 || (ov.pos[1] - nv.pos[1]).abs() > 1e-4 {
+            sliders.push(SliderMove {
+                row_label: "Position".into(),
+                occurrence: 0,
+                from_frac: lin_frac(ov.pos[0], -0.5, 0.5),
+                to_frac: lin_frac(nv.pos[0], -0.5, 0.5),
+                value_text: format!("Position ({:.0}%, {:.0}%)", nv.pos[0] * 100.0, nv.pos[1] * 100.0),
+            });
+        }
+        ("inspector-video", "Transform")
+    } else if (ov.opacity - nv.opacity).abs() > 1e-4 {
+        sliders.push(SliderMove {
+            row_label: "Opacity".into(),
+            occurrence: 0,
+            from_frac: ov.opacity.clamp(0.0, 1.0),
+            to_frac: nv.opacity.clamp(0.0, 1.0),
+            value_text: format!("Opacity {:.0}% → {:.0}%", ov.opacity * 100.0, nv.opacity * 100.0),
+        });
+        ("inspector-video", "Opacity")
+    } else if ov.crop != nv.crop {
+        for (label, side) in [("Left", 0), ("Right", 2), ("Top", 1), ("Bottom", 3)] {
+            if (ov.crop[side] - nv.crop[side]).abs() > 1e-4 {
+                sliders.push(SliderMove {
+                    row_label: label.into(),
+                    occurrence: 0,
+                    from_frac: lin_frac(ov.crop[side], 0.0, 0.45),
+                    to_frac: lin_frac(nv.crop[side], 0.0, 0.45),
+                    value_text: format!("{label} {:.0}%", nv.crop[side] * 100.0),
+                });
+            }
+        }
+        ("inspector-video", "Crop")
+    } else {
+        ("inspector-video", "Transform")
+    };
+    sliders.truncate(3);
+    InspectorEdit { item, tab: Tab::Video, section: Some(section), track: Some(track), start: Some(start), end: Some(end), sliders }
+}
+
+fn grade_edit(item: InspectItem, track: Track, start: Time, end: Time, old: &Grade, new: &Grade) -> InspectorEdit {
+    let mut light = Vec::new();
+    for (label, ov, nv, min, max, pct_mode) in [
+        ("Exposure", old.exposure, new.exposure, -2.0f32, 2.0f32, false),
+        ("Contrast", old.contrast, new.contrast, -1.0, 1.0, true),
+        ("Saturation", old.saturation, new.saturation, -1.0, 1.0, true),
+        ("Temperature", old.temperature, new.temperature, -1.0, 1.0, true),
+        ("Tint", old.tint, new.tint, -1.0, 1.0, true),
+    ] {
+        if (ov - nv).abs() > 1e-4 {
+            let value_text = if pct_mode {
+                format!("{label} {:+.0}%", nv * 100.0)
+            } else {
+                format!("{label} {nv:+.2}")
+            };
+            light.push(SliderMove {
+                row_label: label.into(),
+                occurrence: 0,
+                from_frac: lin_frac(ov, min, max),
+                to_frac: lin_frac(nv, min, max),
+                value_text,
+            });
+        }
+    }
+    if !light.is_empty() {
+        light.truncate(3);
+        return InspectorEdit { item, tab: Tab::Colour, section: Some(("inspector-colour", "Light and colour")), track: Some(track), start: Some(start), end: Some(end), sliders: light };
+    }
+    let mut retro = Vec::new();
+    for (label, ov, nv) in [
+        ("Scanlines", old.scanlines, new.scanlines),
+        ("Vignette", old.vignette, new.vignette),
+        ("Grain", old.grain, new.grain),
+    ] {
+        if (ov - nv).abs() > 1e-4 {
+            retro.push(SliderMove {
+                row_label: label.into(),
+                occurrence: 0,
+                from_frac: ov.clamp(0.0, 1.0),
+                to_frac: nv.clamp(0.0, 1.0),
+                value_text: format!("{label} {:.0}%", nv * 100.0),
+            });
+        }
+    }
+    retro.truncate(3);
+    InspectorEdit { item, tab: Tab::Colour, section: Some(("inspector-colour", "Looks and retro")), track: Some(track), start: Some(start), end: Some(end), sliders: retro }
+}
+
+fn sound_edit(item: InspectItem, track: Track, start: Time, end: Time, duration: Time, old: &Sound, new: &Sound) -> InspectorEdit {
+    if (old.gain_db - new.gain_db).abs() > 1e-3 || old.mute != new.mute {
+        let sliders = if (old.gain_db - new.gain_db).abs() > 1e-3 {
+            vec![SliderMove {
+                row_label: "Volume".into(),
+                occurrence: 0,
+                from_frac: lin_frac(old.gain_db, -60.0, 12.0),
+                to_frac: lin_frac(new.gain_db, -60.0, 12.0),
+                value_text: format!("Volume {:+.1} dB", new.gain_db),
+            }]
+        } else {
+            Vec::new()
+        };
+        return InspectorEdit { item, tab: Tab::Audio, section: Some(("inspector-audio", "Volume")), track: Some(track), start: Some(start), end: Some(end), sliders };
+    }
+    let half = (duration.secs() as f32 / 2.0).max(0.1);
+    let mut fades = Vec::new();
+    for (label, ov, nv) in [("Fade in", old.fade_in, new.fade_in), ("Fade out", old.fade_out, new.fade_out)] {
+        if (ov - nv).abs() > 1e-3 {
+            fades.push(SliderMove {
+                row_label: label.into(),
+                occurrence: 0,
+                from_frac: lin_frac(ov, 0.0, half),
+                to_frac: lin_frac(nv, 0.0, half),
+                value_text: format!("{label} {nv:.2} s"),
+            });
+        }
+    }
+    if !fades.is_empty() {
+        return InspectorEdit { item, tab: Tab::Audio, section: Some(("inspector-audio", "Fades")), track: Some(track), start: Some(start), end: Some(end), sliders: fades };
+    }
+    let mut clean = Vec::new();
+    for (label, ov, nv, min, max, pct_mode) in [
+        ("Noise removal", old.denoise, new.denoise, 0.0f32, 1.0f32, true),
+        ("Bass", old.bass, new.bass, -12.0, 12.0, false),
+        ("Treble", old.treble, new.treble, -12.0, 12.0, false),
+    ] {
+        if (ov - nv).abs() > 1e-3 {
+            let value_text = if pct_mode {
+                format!("{label} {:.0}%", nv * 100.0)
+            } else {
+                format!("{label} {nv:+.1} dB")
+            };
+            clean.push(SliderMove { row_label: label.into(), occurrence: 0, from_frac: lin_frac(ov, min, max), to_frac: lin_frac(nv, min, max), value_text });
+        }
+    }
+    if !clean.is_empty() || old.voice != new.voice {
+        clean.truncate(3);
+        return InspectorEdit { item, tab: Tab::Audio, section: Some(("inspector-audio", "Voice and clean-up")), track: Some(track), start: Some(start), end: Some(end), sliders: clean };
+    }
+    let section = if old.duck != new.duck { ("inspector-audio", "Ducking") } else { ("inspector-audio", "Volume") };
+    InspectorEdit { item, tab: Tab::Audio, section: Some(section), track: Some(track), start: Some(start), end: Some(end), sliders: Vec::new() }
+}
+
+fn clip_inspector_edit(
+    after: &Project,
+    id: ClipId,
+    track: Track,
+    start: Time,
+    end: Time,
+    duration: Time,
+    old_media: u64,
+    new_media: u64,
+    old_fx: &[Effect],
+    new_fx: &[Effect],
+    old_motion: &Motion,
+    new_motion: &Motion,
+    old_grade: &Grade,
+    new_grade: &Grade,
+    old_sound: &Sound,
+    new_sound: &Sound,
+) -> Option<InspectorEdit> {
+    let item = InspectItem::Clip(id);
+    if old_fx != new_fx {
+        let sliders = fx_sliders(old_fx, new_fx);
+        return Some(InspectorEdit { item, tab: Tab::Effects, section: Some(("inspector-fx", "Effects")), track: Some(track), start: Some(start), end: Some(end), sliders });
+    }
+    if old_motion != new_motion {
+        return Some(motion_edit(item, track, start, end, old_motion, new_motion));
+    }
+    if old_grade != new_grade {
+        return Some(grade_edit(item, track, start, end, old_grade, new_grade));
+    }
+    if old_sound != new_sound {
+        return Some(sound_edit(item, track, start, end, duration, old_sound, new_sound));
+    }
+    if old_media != new_media && after.media(new_media).is_some_and(|m| m.name.contains("— stabilized")) {
+        return Some(InspectorEdit { item, tab: Tab::Effects, section: None, track: Some(track), start: Some(start), end: Some(end), sliders: Vec::new() });
+    }
+    None
+}
+
+fn detect_inspector_edits(before: &Project, after: &Project) -> Vec<Target> {
+    let (b, a) = (&before.timeline, &after.timeline);
+    let mut out = Vec::new();
+    for s in &a.spans() {
+        let clip = &a.clips[s.index];
+        let Some(old) = b.clips.iter().find(|o| o.id == clip.id) else { continue };
+        if let Some(edit) = clip_inspector_edit(
+            after, clip.id, Track::V1, s.start, s.end, clip.duration,
+            old.media, clip.media, &old.effects, &clip.effects,
+            &old.motion, &clip.motion, &old.grade, &clip.grade, &old.sound, &clip.sound,
+        ) {
+            out.push(Target::Inspector(edit));
+        }
+    }
+    for c in &a.connected {
+        let Some(old) = b.connected.iter().find(|o| o.id == c.id) else { continue };
+        let Some(start) = a.connected_start(c) else { continue };
+        if let Some(edit) = clip_inspector_edit(
+            after, c.id, Track::from_lane(c.lane), start, start + c.duration, c.duration,
+            old.media, c.media, &old.effects, &c.effects,
+            &old.motion, &c.motion, &old.grade, &c.grade, &old.sound, &c.sound,
+        ) {
+            out.push(Target::Inspector(edit));
+        }
+    }
+    for t in &a.titles {
+        let Some(old) = b.titles.iter().find(|o| o.id == t.id) else { continue };
+        if old.text == t.text && old.look != t.look {
+            if let Some(start) = a.title_start(t) {
+                let mut sliders = Vec::new();
+                if (old.look.size - t.look.size).abs() > 1e-4 {
+                    sliders.push(SliderMove {
+                        row_label: "Size".into(),
+                        occurrence: 0,
+                        from_frac: lin_frac(old.look.size, 0.02, 0.30),
+                        to_frac: lin_frac(t.look.size, 0.02, 0.30),
+                        value_text: format!("Size {:.1}%", t.look.size * 100.0),
+                    });
+                }
+                if (old.look.shadow_dark - t.look.shadow_dark).abs() > 1e-4 {
+                    sliders.push(SliderMove {
+                        row_label: "Opacity".into(),
+                        occurrence: 0,
+                        from_frac: old.look.shadow_dark.clamp(0.0, 1.0),
+                        to_frac: t.look.shadow_dark.clamp(0.0, 1.0),
+                        value_text: format!("Opacity {:.0}%", t.look.shadow_dark * 100.0),
+                    });
+                }
+                if (old.look.shadow_size - t.look.shadow_size).abs() > 1e-4 {
+                    sliders.push(SliderMove {
+                        row_label: "Distance".into(),
+                        occurrence: 0,
+                        from_frac: lin_frac(old.look.shadow_size, 0.0, 4.0),
+                        to_frac: lin_frac(t.look.shadow_size, 0.0, 4.0),
+                        value_text: format!("Distance {:.0}%", t.look.shadow_size * 100.0),
+                    });
+                }
+                sliders.truncate(3);
+                out.push(Target::Inspector(InspectorEdit {
+                    item: InspectItem::Title(t.id),
+                    tab: Tab::Text,
+                    section: Some(("inspector-text", "Style")),
+                    track: None,
+                    start: Some(start),
+                    end: Some(start + t.duration),
+                    sliders,
+                }));
+            }
+        }
+    }
+    for tr in &a.transitions {
+        let Some(old) = b.transitions.iter().find(|o| o.id == tr.id) else { continue };
+        if old != tr {
+            let mut sliders = Vec::new();
+            if old.duration != tr.duration {
+                sliders.push(SliderMove {
+                    row_label: "Length".into(),
+                    occurrence: 0,
+                    from_frac: lin_frac(old.duration.secs() as f32, 0.1, 4.0),
+                    to_frac: lin_frac(tr.duration.secs() as f32, 0.1, 4.0),
+                    value_text: format!("Length {:.2} s", tr.duration.secs()),
+                });
+            }
+            let section = if old.kind != tr.kind && sliders.is_empty() {
+                ("inspector-transition", "Look")
+            } else {
+                ("inspector-transition", "Length and sound")
+            };
+            out.push(Target::Inspector(InspectorEdit {
+                item: InspectItem::Transition(tr.id),
+                tab: Tab::Transition,
+                section: Some(section),
+                track: None,
+                start: None,
+                end: None,
+                sliders,
+            }));
+        }
+    }
+    out
 }
 
 /// What changed between two versions of a project, as places to show.
@@ -125,6 +587,54 @@ pub(crate) fn what_changed(before: &Project, after: &Project) -> Vec<Target> {
             out.push(Target::Clip { track: Track::from_lane(c.lane), start, end: start + c.duration, name: c.name.clone() });
         }
     }
+    if out.is_empty() {
+        out.extend(detect_inspector_edits(before, after));
+    }
+    if out.is_empty() && before != after {
+        out.push(Target::Whole);
+    }
+    out
+}
+
+/// Everything a script changed, in timeline order: what [`what_changed`]
+/// finds, plus clips and titles that were already there and were changed
+/// in place (a fade, their sound, moved or trimmed). A clip that only slid
+/// along because something was put in before it doesn't count.
+pub(crate) fn script_changes(before: &Project, after: &Project) -> Vec<Target> {
+    let (b, a) = (&before.timeline, &after.timeline);
+    let mut out: Vec<Target> = what_changed(before, after).into_iter().filter(|t| *t != Target::Whole).collect();
+    let has_inspector_for = |list: &[Target], track: Option<Track>, start: Time| {
+        list.iter().any(|t| matches!(t, Target::Inspector(e) if e.track == track && e.start == Some(start)))
+    };
+    let cuts: Vec<Time> = out.iter().filter_map(|t| if let Target::Cut { at } = t { Some(*at) } else { None }).collect();
+    for s in &a.spans() {
+        let clip = &a.clips[s.index];
+        // The piece before a cut is shorter now: the cut already shows it.
+        if cuts.contains(&s.end) || has_inspector_for(&out, Some(Track::V1), s.start) {
+            continue;
+        }
+        if b.clips.iter().any(|o| o.id == clip.id && o != clip) {
+            out.push(Target::Changed { track: Some(Track::V1), start: s.start, end: s.end });
+        }
+    }
+    for c in &a.connected {
+        let Some(old) = b.connected.iter().find(|o| o.id == c.id) else { continue };
+        let (Some(start), old_start) = (a.connected_start(c), b.connected_start(old)) else { continue };
+        let tr = Track::from_lane(c.lane);
+        if (old != c || old_start != Some(start)) && !has_inspector_for(&out, Some(tr), start) {
+            out.push(Target::Changed { track: Some(tr), start, end: start + c.duration });
+        }
+    }
+    for t in &a.titles {
+        let Some(old) = b.titles.iter().find(|o| o.id == t.id) else { continue };
+        let (Some(start), old_start) = (a.title_start(t), b.title_start(old)) else { continue };
+        // A new text types itself in already (what_changed).
+        if old.text == t.text && (old != t || old_start != Some(start)) && !has_inspector_for(&out, None, start) {
+            out.push(Target::Changed { track: None, start, end: start + t.duration });
+        }
+    }
+    out.sort_by_key(|t| t.time().map_or(i64::MAX, |t| t.0));
+    out.dedup();
     if out.is_empty() && before != after {
         out.push(Target::Whole);
     }
@@ -176,7 +686,24 @@ impl AiFx {
             while self.queue.len() >= 3 {
                 self.queue.pop_front();
             }
-            self.queue.push_back(Anim { label, target, start: None, scroll: None });
+            self.queue.push_back(Anim { label, cols: None, target, start: None, scroll: None });
+        }
+    }
+
+    /// A script ran: replay what it did, change by change, in the script
+    /// colours, with the cursor naming the script. Not listed as an AI change.
+    pub fn script_ran(&mut self, name: &str, targets: Vec<Target>, show: bool) {
+        if !show {
+            return;
+        }
+        let cols = script_colours();
+        // A long script shows its first changes; the status line lists the rest.
+        const MOST: usize = 6;
+        let n = targets.len().min(MOST);
+        self.queue.clear();
+        for (i, target) in targets.into_iter().take(MOST).enumerate() {
+            let label = if n > 1 { format!("{name}  {}/{n}", i + 1) } else { name.to_string() };
+            self.queue.push_back(Anim { label, cols: Some(cols), target, start: None, scroll: None });
         }
     }
 
@@ -333,12 +860,20 @@ fn cursor(painter: &egui::Painter, at: Pos2, label: &str, (a, b): (Color32, Colo
     let arrow = [Vec2::new(0.0, 0.0), Vec2::new(0.0, 15.0), Vec2::new(4.0, 11.5), Vec2::new(7.0, 17.5), Vec2::new(9.0, 16.5), Vec2::new(6.2, 10.8), Vec2::new(11.0, 10.8)];
     let pts: Vec<Pos2> = arrow.iter().map(|v| at + *v).collect();
     painter.add(Shape::convex_polygon(pts.clone(), Color32::WHITE, Stroke::NONE));
-    painter.add(Shape::closed_line(pts, Stroke::new(1.2, a)));
+    painter.add(Shape::closed_line(pts, Stroke::new(1.2_f32, a)));
     if !label.is_empty() {
         let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), Color32::WHITE);
-        let pill = Rect::from_min_size(at + Vec2::new(16.0, 12.0), galley.size() + Vec2::new(16.0, 6.0));
+        let size = galley.size() + Vec2::new(16.0, 6.0);
+        let mut pill = Rect::from_min_size(at + Vec2::new(16.0, 12.0), size);
+        let clip = painter.clip_rect().shrink(4.0);
+        if pill.right() > clip.right() {
+            pill = Rect::from_min_size(Pos2::new((at.x - size.x - 8.0).max(clip.left()), pill.top()), size);
+        }
+        if pill.bottom() > clip.bottom() {
+            pill = pill.translate(Vec2::new(0.0, clip.bottom() - pill.bottom()));
+        }
         painter.rect_filled(pill, 6.0, Color32::from_rgb(30, 30, 34));
-        painter.rect_stroke(pill, 6.0, Stroke::new(1.0, mix(a, b, 0.5, 0.9)), egui::StrokeKind::Inside);
+        painter.rect_stroke(pill, 6.0, Stroke::new(1.0_f32, mix(a, b, 0.5, 0.9)), egui::StrokeKind::Inside);
         painter.galley(pill.min + Vec2::new(8.0, 3.0), galley, Color32::WHITE);
     }
 }
@@ -358,16 +893,43 @@ fn sparkle(painter: &egui::Painter, at: Pos2, r: f32, colour: Color32) {
     }
 }
 
+fn find_slider_spot(spots: Option<&InspectorSpots>, label: &str, occ: usize) -> Option<(Rect, Rect)> {
+    let spots = spots?;
+    let mut seen = 0usize;
+    let mut first = None;
+    for (l, row, track) in &spots.rows {
+        if l == label {
+            if first.is_none() {
+                first = Some((*row, *track));
+            }
+            if seen == occ {
+                return Some((*row, *track));
+            }
+            seen += 1;
+        }
+    }
+    first
+}
+
 /// Where a target is on screen, from where the timeline was drawn.
 fn place(spots: &Spots, target: &Target) -> Option<Rect> {
     let x = |t: Time| spots.origin_x + t.secs() as f32 * spots.pps;
     let rect = match target {
         Target::Title { start, end, .. } => Rect::from_x_y_ranges(x(*start)..=x(*end).max(x(*start) + 24.0), spots.title_row.y_range()),
-        Target::Clip { track, start, end, .. } => {
+        Target::Clip { track, start, end, .. } | Target::Changed { track: Some(track), start, end } => {
             let (top, h) = spots.layout.span(*track, spots.rows_top)?;
             Rect::from_x_y_ranges(x(*start)..=x(*end).max(x(*start) + 24.0), (top + 2.0)..=(top + h - 2.0))
         }
+        Target::Changed { track: None, start, end } => Rect::from_x_y_ranges(x(*start)..=x(*end).max(x(*start) + 24.0), spots.title_row.y_range()),
         Target::Cut { at } => Rect::from_x_y_ranges(x(*at) - 1.0..=x(*at) + 1.0, spots.rows_view.y_range()),
+        Target::Inspector(edit) => match (edit.track, edit.start, edit.end) {
+            (Some(track), Some(start), Some(end)) => {
+                let (top, h) = spots.layout.span(track, spots.rows_top)?;
+                Rect::from_x_y_ranges(x(start)..=x(end).max(x(start) + 24.0), (top + 2.0)..=(top + h - 2.0))
+            }
+            (None, Some(start), Some(end)) => Rect::from_x_y_ranges(x(start)..=x(end).max(x(start) + 24.0), spots.title_row.y_range()),
+            _ => spots.rows_view,
+        },
         Target::Whole => spots.rows_view,
     };
     // Off to the side of what is shown: point at the nearest edge.
@@ -390,16 +952,30 @@ impl App {
             self.inst.ai.trail.clear();
             return;
         }
-        let ai = &mut self.inst.ai;
-        if !ai.animating() {
-            ai.cursor = None;
+        if !self.inst.ai.animating() {
+            self.inst.ai.cursor = None;
             return;
         }
+        if self.page == Page::Edit && !ctx.input(|i| i.pointer.primary_down()) {
+            let focus = self.inst.ai.queue.front().and_then(|front| {
+                if front.start.is_none() {
+                    if let Target::Inspector(ref edit) = front.target {
+                        return Some((edit.item.clone(), edit.tab, edit.section));
+                    }
+                }
+                None
+            });
+            if let Some((item, tab, section)) = focus {
+                self.focus_inspector_for(ctx, item, tab, section);
+            }
+        }
+        let ai = &mut self.inst.ai;
         let spots: Option<Spots> = ctx.data(|d| d.get_temp(Id::new("timeline-spots")));
+        let insp_spots: Option<InspectorSpots> = ctx.data(|d| d.get_temp(Id::new("ai-inspector-spots")));
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("ai-fx")));
         let time = ctx.input(|i| i.time);
         let now = Instant::now();
-        let cols = colours(ai.connected().unwrap_or(""));
+        let cols = ai.queue.front().and_then(|a| a.cols).unwrap_or_else(|| colours(ai.connected().unwrap_or("")));
         ai.trail.retain(|(_, at)| at.elapsed() < Duration::from_millis(450));
         for (p, at) in &ai.trail {
             let age = at.elapsed().as_secs_f32() / 0.45;
@@ -441,19 +1017,63 @@ impl App {
         // The change and its glow stay inside the timeline; the cursor and its
         // label may go over the edge.
         let inside = painter.with_clip_rect(spots.rows_view.union(spots.title_row).expand(40.0));
-        let t = start.elapsed().as_secs_f32();
-        let t = t * speed;
-        let from = ai.cursor.unwrap_or(rect.center() + Vec2::new(-60.0, -50.0));
-        let goal = match &anim.target {
-            Target::Cut { .. } => Pos2::new(rect.center().x, spots.rows_view.top() + 12.0),
-            _ => rect.left_center() + Vec2::new(8.0, 0.0),
+        let t = start.elapsed().as_secs_f32() * speed;
+        let act_dur = match &anim.target {
+            Target::Inspector(edit) if !edit.sliders.is_empty() => SLIDER_STEP * edit.sliders.len() as f32,
+            _ => ACT,
         };
-        let travel = ease(t / TRAVEL);
-        let at = from + (goal - from) * travel;
-        if t < TRAVEL {
+        let act = ((t - TRAVEL) / act_dur).clamp(0.0, 1.0);
+        let fade = 1.0 - ((t - TRAVEL - act_dur) / SETTLE).clamp(0.0, 1.0);
+
+        let mut cursor_label = anim.label.clone();
+        let (at, active_slider) = if let Target::Inspector(edit) = &anim.target {
+            let panel_pos = insp_spots
+                .as_ref()
+                .filter(|s| s.panel != Rect::NOTHING)
+                .map_or(rect.center(), |s| s.panel.center_top() + Vec2::new(0.0, 120.0));
+            if edit.sliders.is_empty() {
+                let from = ai.cursor.unwrap_or(panel_pos + Vec2::new(-50.0, -35.0));
+                let at = from + (panel_pos - from) * ease(t / TRAVEL);
+                (at, None)
+            } else {
+                let elapsed_act = (t - TRAVEL).clamp(0.0, act_dur);
+                let idx = ((elapsed_act / SLIDER_STEP).floor() as usize).min(edit.sliders.len() - 1);
+                let sub_t = ((elapsed_act - idx as f32 * SLIDER_STEP) / SLIDER_STEP).clamp(0.0, 1.0);
+                let slider = &edit.sliders[idx];
+                if !slider.value_text.is_empty() && t >= TRAVEL {
+                    cursor_label = format!("{} · {}", anim.label, slider.value_text);
+                }
+                if let Some((row_rect, track_rect)) = find_slider_spot(insp_spots.as_ref(), &slider.row_label, slider.occurrence) {
+                    let x0 = track_rect.left() + track_rect.width() * slider.from_frac.clamp(0.0, 1.0);
+                    let x1 = track_rect.left() + track_rect.width() * slider.to_frac.clamp(0.0, 1.0);
+                    let y = track_rect.center().y;
+                    let start_pt = Pos2::new(x0, y);
+                    let at = if t < TRAVEL {
+                        let from = ai.cursor.unwrap_or(start_pt + Vec2::new(-56.0, -36.0));
+                        from + (start_pt - from) * ease(t / TRAVEL)
+                    } else {
+                        Pos2::new(x0 + (x1 - x0) * ease(sub_t), y)
+                    };
+                    (at, Some((row_rect, track_rect, at.x)))
+                } else {
+                    let from = ai.cursor.unwrap_or(panel_pos + Vec2::new(-50.0, -35.0));
+                    let at = from + (panel_pos - from) * ease(t / TRAVEL);
+                    (at, None)
+                }
+            }
+        } else {
+            let from = ai.cursor.unwrap_or(rect.center() + Vec2::new(-60.0, -50.0));
+            let goal = match &anim.target {
+                Target::Cut { .. } => Pos2::new(rect.center().x, spots.rows_view.top() + 12.0),
+                _ => rect.left_center() + Vec2::new(8.0, 0.0),
+            };
+            let travel = ease(t / TRAVEL);
+            (from + (goal - from) * travel, None)
+        };
+
+        if t < TRAVEL || active_slider.is_some() {
             ai.trail.push_back((at, now));
         }
-        let act = ((t - TRAVEL) / ACT).clamp(0.0, 1.0);
         // Until it is done, the finished title or clip isn't shown yet.
         if t < TRAVEL {
             match &anim.target {
@@ -466,7 +1086,6 @@ impl App {
                 _ => {}
             }
         }
-        let fade = 1.0 - ((t - TRAVEL - ACT) / SETTLE).clamp(0.0, 1.0);
         if t >= TRAVEL {
             match &anim.target {
                 Target::Title { text, .. } => {
@@ -501,12 +1120,39 @@ impl App {
                     inside.rect_filled(line, 1.0, mix(cols.0, Color32::WHITE, 0.4, flash));
                     glow(&inside, line.expand2(Vec2::new(1.0, 0.0)), 1.0, cols, time, power * flash);
                 }
+                Target::Changed { .. } => {
+                    // Lights up in place: a wash of light that fades as the glow settles.
+                    let wash = if act < 1.0 { 0.5 * (act * std::f32::consts::PI).sin() } else { 0.0 };
+                    inside.rect_filled(rect, 4.0, light(mix(cols.0, cols.1, 0.5, 1.0), wash * power));
+                    glow(&inside, rect, 4.0, cols, time, power * fade);
+                }
+                Target::Inspector(edit) => {
+                    if edit.start.is_some() {
+                        glow(&inside, rect, 4.0, cols, time, power * fade * 0.45);
+                    }
+                    if let Some(insp) = insp_spots.as_ref().filter(|s| s.panel != Rect::NOTHING) {
+                        glow(&painter, insp.panel.shrink(2.0), 4.0, cols, time, power * fade * 0.55);
+                    }
+                    if let Some((row_rect, track_rect, cur_x)) = active_slider {
+                        let y = track_rect.center().y;
+                        glow(&painter, row_rect.expand(2.0), 4.0, cols, time, power * fade * 0.7);
+                        let fill_rect = Rect::from_min_max(
+                            Pos2::new(track_rect.left(), y - 2.0),
+                            Pos2::new(cur_x.max(track_rect.left() + 2.0), y + 2.0),
+                        );
+                        painter.rect_filled(fill_rect, 2.0, mix(cols.0, cols.1, 0.5, 0.9 * power * fade));
+                        let knob = Pos2::new(cur_x, y);
+                        soft_disc(&painter, knob, 12.0, cols.0, 0.75 * power * fade);
+                        painter.circle_filled(knob, 5.0, Color32::WHITE);
+                        painter.circle_stroke(knob, 5.0, Stroke::new(1.5_f32, cols.0));
+                    }
+                }
                 Target::Whole => glow(&inside, rect, 6.0, cols, time, power * fade * act.max(0.3)),
             }
         }
-        cursor(&painter, at, &anim.label, cols, time, power);
+        cursor(&painter, at, &cursor_label, cols, time, power);
         ai.cursor = Some(at);
-        if t >= TRAVEL + ACT + SETTLE {
+        if t >= TRAVEL + act_dur + SETTLE {
             ai.queue.pop_front();
         }
         ctx.request_repaint();
@@ -551,7 +1197,7 @@ impl App {
     fn ai_panel(&mut self, ctx: &egui::Context, below: Rect) {
         let mut close = false;
         let area = egui::Area::new(Id::new("ai-panel")).order(Order::Foreground).fixed_pos(Pos2::new((below.right() - 340.0).max(4.0), below.bottom() + 6.0)).show(ctx, |ui| {
-            egui::Frame::new().fill(WINDOW).stroke(Stroke::new(1.0, LINE)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+            egui::Frame::new().fill(WINDOW).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(316.0);
                 let head = |ui: &mut egui::Ui, s: &str| {
                     ui.add_space(4.0);
@@ -821,6 +1467,81 @@ mod tests {
         assert!(has_codex_entry(&entry));
         assert!(entry.contains(r"command = 'C:\Users\A\Downloads\AntonCut.exe'"));
         assert!(!has_codex_entry("[mcp_servers.node_repl]\n"));
+    }
+
+    #[test]
+    fn inspector_edits_are_detected_for_fx_motion_look_and_sound() {
+        let mut before = Project::default();
+        let id = media(&mut before, "Dread.mp4");
+        let clip_id = before.timeline.append(id, "Dread.mp4", Time::ZERO, Time::from_secs(10.0), Time::from_secs(60.0)).unwrap();
+
+        // Effect added + keyframed
+        let mut after_fx = before.clone();
+        let mut blur = Effect::new("blur");
+        blur.set_key(Time::from_secs(1.0), 0.53, retrocut_core::Ease::EaseInOut);
+        after_fx.timeline.effects_mut(clip_id).unwrap().push(blur);
+        let fx_targets = what_changed(&before, &after_fx);
+        assert!(matches!(
+            &fx_targets[0],
+            Target::Inspector(e) if e.tab == Tab::Effects && e.section == Some(("inspector-fx", "Effects")) && e.sliders.len() == 1 && e.sliders[0].row_label == "Amount" && (e.sliders[0].to_frac - 0.53).abs() < 1e-4
+        ), "{fx_targets:?}");
+
+        // Motion scale changed
+        let mut after_mo = before.clone();
+        after_mo.timeline.motion_mut(clip_id).unwrap().base.scale = 2.1;
+        let mo_targets = what_changed(&before, &after_mo);
+        assert!(matches!(
+            &mo_targets[0],
+            Target::Inspector(e) if e.tab == Tab::Video && e.section == Some(("inspector-video", "Transform")) && e.sliders.iter().any(|s| s.row_label == "Size" && s.to_frac > s.from_frac)
+        ), "{mo_targets:?}");
+
+        // Colour exposure changed
+        let mut after_look = before.clone();
+        after_look.timeline.grade_mut(clip_id).unwrap().exposure = 0.75;
+        let look_targets = what_changed(&before, &after_look);
+        assert!(matches!(
+            &look_targets[0],
+            Target::Inspector(e) if e.tab == Tab::Colour && e.section == Some(("inspector-colour", "Light and colour")) && e.sliders[0].row_label == "Exposure"
+        ), "{look_targets:?}");
+
+        // Sound volume changed
+        let mut after_snd = before.clone();
+        after_snd.timeline.sound_mut(clip_id).unwrap().gain_db = -6.0;
+        let snd_targets = what_changed(&before, &after_snd);
+        assert!(matches!(
+            &snd_targets[0],
+            Target::Inspector(e) if e.tab == Tab::Audio && e.section == Some(("inspector-audio", "Volume")) && e.sliders[0].row_label == "Volume"
+        ), "{snd_targets:?}");
+    }
+
+    #[test]
+    fn ai_inspector_animation_opens_panel_switches_tab_and_renders() {
+        let mut w = crate::windowless::Windowless::new(1600.0, 1000.0);
+        let id = media(&mut w.app.project, "Dread.mp4");
+        let clip_id = w.app.project.timeline.append(id, "Dread.mp4", Time::ZERO, Time::from_secs(6.0), Time::from_secs(60.0)).unwrap();
+        let mut blur = Effect::new("blur");
+        blur.amount = 0.1;
+        w.app.project.timeline.effects_mut(clip_id).unwrap().push(blur);
+        let mut after = w.app.project.clone();
+        after.timeline.effects_mut(clip_id).unwrap()[0].amount = 0.65;
+        let targets = what_changed(&w.app.project, &after);
+        w.app.project = after;
+
+        w.app.show_inspector = false;
+        w.app.right_tab = 1;
+        w.app.selected = None;
+        w.app.inst.ai.heard("claude-code");
+        w.app.inst.ai.changed("AI: edit blur", "Gaussian blur", targets, true);
+        w.wait(0.55);
+
+        assert!(w.app.show_inspector, "AI edit should open Inspector");
+        assert_eq!(w.app.right_tab, 0, "AI edit should switch to Inspector tab");
+        assert_eq!(w.app.selected, Some(clip_id), "AI edit should select the edited clip");
+        let spots = w.ctx.data(|d| d.get_temp::<InspectorSpots>(Id::new("ai-inspector-spots")));
+        assert!(spots.as_ref().is_some_and(|s| s.rows.iter().any(|(l, _, _)| l == "Amount")), "Amount slider row must be recorded");
+        if let Some(out) = std::env::var_os("AI_INSPECTOR_PICTURE") {
+            w.picture(std::path::Path::new(&out)).unwrap();
+        }
     }
 }
 

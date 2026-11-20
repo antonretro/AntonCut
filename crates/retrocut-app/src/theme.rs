@@ -22,6 +22,30 @@ pub const CLIP_STILL: Color32 = Color32::from_rgb(138, 92, 176);
 /// Waveform drawn on audio clips.
 pub const WAVE: Color32 = Color32::from_rgb(150, 232, 186);
 
+pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, on: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> (egui::Response, R) {
+    let mut start_x = 0.0f32;
+    let mut top = 0.0f32;
+    let mut avail_w = 0.0f32;
+    let mut h = 0.0f32;
+    let mut track_w = 0.0f32;
+    let (resp, out) = anton_ui::theme::prop_row(ui, label, on, |ui| {
+        start_x = ui.cursor().left();
+        top = ui.cursor().top();
+        avail_w = ui.available_width();
+        h = ui.spacing().interact_size.y;
+        let out = add(ui);
+        track_w = ui.spacing().slider_width.max(24.0);
+        out
+    });
+    if avail_w > 0.0 {
+        let end_x = (start_x + avail_w).max(start_x + track_w);
+        let track_rect = egui::Rect::from_min_size(egui::pos2(start_x, top), egui::vec2(track_w, h));
+        let row_rect = resp.rect.union(egui::Rect::from_min_max(track_rect.left_top(), egui::pos2(end_x, track_rect.bottom())));
+        crate::ai_fx::record_inspector_row(ui.ctx(), label, row_rect, track_rect);
+    }
+    (resp, out)
+}
+
 /// A folding section's header (see the kit's `section_header`), with the
 /// reset button drawn as AntonCut's undo icon. Returns (header clicked,
 /// reset clicked).

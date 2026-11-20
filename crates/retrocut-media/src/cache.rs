@@ -125,14 +125,72 @@ pub fn make_proxy(src: &Path) -> Result<PathBuf, String> {
         return Ok(ready);
     }
     let dst = proxy_path(src).ok_or_else(|| "Source file not found".to_string())?;
+    encode_proxy(src, &dst, None)
+}
+
+/// Long captures (a 50-minute 1080p60 recording would make a 2 GB copy) get
+/// short copies of just the parts the timeline uses: chunk `k` covers
+/// `k * CHUNK_STEP` to `k * CHUNK_STEP + CHUNK_LEN` seconds of the file.
+/// Chunks overlap by half, so any stretch up to `CHUNK_LEN - CHUNK_STEP`
+/// long lies wholly inside one of them.
+pub const CHUNK_STEP: f64 = 10.0;
+pub const CHUNK_LEN: f64 = 20.0;
+
+/// The chunk that holds `start..end` seconds of a file, if one can.
+pub fn chunk_for(start: f64, end: f64) -> Option<u32> {
+    (start >= 0.0 && end >= start && end - start <= CHUNK_LEN - CHUNK_STEP).then(|| (start / CHUNK_STEP).floor() as u32)
+}
+
+/// Where chunk `k` of `src`'s editing copy goes.
+pub fn chunk_proxy_path(src: &Path, k: u32) -> Option<PathBuf> {
+    let whole = proxy_path(src)?;
+    let stem = whole.file_stem()?.to_string_lossy().to_string();
+    Some(whole.with_file_name(format!("{stem}_c{k}.mp4")))
+}
+
+/// Chunk `k` of `src`'s editing copy, if it has been made.
+pub fn existing_chunk_proxy(src: &Path, k: u32) -> Option<PathBuf> {
+    chunk_proxy_path(src, k).filter(|p| p.is_file())
+}
+
+/// Make chunk `k` of `src`'s editing copy.
+pub fn make_chunk_proxy(src: &Path, k: u32) -> Result<PathBuf, String> {
+    if let Some(ready) = existing_chunk_proxy(src, k) {
+        return Ok(ready);
+    }
+    let dst = chunk_proxy_path(src, k).ok_or_else(|| "Source file not found".to_string())?;
+    encode_proxy(src, &dst, Some((k as f64 * CHUNK_STEP, CHUNK_LEN)))
+}
+
+/// Encode an editing copy of `src` (or of `from` seconds for `len` seconds).
+/// The input seek is exact when encoding, so the copy's 0:00 is `from`.
+fn encode_proxy(src: &Path, dst: &Path, range: Option<(f64, f64)>) -> Result<PathBuf, String> {
     if let Some(dir) = dst.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    // A half-made copy left by an AntonCut that closed mid-way is useless:
+    // clear it before starting again.
+    if let (Some(dir), Some(stem)) = (dst.parent(), dst.file_stem().map(|s| format!("{}.", s.to_string_lossy()))) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with(&stem) && name.ends_with(".part.mp4") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
     let part = dst.with_extension(format!("{}.part.mp4", std::process::id()));
     let mut cmd = crate::command("ffmpeg");
-    cmd.args(["-v", "error", "-nostdin", "-y", "-hwaccel", "auto", "-i"])
-        .arg(src)
-        .args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode", "-crf", "23", "-g", "1", "-threads", "2", "-an"])
+    cmd.args(["-v", "error", "-nostdin", "-y", "-hwaccel", "auto"]);
+    if let Some((from, _)) = range {
+        cmd.args(["-ss", &format!("{from:.3}")]);
+    }
+    cmd.arg("-i").arg(src);
+    if let Some((_, len)) = range {
+        cmd.args(["-t", &format!("{len:.3}")]);
+    }
+    cmd.args(["-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-tune", "fastdecode", "-crf", "23", "-g", "1", "-threads", "2", "-an"])
         .arg(&part)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -148,8 +206,8 @@ pub fn make_proxy(src: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&part);
         return Err("ffmpeg failed to build proxy".into());
     }
-    std::fs::rename(&part, &dst).map_err(|e| e.to_string())?;
-    Ok(dst)
+    std::fs::rename(&part, dst).map_err(|e| e.to_string())?;
+    Ok(dst.to_path_buf())
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -213,6 +271,19 @@ pub fn compact_cache(max_bytes: u64) -> CompactStats {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_shot_up_to_ten_seconds_fits_in_one_chunk() {
+        use super::chunk_for;
+        // Chunk 24 covers 240-260 s.
+        assert_eq!(chunk_for(248.0, 255.0), Some(24));
+        assert_eq!(chunk_for(249.9, 259.9), Some(24));
+        assert_eq!(chunk_for(250.0, 255.0), Some(25));
+        assert_eq!(chunk_for(0.0, 3.0), Some(0));
+        // Longer than ten seconds: no single chunk holds it.
+        assert_eq!(chunk_for(248.0, 260.5), None);
+        assert_eq!(chunk_for(-1.0, 2.0), None);
+    }
 
     #[test]
     #[cfg(windows)]

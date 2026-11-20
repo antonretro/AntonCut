@@ -197,10 +197,33 @@ fn fewer_decoder_threads(inputs: Vec<OsString>) -> Vec<OsString> {
     out
 }
 
+/// Fonts installed "for this user only" (the usual double-click install)
+/// live in %LOCALAPPDATA%\Microsoft\Windows\Fonts, where libass does not
+/// look; without this, titles in fonts like LEMON MILK came out in a
+/// fallback font. Empty when there is no such folder.
+pub fn user_fonts() -> String {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| std::path::PathBuf::from(d).join("Microsoft").join("Windows").join("Fonts"))
+        .filter(|p| p.is_dir())
+        .map(|p| format!(":fontsdir='{}'", p.to_string_lossy().replace('\\', "/").replace(':', "\\:")))
+        .unwrap_or_default()
+}
+
 pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Option<f32>) -> (Vec<OsString>, String) {
+    build_composite(job, captions_file, loudness_db, &[])
+}
+
+fn build_composite(
+    job: &ExportJob,
+    captions_file: Option<&str>,
+    loudness_db: Option<f32>,
+    avatars: &[crate::avatars::Input],
+) -> (Vec<OsString>, String) {
     let burn = match (captions_file, job.overlay_from > Time::ZERO) {
-        (Some(f), true) => format!(",setpts=PTS+{}/TB,ass={f},setpts=PTS-STARTPTS", secs(job.overlay_from)),
-        (Some(f), false) => format!(",ass={f}"),
+        // The video time base can be 1/fps. A fractional seek rounded down in
+        // that time base can make libass draw the previous frame's title.
+        (Some(f), true) => format!(",settb=AVTB,setpts=PTS+{}/TB,ass={f}{},setpts=PTS-STARTPTS", secs(job.overlay_from), user_fonts()),
+        (Some(f), false) => format!(",ass={f}{}", user_fonts()),
         (None, _) => String::new(),
     };
     let (w, h) = job.size;
@@ -230,6 +253,7 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
     // several inputs but is still one part).
     let n_video = job.plan.video.len();
     filter += &format!("{labels}concat=n={n_video}:v=1:a=0[cat];");
+    let backdrop_finish = if avatars.is_empty() { format!("{burn},{finish}[vout]") } else { "[backdrop]".into() };
     let generated = job.backdrop.as_deref().and_then(retrocut_media::background::parse);
     match &job.backdrop {
         // The moving Anton Retro pattern or a colour, made by ffmpeg.
@@ -237,28 +261,51 @@ pub fn build_with(job: &ExportJob, captions_file: Option<&str>, loudness_db: Opt
             if let Some(bg) = generated {
                 args.extend(retrocut_media::background::input_args(bg, (w, h), (fps_n, fps_d), job.plan.duration.secs() + 1.0, job.overlay_from.secs()));
             }
-            filter += &format!("[{n_in}:v]setsar=1[bg];[bg][cat]overlay=shortest=1{burn},{finish}[vout]");
+            filter += &format!("[{n_in}:v]setsar=1[bg];[bg][cat]overlay=shortest=1{backdrop_finish}");
         }
         // The blurred clip is drawn with each clip (see `decode::segment_graph`);
         // black shows under transitions and gaps.
         Some(path) if retrocut_media::background::is_blurred_clip(path) => {
             add(&mut args, &["-f", "lavfi", "-i", &format!("color=c=black:s={w}x{h}:r={fps_n}/{fps_d}")]);
-            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{burn},{finish}[vout]");
+            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{backdrop_finish}");
         }
         Some(path) => {
             add(&mut args, &["-loop", "1", "-i"]);
             args.push(path.clone().into());
             filter += &format!(
                 "[{n_in}:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,fps={fps_n}/{fps_d}[bg];\
-                 [bg][cat]overlay=shortest=1{burn},{finish}[vout]"
+                 [bg][cat]overlay=shortest=1{backdrop_finish}"
             );
         }
         None => {
             add(&mut args, &["-f", "lavfi", "-i", &format!("color=c=black:s={w}x{h}:r={fps_n}/{fps_d}")]);
-            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{burn},{finish}[vout]");
+            filter += &format!("[{n_in}:v][cat]overlay=shortest=1{backdrop_finish}");
         }
     }
     n_in += 1;
+
+    let mut picture = String::from("backdrop");
+    for input in avatars {
+        let placed = &input.placed;
+        let size = ((h as f32 * placed.scale()).round() as u32).max(2);
+        let [x, y] = placed.position();
+        let flip = if placed.clip.flip { ",hflip" } else { "" };
+        let bob = placed.bob_filter(job.plan.avatars.origin);
+        add(&mut args, &["-f", "concat", "-safe", "0", "-i"]);
+        args.push(input.path.clone().into());
+        // Offset in frames before overlay's frame sync. The last PNG is
+        // repeated only inside the clip's half-open display window.
+        let first = (input.start.secs() * f64::from(fps_n) / f64::from(fps_d)).round();
+        let begin = input.start.secs() - 0.000_001;
+        let end = input.end.secs() - 0.000_001;
+        filter += &format!(";[{n_in}:v]settb={fps_d}/{fps_n},setpts=PTS-STARTPTS+{first:.0},format=rgba,scale={size}:{size}:flags=lanczos{flip}[av{n_in}];");
+        filter += &format!("[{picture}][av{n_in}]overlay=x='W*{x}-w/2':y='H*({y}+{bob})-h/2':format=rgb:enable='gte(t,{begin:.9})*lt(t,{end:.9})'[out{n_in}]");
+        picture = format!("out{n_in}");
+        n_in += 1;
+    }
+    if !avatars.is_empty() {
+        filter += &format!(";[{picture}]null{burn},{finish}[vout]");
+    }
 
     // Sound: mixed by AntonCut's own mixer (the same one the preview
     // uses) and sent to ffmpeg through its standard input.
@@ -509,7 +556,16 @@ pub fn export(job: &ExportJob, mut on_progress: impl FnMut(f64, &str) -> bool) -
             Err(e) => return Err(format!("could not measure the loudness: {e}")),
         }
     }
-    let (inputs, filter) = build_with(job, caps.as_ref().map(|_| caps_name.as_str()), loudness_db);
+    let avatar_folder = if job.plan.avatars.clips.is_empty() {
+        None
+    } else {
+        Some(tempfile::tempdir().map_err(|error| format!("could not create avatar render folder: {error}"))?)
+    };
+    let avatars = match &avatar_folder {
+        Some(folder) => crate::avatars::prepare(&job.plan, folder.path(), || on_progress(0.0, "Preparing avatars"))?,
+        None => Vec::new(),
+    };
+    let (inputs, filter) = build_composite(job, caps.as_ref().map(|_| caps_name.as_str()), loudness_db, &avatars);
     let inputs = fewer_decoder_threads(inputs);
     // For tracking down a failing export: keep the exact ffmpeg inputs and graph.
     if let Some(dump) = std::env::var_os("RETROCUT_DUMP_GRAPH") {
@@ -680,6 +736,7 @@ mod tests {
         let src = |name: &str, w| VideoSource { path: name.into(), source_in: s(1.0), still: false, width: w, height: 240, grade: None, effects: Vec::new() };
         let job = ExportJob {
             plan: Plan {
+                avatars: Default::default(),
                 video: vec![
                     VideoSeg { start: s(0.0), end: s(2.0), source: Some(src("a.mp4", 400)), blend: None, overlays: Vec::new(), blur_behind: false },
                     VideoSeg { start: s(2.0), end: s(3.0), source: None, blend: None, overlays: Vec::new(), blur_behind: false },
@@ -722,7 +779,7 @@ mod tests {
         let (_, loud) = build_with(&job, None, Some(4.5));
         assert!(loud.contains("[3:a]volume=4.50dB,alimiter="), "{loud}");
         // Captions go on last, over the picture and the backdrop.
-        assert!(filter.contains("overlay=shortest=1,ass=caps.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"));
+        assert!(filter.replace(&user_fonts(), "").contains("overlay=shortest=1,ass=caps.ass,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[vout]"));
 
         // The blurred-clip backdrop: the clip is split, one copy blurred
         // to fill the frame behind the other; black underneath the rest.
@@ -734,6 +791,77 @@ mod tests {
         assert!(args.iter().any(|a| a.to_string_lossy().starts_with("color=c=black")));
         assert!(!args.iter().any(|a| a.to_string_lossy().contains("blurred-clip")));
     }
+
+    #[test]
+    fn avatar_export_keeps_frame_boundaries_and_still_seek() {
+        if !retrocut_media::command("ffmpeg").arg("-version").output().is_ok_and(|out| out.status.success()) {
+            return;
+        }
+        use retrocut_core::avatars::{Look, Eyes, Expression};
+        use retrocut_core::{Format, Project};
+
+        let mut project = Project::default();
+        project.formats[0] = Format { fps_num: 30000, fps_den: 1001, ..Format::new("Test", 320, 180) };
+        project.timeline.append(1, "Gap", Time::ZERO, s(2.0), s(2.0)).unwrap();
+        let at = |frame| Time::from_frames(frame, 30000, 1001);
+        project.timeline.add_avatar(at(7), Look::Arlo).unwrap();
+        let avatar = &mut project.timeline.avatars[0];
+        avatar.duration = at(28);
+        avatar.position = [0.5, 0.5];
+        avatar.eyes = Eyes::Relaxed;
+        avatar.expression = Expression::Neutral;
+        project.transcripts.insert(1, vec![retrocut_core::Word { text: "wow".into(), start: at(13), end: at(22) }]);
+        let job = ExportJob {
+            plan: crate::plan(&project), size: (320, 180), backdrop: None,
+            captions: None, overlay_from: Time::ZERO, out: "unused.mp4".into(), encoder: Encoder::X264,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let render = |job: &ExportJob| {
+            let avatars = crate::avatars::prepare(&job.plan, dir.path(), || true).unwrap();
+            let (inputs, graph) = build_composite(job, None, None, &avatars);
+            let mut command = retrocut_media::command("ffmpeg");
+            command.args(["-v", "error", "-filter_complex_threads", "1"]).args(inputs);
+            command.args(["-filter_complex", &graph, "-map", "[vout]"]);
+            command.args(["-an", "-t", &secs(job.plan.duration), "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+            let output = command.stdin(Stdio::null()).output().unwrap();
+            assert!(output.status.success(), "{}\n{graph}", String::from_utf8_lossy(&output.stderr));
+            output.stdout
+        };
+        // Render actual graph with only one frame per requested time. That
+        // exercises the same pose and clip origin as a normal still export.
+        let present = |frame| {
+            let mut still = job.clone();
+            still.plan = job.plan.frame_at(at(frame)).unwrap();
+            still.out = "unused.png".into();
+            render(&still)
+        };
+        let before = present(6);
+        let start = present(7);
+        let idle = present(12);
+        let round = present(13);
+        let after = present(35);
+        assert!(!before.is_empty());
+        assert!(before.iter().all(|byte| *byte < 3));
+        assert!(start.iter().any(|byte| *byte > 150));
+        assert!(after.iter().all(|byte| *byte < 3));
+        assert_ne!(idle, round);
+
+        let mut video = job;
+        video.out = dir.path().join("animated.mp4");
+        let report = export(&video, |_, _| true).unwrap();
+        assert!(report.frames > 35);
+        let decoded = retrocut_media::command("ffmpeg").args(["-v", "error", "-i"])
+            .arg(&video.out).args(["-an", "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            .output().unwrap();
+        assert!(decoded.status.success());
+        let frames: Vec<_> = decoded.stdout.chunks_exact(320 * 180 * 3).collect();
+        let visible = |frame: usize| frames[frame].iter().any(|byte| *byte > 100);
+        assert!(!visible(6));
+        assert!(visible(7));
+        assert!(visible(34));
+        assert!(!visible(35));
+    }
+
 
     #[test]
     fn a_background_clip_is_made_not_opened() {

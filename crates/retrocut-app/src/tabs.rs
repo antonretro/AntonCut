@@ -346,9 +346,14 @@ impl App {
     // ---- copy and paste --------------------------------------------------
 
     /// Copy the selected clips. They also go on the system clipboard, so
-    /// they can be pasted in another AntonCut window.
+    /// they can be pasted in another AntonCut window. Also snapshots the
+    /// primary clip's attributes so "Paste Attributes" works right after Ctrl+C.
     pub(crate) fn copy_clips(&mut self, ctx: &egui::Context) {
-        let board = self.project.copy_clips(&self.selection());
+        let sel = self.selection();
+        if let Some(&first) = sel.first() {
+            self.copy_attributes(first);
+        }
+        let board = self.project.copy_clips(&sel);
         if board.is_empty() {
             if self.page == Page::Edit {
                 self.status = "Select a clip on the timeline to copy it.".into();
@@ -357,7 +362,7 @@ impl App {
         }
         ctx.copy_text(board.to_text());
         let n = board.clips.len();
-        self.status = format!("Copied {n} clip{}. Ctrl+V pastes at the playhead, here or in another project.", if n == 1 { "" } else { "s" });
+        self.status = format!("Copied {n} clip{} (Ctrl+V pastes clip; Ctrl+Alt+V or right-click ▸ Paste Attributes pastes Motion/Look/FX/Sound).", if n == 1 { "" } else { "s" });
         self.tabs.board = Some(board);
     }
 

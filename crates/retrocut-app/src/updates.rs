@@ -21,6 +21,30 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.2",
+        &[
+            "Stabilization: two-pass camera smoothing, shake sensitivity, accuracy and automatic edge zoom, plus Quick mode and cancellation. Originals stay available through Undo.",
+            "Effect strength keyframes: animate sliders at the playhead, jump between keys and choose easing curves; trims and splits preserve the animation.",
+            "Exports are about 15 times faster: fades no longer work out every pixel, and the graphics card encodes the video when there is one. A 34 s 1080p video went from almost 6 minutes to about 23 seconds.",
+            "Slow zooms grow smoothly instead of in 2-pixel steps, and pictures that grow or pop in are never cut down to their first frame's size.",
+            "Voice Editor: work on one recording at a time, with its waveform and words. Drag where each cut goes (edges snap to silence), hear each join, pick the best take of a line said twice, and apply. Nothing is lost if you close it.",
+            "Voice cuts never clip a word: cuts land in real silence after a word ends, even in a slowly said one, and leave a natural pause.",
+            "Prompter: record your script one line at a time, teleprompter style, from the Script page. Press the right arrow to move on; lines you haven't recorded yet are listed.",
+            "Top 10 template: one section per entry from your script's # headings, each with a number card and slots for voiceover and footage.",
+            "Make captions pins every word to where it is really said (on the graphics card, when the extra word-timing pack is installed), and runs Whisper on the graphics card too.",
+            "Captions keep words at the edge of a cut, start a sentence with a capital after a full stop, and timeline caption blocks show whole words only. A caption line can gain a missing word.",
+            "Titles: an Impact entrance (falls or shoots in, hits, bounces and settles) with Distance, Duration and Bounce settings; Slide down; and a one-click Top 10 Must Have preset. Free placement and fade length in the AI tools; Georgia, Georgia Italic, Roboto Black and Segoe UI fonts. Title drop shadows look the same in the viewer as in the export.",
+            "Scripts tab: one-click routines, such as Intro fade and Impact entrance, and your own pasted from ChatGPT or Claude.",
+            "AI: one window per project, AI edits appear live in the open window, and an AI button shows what's connected, with a glow and ghost cursor that replay each AI change.",
+            "Several projects open at once as tabs, and clips copied between them.",
+            "Make my voice sound good: one click cleans up and levels every voice and lowers music under it.",
+            "Editing copies (proxies) of camera and phone footage are made in the background, so the preview jumps about six times faster.",
+            "My elements: your own reusable files (a green-screen explosion, a subscribe button) in the Elements tab, with AntonCut's theme music built in.",
+            "Get ready: a check for ffmpeg and captions, with a button that installs what's missing.",
+            "Timeline: dragging one selected clip's edge no longer moves the clip next to it (both change only when both are selected, or with the Trim tool).",
+        ],
+    ),
+    (
         "0.3.1",
         &[
             "Caption animations: Pop, Bounce, Appear, Pop in, Zoom, Rise, Drop in and Flash, in the Captions tab and on the Captions page. They look the same in the exported video.",

@@ -329,6 +329,11 @@ pub struct Title {
     pub look: TitleLook,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_caption: bool,
+    /// Title layer row (`Some(1)` = T1, `Some(2)` = T2...). `None` packs
+    /// automatically onto the first free row so overlapping titles never cover
+    /// each other on the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<usize>,
 }
 
 /// Ready-made looks: (id, name, default text, look).
@@ -560,7 +565,7 @@ impl Timeline {
         let span = self.span_at(at).or_else(|| self.spans().last().copied()).ok_or(crate::EditError::NothingThere)?;
         let id = self.fresh_id();
         let offset = (at - span.start).max(Time::ZERO);
-        self.titles.push(Title { id, anchor: span.id, offset, duration, text: text.into(), look, is_caption: false });
+        self.titles.push(Title { id, anchor: span.id, offset, duration, text: text.into(), look, is_caption: false, lane: None });
         Ok(id)
     }
 
@@ -572,10 +577,51 @@ impl Timeline {
     /// Move a title so it starts at timeline time `at` (re-attaching it to
     /// the clip there).
     pub fn move_title(&mut self, id: TitleId, at: Time) -> Result<(), crate::EditError> {
+        self.move_title_to(id, at, None)
+    }
+
+    /// Move a title to timeline time `at`, and optionally to title layer `lane`
+    /// (`Some(1)` = T1, `Some(2)` = T2...).
+    pub fn move_title_to(&mut self, id: TitleId, at: Time, lane: Option<usize>) -> Result<(), crate::EditError> {
         let span = self.span_at(at).or_else(|| self.spans().last().copied()).ok_or(crate::EditError::NothingThere)?;
         let t = self.titles.iter_mut().find(|t| t.id == id).ok_or(crate::EditError::NoSuchClip(id))?;
         t.anchor = span.id;
         t.offset = (at - span.start).max(Time::ZERO);
+        if let Some(l) = lane {
+            t.lane = Some(l.max(1));
+        }
+        Ok(())
+    }
+
+    /// Stretch or trim the start edge of a title by `delta`, keeping its end time fixed.
+    pub fn trim_title_start(&mut self, id: TitleId, delta: Time) -> Result<(), crate::EditError> {
+        let t = self.title(id).ok_or(crate::EditError::NoSuchClip(id))?;
+        let orig_start = self.title_start(t).ok_or(crate::EditError::NothingThere)?;
+        let orig_end = orig_start + t.duration;
+        let new_start = orig_start + delta;
+        if new_start < Time::ZERO {
+            return Err(crate::EditError::OutOfMedia);
+        }
+        let new_dur = orig_end - new_start;
+        if new_dur < Time::from_secs(0.1) {
+            return Err(crate::EditError::TooShort);
+        }
+        let span = self.span_at(new_start).or_else(|| self.spans().last().copied()).ok_or(crate::EditError::NothingThere)?;
+        let t = self.titles.iter_mut().find(|t| t.id == id).ok_or(crate::EditError::NoSuchClip(id))?;
+        t.anchor = span.id;
+        t.offset = (new_start - span.start).max(Time::ZERO);
+        t.duration = new_dur;
+        Ok(())
+    }
+
+    /// Stretch or trim the end edge of a title by `delta`, keeping its start time fixed.
+    pub fn trim_title_end(&mut self, id: TitleId, delta: Time) -> Result<(), crate::EditError> {
+        let t = self.titles.iter_mut().find(|t| t.id == id).ok_or(crate::EditError::NoSuchClip(id))?;
+        let new_dur = t.duration + delta;
+        if new_dur < Time::from_secs(0.1) {
+            return Err(crate::EditError::TooShort);
+        }
+        t.duration = new_dur;
         Ok(())
     }
 
@@ -1010,5 +1056,30 @@ mod tests {
         assert_eq!(anim_state(&look, 2.0, 4.0, 10).3, 10);
         assert_eq!(animated_text("#1\nGAME", Anim::CountDown, 0.0, 1.0), "#10\nGAME");
         assert_eq!(animated_text("#1\nGAME", Anim::CountDown, 0.95, 1.0), "#1\nGAME");
+    }
+
+    #[test]
+    fn title_edges_can_be_stretched_and_shortened_across_clips() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(3.0), s(3.0)).unwrap();
+        t.append(2, "b", s(0.0), s(4.0), s(4.0)).unwrap();
+        let id = t.add_title(s(2.0), s(2.0), "Hold longer", TitleLook::default()).unwrap();
+
+        // Stretch end right across the next clip and beyond.
+        t.trim_title_end(id, s(3.5)).unwrap();
+        let ti = t.title(id).unwrap();
+        assert!((t.title_start(ti).unwrap().secs() - 2.0).abs() < 1e-6);
+        assert!((ti.duration.secs() - 5.5).abs() < 1e-6);
+
+        // Stretch start left across the first clip, keeping end at 7.5s.
+        t.trim_title_start(id, s(-1.5)).unwrap();
+        let ti = t.title(id).unwrap();
+        assert!((t.title_start(ti).unwrap().secs() - 0.5).abs() < 1e-6);
+        assert!((ti.duration.secs() - 7.0).abs() < 1e-6);
+
+        // Cannot drag start before timeline 0.0 or shrink shorter than 0.1s.
+        assert!(t.trim_title_start(id, s(-1.0)).is_err());
+        assert!(t.trim_title_end(id, s(-6.95)).is_err());
+        assert!(t.trim_title_start(id, s(6.95)).is_err());
     }
 }

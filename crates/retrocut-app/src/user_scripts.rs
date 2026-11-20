@@ -39,6 +39,7 @@ const NOT_IN_SCRIPTS: &[&str] = &[
     "render_frame",
     "quality_check",
     "transcribe",
+    "stabilize_clip",
     "relink_missing",
     "run_script",
     "save_script",
@@ -161,6 +162,61 @@ pub fn run_on(project: &mut Project, name: &str, picked: &Picked) -> Result<Vec<
     run_step(project, &serde_json::json!({ "script": name }), 0, picked)
 }
 
+fn quantize(project: &mut Project, picked: &Picked) -> Result<String, String> {
+    use retrocut_core::Time;
+
+    let format = project.format();
+    let num = i64::from(format.fps_num.max(1));
+    let den = i64::from(format.fps_den.max(1));
+    let ticks = i128::from(Time::PER_SEC) * i128::from(den);
+    let nearest = |t: Time| {
+        let frame = (i128::from(t.0.max(0)) * i128::from(num) + ticks / 2) / ticks;
+        Time((frame * ticks / i128::from(num)) as i64)
+    };
+    let target = nearest(picked.playhead);
+    let frame_ticks = Time::from_frames(1, num, den).0.max(1);
+    let edge = |id, t: Time| {
+        if picked.selected.is_empty() {
+            if (t.0 - target.0).abs() <= frame_ticks { target } else { t }
+        } else if picked.selected.contains(&id) {
+            nearest(t)
+        } else {
+            t
+        }
+    };
+    let mut timeline = project.timeline.clone();
+    let original = &project.timeline;
+    let mut changed = 0;
+    for clip in original.connected.iter().filter(|c| !c.linked && c.lane > 0) {
+        let Some(media) = project.media(clip.media).filter(|m| m.has_video) else { continue };
+        let Some(start) = original.connected_start(clip) else { continue };
+        let end = start + clip.duration;
+        let (new_start, new_end) = (edge(clip.id, start), edge(clip.id, end));
+        if (new_start, new_end) == (start, end) || new_end <= new_start { continue }
+        let length = new_end - new_start;
+        let max = if media.still || retrocut_media::background::is_generated(&media.path) {
+            Time::from_secs(86400.0)
+        } else {
+            media.duration
+        };
+        if clip.source_in + length > max { continue }
+        timeline.move_connected(clip.id, new_start, None).map_err(|e| e.to_string())?;
+        timeline.trim_connected_end(clip.id, length - clip.duration, max).map_err(|e| e.to_string())?;
+        changed += 1;
+    }
+    for title in &original.titles {
+        let Some(start) = original.title_start(title) else { continue };
+        let end = start + title.duration;
+        let (new_start, new_end) = (edge(title.id, start), edge(title.id, end));
+        if (new_start, new_end) == (start, end) || new_end <= new_start { continue }
+        timeline.move_title(title.id, new_start).map_err(|e| e.to_string())?;
+        timeline.update_title(title.id, |t| t.duration = new_end - new_start).map_err(|e| e.to_string())?;
+        changed += 1;
+    }
+    project.timeline = timeline;
+    Ok(format!("Quantize: aligned {changed} overlay(s) or title(s)"))
+}
+
 fn run_step(project: &mut Project, step: &Value, depth: usize, picked: &Picked) -> Result<Vec<String>, String> {
     if depth > 8 {
         return Err("Scripts call each other too deeply (a script that runs itself?).".into());
@@ -172,6 +228,9 @@ fn run_step(project: &mut Project, step: &Value, depth: usize, picked: &Picked) 
     }
     let Some(name) = step["script"].as_str() else { return Err("each step needs \"script\" or \"tool\"".into()) };
     if let Some(info) = scripts::info(name).or_else(|| BUILT_IN.iter().find(|b| b.name.eq_ignore_ascii_case(name))) {
+        if info.id == "quantize" {
+            return quantize(project, picked).map(|message| vec![message]);
+        }
         if info.id == "intro_fade" && project.timeline.has_intro_fade() {
             return Err("Intro fade is already on. Ctrl+Z it first to run it again.".into());
         }
@@ -257,6 +316,8 @@ mod tests {
     #[test]
     fn instructions_list_scripts_and_tools() {
         let s = ai_instructions();
-        assert!(s.contains("intro_fade") && s.contains("set_mix") && !s.contains("- export"));
+        assert!(s.contains("intro_fade") && s.contains("set_mix"));
+        // Read-only export_chapters is allowed; only the exact forbidden tool must be absent.
+        for tool in NOT_IN_SCRIPTS { assert!(!s.contains(&format!("- {tool}:")), "forbidden tool {tool} was advertised"); }
     }
 }

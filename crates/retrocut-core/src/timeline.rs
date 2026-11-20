@@ -187,6 +187,8 @@ pub struct Timeline {
     pub transitions: Vec<crate::transitions::Transition>,
     #[serde(default)]
     pub titles: Vec<crate::titles::Title>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avatars: Vec<crate::avatars::AvatarClip>,
     /// Track faders, ducking depth, master and loudness (the Sound page).
     #[serde(default, skip_serializing_if = "Mix::is_default")]
     pub mix: Mix,
@@ -228,7 +230,8 @@ impl Timeline {
             .filter_map(|c| self.connected_start(c).map(|s| s + c.duration))
             .max()
             .unwrap_or(Time::ZERO);
-        story.max(conn)
+        let avatars = self.avatars.iter().filter_map(|a| self.avatar_start(a).map(|start| start + a.duration)).max().unwrap_or(Time::ZERO);
+        story.max(conn).max(avatars)
     }
 
     /// Length that will actually be exported (`export_end` if set and shorter).
@@ -302,6 +305,12 @@ impl Timeline {
             }
         }
         self.titles = keep_titles;
+        let avatars = std::mem::take(&mut self.avatars);
+        self.avatars = avatars.into_iter().filter_map(|mut avatar| {
+            let start = self.avatar_start(&avatar)?;
+            avatar.duration = avatar.duration.min(end - start);
+            (avatar.duration > Time::ZERO).then_some(avatar)
+        }).collect();
     }
 
     /// If the opening storyline clip has at least `loop_secs` of unused
@@ -562,6 +571,10 @@ impl Timeline {
                 }
             }
             // Titles on it stay too, where they were (they used to vanish).
+            for avatar in self.avatars.iter_mut().filter(|a| a.anchor == id) {
+                avatar.offset = (removed_start + avatar.offset - new_anchor_start).max(Time::ZERO);
+                avatar.anchor = new_anchor;
+            }
             for t in &mut self.titles {
                 if t.anchor == id {
                     let abs_start = removed_start + t.offset;
@@ -615,6 +628,7 @@ impl Timeline {
         self.groups.retain(|g| !g.clips.is_empty());
         self.transitions.retain(|t| t.after != id);
         self.titles.retain(|t| t.anchor != id);
+        self.avatars.retain(|avatar| avatar.anchor != id);
         Ok(self.clips.remove(index))
     }
 
@@ -638,6 +652,7 @@ impl Timeline {
         let mut right = left.clone();
         right.id = right_id;
         right.source_in = left.source_in + at;
+        for fx in &mut right.effects { fx.shift_keys(Time::ZERO - at); }
         right.duration = left.duration - at;
         left.duration = at;
         let left_id = left.id;
@@ -651,6 +666,10 @@ impl Timeline {
             g.clips.push(right_id);
         }
         // Titles after the cut move onto the right half, keeping their place.
+        for avatar in self.avatars.iter_mut().filter(|a| a.anchor == left_id && a.offset >= at) {
+            avatar.anchor = right_id;
+            avatar.offset -= at;
+        }
         for t in self.titles.iter_mut().filter(|t| t.anchor == left_id && t.offset >= at) {
             t.anchor = right_id;
             t.offset -= at;
@@ -667,6 +686,7 @@ impl Timeline {
                 half.anchor = right_id;
                 half.offset = Time::ZERO;
                 half.source_in += cut;
+                for fx in &mut half.effects { fx.shift_keys(Time::ZERO - cut); }
                 half.duration -= cut;
                 c.duration = cut;
                 halves.push(half);
@@ -694,6 +714,7 @@ impl Timeline {
         right.id = right_id;
         right.offset = left.offset + at;
         right.source_in = left.source_in + at;
+        for fx in &mut right.effects { fx.shift_keys(Time::ZERO - at); }
         right.duration = left.duration - at;
         left.duration = at;
         self.connected.insert(i + 1, right);
@@ -772,9 +793,13 @@ impl Timeline {
             return Err(EditError::OutOfMedia);
         }
         c.source_in = (c.source_in + delta).max(Time::ZERO);
+        for fx in &mut c.effects { fx.shift_keys(Time::ZERO - delta); }
         c.duration -= delta;
         for t in self.titles.iter_mut().filter(|t| t.anchor == id) {
             t.offset -= delta; // stays on the same picture
+        }
+        for avatar in self.avatars.iter_mut().filter(|a| a.anchor == id) {
+            avatar.offset -= delta;
         }
         for con in self.connected.iter_mut().filter(|con| con.anchor == id) {
             if !con.linked {
@@ -785,6 +810,7 @@ impl Timeline {
                 // Cut the linked clip where the picture was cut.
                 con.offset -= delta;
                 if con.offset < Time::ZERO {
+                    for fx in &mut con.effects { fx.shift_keys(con.offset); }
                     con.source_in -= con.offset;
                     con.duration += con.offset;
                     con.offset = Time::ZERO;
@@ -792,6 +818,7 @@ impl Timeline {
             } else if con.offset == Time::ZERO && con.source_in + delta >= Time::ZERO {
                 // Flush with the old start: grow with the picture.
                 con.source_in += delta;
+                for fx in &mut con.effects { fx.shift_keys(Time::ZERO - delta); }
                 con.duration -= delta;
             } else {
                 con.offset -= delta;
@@ -865,6 +892,19 @@ impl Timeline {
             return Err(EditError::OutOfMedia);
         }
         c.source_in += delta;
+        Ok(())
+    }
+
+    /// Slip a connected clip's source window by `delta`: the same length at
+    /// the same place on the timeline, showing a different part of its file.
+    /// `media_duration` is the file's length (zero if unknown: no end check).
+    pub fn slip_connected(&mut self, id: ClipId, delta: Time, media_duration: Time) -> Result<(), EditError> {
+        let c = self.connected.iter_mut().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let new_in = c.source_in + delta;
+        if new_in < Time::ZERO || (media_duration > Time::ZERO && new_in + c.duration > media_duration) {
+            return Err(EditError::OutOfMedia);
+        }
+        c.source_in = new_in;
         Ok(())
     }
 
@@ -1136,6 +1176,7 @@ impl Timeline {
             .unwrap_or((self.connected[idx].anchor, (self.connected[idx].offset + actual_delta).max(Time::ZERO)));
         let c = &mut self.connected[idx];
         c.source_in = new_in.max(Time::ZERO);
+        for fx in &mut c.effects { fx.shift_keys(Time::ZERO - actual_delta); }
         c.duration = new_dur;
         c.anchor = anchor;
         c.offset = offset;
@@ -1298,6 +1339,9 @@ impl Timeline {
         self.connected.retain(|c| c.anchor != id);
         let (rider_titles, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.titles).into_iter().partition(|t| t.anchor == id);
         self.titles = keep;
+        let (rider_avatars, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.avatars)
+            .into_iter().partition(|avatar| avatar.anchor == id);
+        self.avatars = keep;
         self.transitions.retain(|t| t.after != id);
         // Leave a gap of the same length in its place (same id, so nothing
         // after it moves).
@@ -1339,6 +1383,10 @@ impl Timeline {
                 t.offset = s.start + t.offset - at;
                 t.anchor = new_id;
             }
+            for avatar in self.avatars.iter_mut().filter(|a| a.anchor == s.id) {
+                avatar.offset = s.start + avatar.offset - at;
+                avatar.anchor = new_id;
+            }
         }
         for s in &inside {
             self.connected.retain(|c| c.anchor != s.id);
@@ -1355,6 +1403,10 @@ impl Timeline {
         for mut t in rider_titles {
             t.anchor = new_id;
             self.titles.push(t);
+        }
+        for mut avatar in rider_avatars {
+            avatar.anchor = new_id;
+            self.avatars.push(avatar);
         }
         // A gap at the very end does nothing: drop it.
         while self.clips.len() > 1 && self.clips.last().is_some_and(|c| c.media == gap_media && c.id != new_id) {
@@ -1386,6 +1438,13 @@ impl Timeline {
         }
 
         let title_starts: Vec<Option<Time>> = self.titles.iter().map(|t| self.title_start(t)).collect();
+        let avatar_starts: Vec<_> = self.avatars.iter().map(|a| self.avatar_start(a)).collect();
+        for (avatar, start) in self.avatars.iter_mut().zip(avatar_starts) {
+            if let Some(start) = start {
+                avatar.anchor = bg_id;
+                avatar.offset = start;
+            }
+        }
         for (ti, st) in self.titles.iter_mut().zip(title_starts) {
             if let Some(s) = st {
                 ti.anchor = bg_id;
@@ -1507,6 +1566,11 @@ impl Timeline {
         for t in &self.titles {
             if self.clip(t.anchor).is_none() || t.duration <= Time::ZERO || !seen.insert(t.id) {
                 return Err(format!("title {} is broken", t.id));
+            }
+        }
+        for avatar in &self.avatars {
+            if self.clip(avatar.anchor).is_none() || avatar.duration <= Time::ZERO || !seen.insert(avatar.id) {
+                return Err(format!("avatar {} is broken", avatar.id));
             }
         }
         for t in &self.transitions {

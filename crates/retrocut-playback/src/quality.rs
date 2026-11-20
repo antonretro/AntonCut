@@ -388,6 +388,7 @@ mod tests {
         let src = |path: &str, still| VideoSource { path: path.into(), source_in: Time::ZERO, still, width: 320, height: 240, grade: None, effects: Vec::new() };
         let seg = |a: f64, b: f64, source| VideoSeg { start: Time::from_secs(a), end: Time::from_secs(b), source, blend: None, overlays: Vec::new(), blur_behind: false };
         let plan = Plan {
+            avatars: Default::default(),
             video: vec![seg(0.0, 2.0, Some(src("a.mp4", false))), seg(2.0, 3.5, Some(src("antoncut-bg:color/000000", false))), seg(3.5, 6.5, Some(src("photo.png", true))), seg(6.5, 10.0, Some(src("a.mp4", false)))],
             audio: Vec::new(),
             duration: Time::from_secs(10.0),
@@ -406,6 +407,7 @@ mod tests {
         let src = |path: &str| VideoSource { path: path.into(), source_in: Time::ZERO, still: false, width: 320, height: 240, grade: None, effects: Vec::new() };
         let seg = |a: f64, b: f64, path| VideoSeg { start: Time::from_secs(a), end: Time::from_secs(b), source: Some(src(path)), blend: None, overlays: Vec::new(), blur_behind: false };
         let plan = Plan {
+            avatars: Default::default(),
             video: vec![seg(0.0, 2.0, "Z:/gone/a.mp4"), seg(2.0, 3.0, "Z:/gone/a.mp4"), seg(3.0, 4.0, "antoncut-bg:color/000000")],
             audio: Vec::new(),
             duration: Time::from_secs(4.0),

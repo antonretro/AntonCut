@@ -538,4 +538,32 @@ mod tests {
             Err(e) => eprintln!("no picture: {e}"),
         }
     }
+    #[test]
+    fn effect_diamond_drag_retimes_only_the_effect_and_undo_restores_it() {
+        let (mut w, _, _) = editor();
+        let clip = w.app.project.timeline.clips[0].id;
+        let mut effect = retrocut_core::Effect::new("blur");
+        effect.set_key(Time::from_secs(1.0),0.0,retrocut_core::Ease::Linear);
+        effect.set_key(Time::from_secs(4.0),0.5,retrocut_core::Ease::Linear);
+        w.app.project.timeline.effects_mut(clip).unwrap().push(effect.clone());
+        w.app.project.set_track_style("V1", |s| s.open = true);
+        let panel = egui::containers::panel::PanelState::load(&w.ctx,egui::Id::new("timeline")).unwrap();
+        let top = panel.rect.center_top();
+        w.drag(top,top-egui::vec2(0.0,300.0));
+        w.app.history.clear();
+        w.frames(4);
+        let spots = w.timeline().unwrap();
+        let (top, height) = spots.layout.sub_span(Track::V1,2,spots.rows_top).unwrap();
+        let from = Pos2::new(spots.origin_x + spots.pps, top+height/2.0);
+        assert!(spots.rows_view.contains(from),"FX row is offscreen: {from:?}");
+        let before = main_track(&w);
+        w.drag(from, from + egui::vec2(spots.pps,0.0));
+        let after = &w.app.project.timeline.effects(clip).unwrap()[0];
+        assert!((after.keys[0].at.secs()-2.0).abs()<0.1,"{:?}",after.keys);
+        assert_eq!(main_track(&w),before,"dragging a keyframe moved the clip");
+        assert_eq!(w.app.history.names().len(),1,"one drag must be one undo");
+        assert!(w.app.history.undo(&mut w.app.project.timeline));
+        assert_eq!(w.app.project.timeline.effects(clip).unwrap()[0],effect);
+    }
+
 }

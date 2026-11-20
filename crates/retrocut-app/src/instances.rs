@@ -344,8 +344,16 @@ impl App {
             ctx.request_repaint();
             return json!({ "ok": true });
         }
+        if msg["op"] == "state" || msg["op"] == "control" {
+            // Window-level operations target the active project on screen when no path is given.
+            let has_path = msg["path"].as_str().is_some_and(|s| !s.is_empty());
+            if !has_path && self.path.is_some() {
+                // Allowed directly on the front tab
+            }
+        }
         let key = path_key(Path::new(msg["path"].as_str().unwrap_or("")));
-        let on_screen = self.path.as_deref().is_some_and(|p| path_key(p) == key);
+        let on_screen = (msg["path"].as_str().unwrap_or("").is_empty() && matches!(msg["op"].as_str(), Some("state" | "control")))
+            || self.path.as_deref().is_some_and(|p| path_key(p) == key);
         let tab = if on_screen { None } else { self.tabs.find_where(|p| path_key(p) == key) };
         if !on_screen && tab.is_none() {
             return json!({ "error": "that project is not open in this AntonCut window" });
@@ -421,6 +429,65 @@ impl App {
                         json!({ "ok": true, "saved": !doc.dirty })
                     }
                 }
+            }
+            "state" => {
+                let fmt = self.project.format();
+                json!({
+                    "path": self.path,
+                    "name": self.project.name,
+                    "playhead": self.playhead.secs(),
+                    "frame": (self.playhead.secs() * fmt.fps_num.max(1) as f64 / fmt.fps_den.max(1) as f64).round() as i64,
+                    "playing": self.player.is_playing(),
+                    "quality": self.preview_quality.label(),
+                    "selected_clips": self.selection(),
+                    "selected_title": self.ti.selected,
+                    "undo_name": self.history.undo_name(),
+                    "redo_name": self.history.redo_name(),
+                    "dirty": self.dirty,
+                })
+            }
+            "control" => {
+                if let Some(q) = msg["quality"].as_str() {
+                    self.preview_quality = match q.to_lowercase().as_str() {
+                        "high" | "720p" | "720" => crate::PreviewQuality::High,
+                        "full" | "1080p" | "1080" | "native" => crate::PreviewQuality::Full,
+                        _ => crate::PreviewQuality::Fast,
+                    };
+                    self.shown = None;
+                    self.rev += 1;
+                }
+                if let Some(to) = msg["seek"].as_f64() {
+                    let dur = self.project.timeline.duration();
+                    self.seek(retrocut_core::Time::from_secs(to.max(0.0)).min(dur));
+                    self.shown = None;
+                }
+                if let Some(frame) = msg["frame"].as_i64() {
+                    let f = self.project.format();
+                    let dur = self.project.timeline.duration();
+                    let to = retrocut_core::Time::from_frames(frame.max(0), f.fps_num.max(1) as i64, f.fps_den.max(1) as i64);
+                    self.seek(to.min(dur));
+                    self.shown = None;
+                }
+                if let Some(play) = msg["play"].as_bool() {
+                    if play != self.player.is_playing() {
+                        self.toggle_play();
+                    }
+                }
+                if msg["undo"].as_bool() == Some(true) {
+                    self.undo();
+                }
+                if msg["redo"].as_bool() == Some(true) {
+                    self.redo();
+                }
+                ctx.request_repaint();
+                let fmt = self.project.format();
+                json!({
+                    "ok": true,
+                    "playhead": self.playhead.secs(),
+                    "frame": (self.playhead.secs() * fmt.fps_num.max(1) as f64 / fmt.fps_den.max(1) as f64).round() as i64,
+                    "playing": self.player.is_playing(),
+                    "quality": self.preview_quality.label(),
+                })
             }
             other => json!({ "error": format!("unknown question {other}") }),
         }

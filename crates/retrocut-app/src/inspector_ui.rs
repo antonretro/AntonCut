@@ -8,7 +8,7 @@
 
 use crate::{App, BG2, DIM, TEXT};
 use eframe::egui::{self, collapsing_header::CollapsingState, Color32, Sense, Vec2};
-use retrocut_core::{ClipId, TitleId, TransitionId};
+use retrocut_core::{ClipId, Time, TitleId, TransitionId};
 
 /// What kind of thing is selected, for the header and the tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -196,9 +196,47 @@ impl App {
         }
     }
 
+    pub(crate) fn focus_inspector_for(
+        &mut self,
+        ctx: &egui::Context,
+        item: crate::ai_fx::InspectItem,
+        tab: Tab,
+        section: Option<(&'static str, &'static str)>,
+    ) {
+        self.show_inspector = true;
+        self.right_tab = 0;
+        let sel = match item {
+            crate::ai_fx::InspectItem::Clip(id) => {
+                self.selected = Some(id);
+                self.ti.selected = None;
+                self.t.selected = None;
+                Selected::Clip(id)
+            }
+            crate::ai_fx::InspectItem::Title(id) => {
+                self.ti.selected = Some(id);
+                self.t.selected = None;
+                Selected::Title(id)
+            }
+            crate::ai_fx::InspectItem::Transition(id) => {
+                self.t.selected = Some(id);
+                self.ti.selected = None;
+                Selected::Transition(id)
+            }
+        };
+        let (_, kind, _) = self.describe(sel);
+        remember_tab(ctx, kind, tab);
+        if let Some((scope, title)) = section {
+            let sec_id = egui::Id::new(("inspector-section", scope, title));
+            let mut state = CollapsingState::load_with_default_open(ctx, sec_id, true);
+            state.set_open(true);
+            state.store(ctx);
+        }
+    }
+
     /// The right-hand panel on the Edit page: a switcher along its top
     /// (Inspector, Scopes, Color, Mixer), then what it shows.
     pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
+        crate::ai_fx::begin_inspector_frame(ui.ctx(), ui.max_rect());
         egui::Frame::new().fill(crate::BG2).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -240,10 +278,62 @@ impl App {
             self.inspector(ui);
         } else {
             egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
-                ui.label(egui::RichText::new("Nothing selected").color(crate::TEXT).strong());
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new("Click a clip, title or transition on the timeline to see and change its properties here.").color(crate::DIM));
-                if !self.project.transcripts.is_empty() {
+                // With nothing selected, show the project: what it is, how
+                // long, and its sections to jump to.
+                let mmss = |t: Time| {
+                    let s = t.secs().max(0.0).round() as u64;
+                    format!("{}:{:02}", s / 60, s % 60)
+                };
+                let tl = &self.project.timeline;
+                let f = self.project.format();
+                ui.label(egui::RichText::new(&self.project.name).color(crate::TEXT).strong().size(14.0));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} long · {}×{} · {} clips · {} titles",
+                        mmss(tl.duration()),
+                        f.width,
+                        f.height,
+                        tl.clips.len() + tl.connected.len(),
+                        tl.titles.iter().filter(|t| !t.is_caption).count()
+                    ))
+                    .small()
+                    .color(crate::DIM),
+                );
+                let sections: Vec<(retrocut_core::timeline::GroupId, String, u8, Time, Time)> =
+                    tl.groups_in_order().iter().map(|(g, s)| (g.id, g.name.clone(), g.colour, s.start, s.end)).collect();
+                if !sections.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("Sections").color(crate::TEXT).strong());
+                    ui.label(egui::RichText::new("Click to jump there, double-click to open it on its own.").small().color(crate::DIM));
+                    ui.add_space(4.0);
+                    for (id, name, colour, start, end) in sections {
+                        let r = ui
+                            .horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 4.0, crate::sections::colour(colour));
+                                // Time on the right first, so a long name is cut short instead of running into it.
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(egui::RichText::new(format!("{}  ({})", mmss(start), mmss(end - start))).small().color(crate::DIM));
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        ui.add(egui::Label::new(egui::RichText::new(&name).color(crate::TEXT)).sense(Sense::click()).truncate())
+                                            .on_hover_text(&name)
+                                    })
+                                    .inner
+                                })
+                                .inner
+                            })
+                            .inner;
+                        if r.clicked() || r.double_clicked() {
+                            self.jump_to_group(id, r.double_clicked());
+                            if r.double_clicked() {
+                                self.s.focus = Some(id);
+                            }
+                        }
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("Click a clip, title or transition on the timeline to see and change its settings here.").small().color(crate::DIM));
+                if self.project.timeline.titles.iter().any(|t| t.is_caption) {
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new("Captions").color(crate::TEXT).strong());
                     ui.label(egui::RichText::new(format!("Style: {}. Changes here apply to every caption.", self.project.captions.style.name())).small().color(crate::DIM));
@@ -290,6 +380,14 @@ impl App {
                         self.t.selected = None;
                     }
                     if let Selected::Clip(id) = sel {
+                        if let Some(a) = &self.lk.copied_attrs.clone() {
+                            if ui.small_button("📋 Paste Attrs").on_hover_text(format!("Paste attributes from \"{}\" (Ctrl+Alt+V)", a.from_name)).clicked() {
+                                self.paste_attributes(Some(id));
+                            }
+                        }
+                        if ui.small_button("Copy Attrs").on_hover_text("Copy this clip's Motion, Colour, Effects & Sound (Ctrl+Alt+C)").clicked() {
+                            self.copy_attributes(id);
+                        }
                         ui.menu_button("···", |ui| {
                             if ui.button("Copy Attributes   Ctrl+Alt+C").clicked() {
                                 self.copy_attributes(id);

@@ -685,11 +685,19 @@ impl App {
     /// The tabs at the top of the left panel on the Edit page.
     pub(crate) fn left_tabs(&mut self, ui: &mut egui::Ui) {
         // Which browser is open: 0 Media, 1 Transitions, 2 Titles,
-        // 3 Backgrounds, 4 FX, 5 Elements, 6 Captions.
-        let open = [self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing]
-            .iter()
-            .position(|b| *b)
-            .map_or(0, |i| i + 1);
+        // 3 Backgrounds, 4 FX, 5 Elements, 6 Presets, 7 Captions.
+        let open = [
+            self.t.browsing,
+            self.ti.browsing,
+            self.bg.browsing,
+            self.fx.browsing,
+            self.el_browsing,
+            self.presets.browsing,
+            self.c.browsing,
+        ]
+        .iter()
+        .position(|b| *b)
+        .map_or(0, |i| i + 1);
         let last_key = egui::Id::new("effects-last");
         if open > 0 {
             ui.ctx().data_mut(|d| d.insert_temp(last_key, open));
@@ -703,7 +711,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (k, name, hint) in [
                     (0, "▦  Media", "Your imported files"),
-                    (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements and caption styles"),
+                    (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements, presets and caption styles"),
                     (2, "⚡  Scripts", "One click does a few edits for you, like your intro fade"),
                 ] {
                     let on = if scripts { k == 2 } else { (open > 0) == (k == 1) };
@@ -723,12 +731,13 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(2.0, 2.0);
-                    let kinds: [(&str, &str); 6] = [
+                    let kinds: [(&str, &str); 7] = [
                         ("Transitions", "Drag one onto a cut or a clip's edge"),
                         ("Titles", "Drag one onto the timeline"),
                         ("Backgrounds", "Drag one under your clips"),
                         ("FX", "Effects: drag one onto a clip"),
-                        ("Elements", "Your own files, blocks and saved presets"),
+                        ("Elements", "Avatars, your own files (like green screens), and saved blocks"),
+                        ("Presets", "Saved Element Presets: keyed, resized & styled clips you can reuse and edit together"),
                         ("Captions", "Caption styles and animations"),
                     ];
                     for (i, (name, hint)) in kinds.iter().enumerate() {
@@ -747,8 +756,8 @@ impl App {
         }
         if let Some(i) = pick {
             self.scripts_browsing = false;
-            (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.c.browsing) =
-                (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6);
+            (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.el_browsing, self.presets.browsing, self.c.browsing) =
+                (i == 1, i == 2, i == 3, i == 4, i == 5, i == 6, i == 7);
         }
     }
 }
