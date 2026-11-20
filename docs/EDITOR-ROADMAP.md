@@ -24,7 +24,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **Denoise** (was already there).
 
 ## 4. Easier editing
-- **Replace shot:** right-click → Replace with… → pick a moment; same place and length.
+- ✅ **Replace shot:** right-click → Speed & Footage → Replace with → a video (by folder); same place and length, then the footage picker opens.
 - **4:3 game shot in one click:** crop borders, true shape, blurred background; GameCube / Wii / N64 / SNES presets.
 - **Smart B-roll fill:** pick a section and a game; it fills the section with checked shots at your pacing.
 - **Ripple sections:** making one entry longer or shorter moves everything after it, music, cards and markers included.

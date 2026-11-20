@@ -918,6 +918,37 @@ impl App {
                 done = true;
             }
             if has_video {
+                // Another video from the pool, same place and length; then
+                // the picker opens to choose the moment.
+                ui.menu_button("Replace with", |ui| {
+                    ui.set_min_width(240.0);
+                    let mut by_folder: Vec<(String, Vec<(retrocut_core::MediaId, String)>)> = Vec::new();
+                    for m in self.project.media.iter().filter(|m| m.has_video && !m.still && pool_group(m.still, m.has_video, &m.path) == PoolGroup::Videos) {
+                        let folder = self.project.media_folders.get(&m.id).cloned().unwrap_or_else(|| auto_folder(PoolGroup::Videos, &m.path).1);
+                        match by_folder.iter_mut().find(|(f, _)| *f == folder) {
+                            Some((_, v)) => v.push((m.id, m.name.clone())),
+                            None => by_folder.push((folder, vec![(m.id, m.name.clone())])),
+                        }
+                    }
+                    by_folder.sort_by_key(|(f, _)| f.to_lowercase());
+                    if by_folder.is_empty() {
+                        ui.label("Import a video first");
+                    }
+                    for (folder, items) in by_folder {
+                        ui.menu_button(format!("{folder} ({})", items.len()), |ui| {
+                            ui.set_min_width(240.0);
+                            for (mid, name) in items {
+                                if ui.button(&name).clicked() {
+                                    if self.replace_clip_media(id, mid) {
+                                        self.open_footage_picker(ui.ctx(), id);
+                                    }
+                                    ui.close_menu();
+                                    done = true;
+                                }
+                            }
+                        });
+                    }
+                });
                 ui.separator();
             }
             let ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
@@ -936,6 +967,43 @@ impl App {
             }
         });
         done
+    }
+
+    /// Swap a clip's footage for another video, keeping its place and length
+    /// (and its look, motion and effects). It takes the middle of the new
+    /// file; the footage picker then lets the moment be chosen. One undo step.
+    pub(crate) fn replace_clip_media(&mut self, id: ClipId, media: retrocut_core::MediaId) -> bool {
+        let Some(m) = self.project.media(media).cloned() else { return false };
+        let done = self.edit(&format!("Replaced with {}", m.name), |t| {
+            let fit = |len: Time| {
+                let spare = (m.duration - len).secs().max(0.0);
+                Time::from_secs(spare / 2.0)
+            };
+            if let Some(c) = t.clips.iter_mut().find(|c| c.id == id) {
+                if m.duration < c.duration {
+                    return Err(retrocut_core::EditError::OutOfMedia);
+                }
+                c.source_in = fit(c.duration);
+                c.media = m.id;
+                c.name = m.name.clone();
+                c.media_duration = m.duration;
+                return Ok(());
+            }
+            if let Some(c) = t.connected.iter_mut().find(|c| c.id == id) {
+                if m.duration < c.duration {
+                    return Err(retrocut_core::EditError::OutOfMedia);
+                }
+                c.source_in = fit(c.duration);
+                c.media = m.id;
+                c.name = m.name.clone();
+                return Ok(());
+            }
+            Err(retrocut_core::EditError::NoSuchClip(id))
+        });
+        if done.is_none() {
+            self.status = format!("{} is shorter than this clip; pick a longer video or shorten the clip first.", m.name);
+        }
+        done.is_some()
     }
 
     /// Set the speed of clips as one undo step (1× removes the speed effect).
