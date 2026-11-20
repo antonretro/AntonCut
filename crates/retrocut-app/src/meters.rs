@@ -119,6 +119,44 @@ impl Meter {
         }
     }
 
+    /// A tall stereo meter for the mixer: L and R bars rising from the
+    /// bottom, a dB scale on the left, and the held peak written on top.
+    /// Measured before the playback volume, so turning the speakers down
+    /// does not change it: it shows what the export will hold.
+    pub fn paint_tall(&self, p: &egui::Painter, rect: Rect) {
+        let scale_w = 22.0;
+        let top_text = 14.0;
+        let bars = Rect::from_min_max(rect.min + Vec2::new(scale_w, top_text), rect.max);
+        let to_y = |db: f32| bars.bottom() - bars.height() * fraction(db);
+        // The scale.
+        for db in [0.0_f32, -6.0, -12.0, -24.0, -36.0, -48.0] {
+            let y = to_y(db);
+            p.line_segment([egui::pos2(bars.left() - 4.0, y), egui::pos2(bars.right(), y)], Stroke::new(1.0_f32, Color32::from_gray(48)));
+            p.text(egui::pos2(bars.left() - 6.0, y), egui::Align2::RIGHT_CENTER, format!("{}", db as i32), egui::FontId::monospace(9.0), crate::DIM);
+        }
+        let gap = 4.0;
+        let w = (bars.width() - gap) / 2.0;
+        for (i, c) in self.ch.iter().enumerate() {
+            let col = Rect::from_min_size(egui::pos2(bars.left() + i as f32 * (w + gap), bars.top()), Vec2::new(w, bars.height()));
+            p.rect_filled(col, 2.0, Color32::from_rgba_unmultiplied(16, 16, 19, 220));
+            for (from, to, colour) in [(FLOOR_DB, YELLOW_DB, GREEN), (YELLOW_DB, RED_DB, YELLOW), (RED_DB, 0.0, RED)] {
+                let end = c.level.min(to);
+                if end > from {
+                    p.rect_filled(Rect::from_x_y_ranges(col.x_range(), to_y(end)..=to_y(from)), 0.0, colour);
+                }
+            }
+            if c.hold > FLOOR_DB {
+                let y = to_y(c.hold).max(col.top() + 1.0);
+                p.line_segment([egui::pos2(col.left(), y), egui::pos2(col.right(), y)], Stroke::new(2.0_f32, zone(c.hold)));
+            }
+            p.text(egui::pos2(col.center().x, rect.bottom() + 2.0), egui::Align2::CENTER_TOP, if i == 0 { "L" } else { "R" }, egui::FontId::proportional(9.0), crate::DIM);
+        }
+        // The loudest of the two held peaks, written above.
+        let hold = self.ch[0].hold.max(self.ch[1].hold);
+        let text = if hold <= FLOOR_DB { "—".to_string() } else { format!("{hold:.1}") };
+        p.text(egui::pos2(bars.center().x, rect.top()), egui::Align2::CENTER_TOP, text, egui::FontId::monospace(10.0), if hold <= FLOOR_DB { crate::DIM } else { zone(hold) });
+    }
+
     /// The hover text: the held peaks in dBFS.
     pub fn tip(&self) -> String {
         let show = |db: f32| if db <= FLOOR_DB { "silent".to_string() } else { format!("{db:.1} dBFS") };

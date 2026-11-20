@@ -42,6 +42,31 @@ pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Op
     (out.stdout.len() == size.0 as usize * size.1 as usize * 4).then_some(out.stdout)
 }
 
+/// [`waveform`], saved to disk the first time: reading a long capture's
+/// whole soundtrack from a slow drive takes minutes, so it is done once per
+/// file, not every time a project opens.
+pub fn cached_waveform(path: &Path) -> Option<Vec<f32>> {
+    let saved = crate::cache::waveform_path(path);
+    if let Some(bytes) = saved.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        if bytes.len() % 2 == 0 && !bytes.is_empty() {
+            return Some(bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as f32 / 65535.0).collect());
+        }
+    }
+    let peaks = waveform(path)?;
+    if let Some(p) = saved {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let bytes: Vec<u8> = peaks.iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()).collect();
+        // Write to the side and rename, so a half-written file is never read.
+        let part = p.with_extension("wave.part");
+        if std::fs::write(&part, bytes).is_ok() {
+            let _ = std::fs::rename(&part, &p);
+        }
+    }
+    Some(peaks)
+}
+
 /// The loudest level (0 to 1) in each 1/[`WAVE_RATE`] second of the file.
 pub fn waveform(path: &Path) -> Option<Vec<f32>> {
     const RATE: usize = 8000;
@@ -125,6 +150,16 @@ mod tests {
         assert!(rgba[mid + 2] > 150 && rgba[mid] < 80, "the frame should be blue");
 
         let peaks = waveform(&path).expect("a waveform");
+        // Saved once, then read back the same (to 1/65535) without ffmpeg.
+        let saved = crate::cache::waveform_path(&path).unwrap();
+        std::fs::remove_file(&saved).ok();
+        let first = cached_waveform(&path).expect("a saved waveform");
+        assert!(saved.is_file(), "the waveform should be saved");
+        let again = cached_waveform(&path).expect("the saved waveform");
+        assert_eq!(first.len(), again.len());
+        assert!(first.iter().zip(&again).all(|(a, b)| (a - b).abs() < 1e-4));
+        assert!(peaks.iter().zip(&again).all(|(a, b)| (a - b).abs() < 1e-4));
+        std::fs::remove_file(&saved).ok();
         std::fs::remove_file(&path).ok();
         let per_sec = WAVE_RATE as usize;
         assert!((peaks.len() as i64 - 2 * per_sec as i64).abs() <= 2, "about 2 s of peaks, got {}", peaks.len());

@@ -93,6 +93,12 @@ pub fn delete_proxies() -> u64 {
 /// Deterministic proxy path keyed by source path, size, and mtime so edited
 /// source files never reuse a stale proxy.
 pub fn proxy_path(src: &Path) -> Option<PathBuf> {
+    Some(proxies_dir_for(src).join(format!("{}.mp4", asset_key(src)?)))
+}
+
+/// A name for things worked out from a file (its editing copy, its
+/// waveform): changes when the file is replaced or edited.
+pub fn asset_key(src: &Path) -> Option<String> {
     let meta = std::fs::metadata(src).ok()?;
     let mut h = DefaultHasher::new();
     src.hash(&mut h);
@@ -102,7 +108,12 @@ pub fn proxy_path(src: &Path) -> Option<PathBuf> {
             d.as_secs().hash(&mut h);
         }
     }
-    Some(proxies_dir_for(src).join(format!("{:016x}.mp4", h.finish())))
+    Some(format!("{:016x}", h.finish()))
+}
+
+/// Where a file's saved waveform goes (small: 2 bytes per 1/50 s).
+pub fn waveform_path(src: &Path) -> Option<PathBuf> {
+    Some(root_dir().join("waves").join(format!("{}.wave", asset_key(src)?)))
 }
 
 /// Returns the ready 720p all-intra proxy path if one has been generated

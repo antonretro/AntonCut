@@ -4433,10 +4433,18 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
             }
             first.extend(job_rx.try_iter());
             let stale = |job: &AssetJob| live.load(Relaxed) != job.epoch;
-            if let Some(job) = first.pop_front() {
+            if let Some(mut job) = first.pop_front() {
                 if !stale(&job) {
                     if job.has_video {
                         thumb(&job, 0);
+                    }
+                    // A waveform saved on an earlier run is quick to read: show it now.
+                    if job.has_audio && retrocut_media::cache::waveform_path(&job.path).is_some_and(|p| p.is_file()) {
+                        if let Some(peaks) = thumbs::cached_waveform(&job.path) {
+                            tx.send(Asset::Wave { epoch: job.epoch, id: job.id, peaks }).ok();
+                            ctx.request_repaint();
+                            job.has_audio = false;
+                        }
                     }
                     rest.push_back(job);
                 }
@@ -4444,7 +4452,7 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
             }
             let Some(job) = rest.pop_front() else { continue };
             if job.has_audio && !stale(&job) {
-                if let Some(peaks) = thumbs::waveform(&job.path) {
+                if let Some(peaks) = thumbs::cached_waveform(&job.path) {
                     tx.send(Asset::Wave { epoch: job.epoch, id: job.id, peaks }).ok();
                     ctx.request_repaint();
                 }

@@ -195,6 +195,42 @@ impl App {
         let lanes = self.sound_lanes();
         // With the names given to the timeline's tracks.
         let names: Vec<String> = lanes.iter().map(|l| self.mixer_lane_name(*l)).collect();
+        // Rows whose clips are all muted (game footage under a voiceover):
+        // their faders do nothing, so say so.
+        let all_muted: Vec<bool> = lanes
+            .iter()
+            .map(|&lane| {
+                let tl = &self.project.timeline;
+                let mut sounds: Vec<bool> = if lane == 0 {
+                    tl.clips.iter().filter(|c| self.project.media(c.media).is_some_and(|m| m.has_audio)).map(|c| c.sound.mute).collect()
+                } else {
+                    tl.connected.iter().filter(|c| c.lane == lane && self.project.media(c.media).is_some_and(|m| m.has_audio)).map(|c| c.sound.mute).collect()
+                };
+                sounds.dedup();
+                sounds == [true]
+            })
+            .collect();
+        // Every strip's name gets the same two-line space, so the faders line up.
+        const NAME_H: f32 = 40.0;
+        // Narrow enough that the meter, six rows and Master fit the panel.
+        const STRIP_W: f32 = 62.0;
+        // A strip's name, centred in a box the same size on every strip.
+        let name_box = |ui: &mut egui::Ui, name: &str, colour: Color32, note: Option<&str>| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(STRIP_W, NAME_H), egui::Sense::hover());
+            let mut job = egui::text::LayoutJob::default();
+            job.halign = egui::Align::Center;
+            job.wrap.max_width = STRIP_W - 2.0;
+            job.wrap.max_rows = 2;
+            job.append(name, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.5), color: colour, ..Default::default() });
+            if let Some(n) = note {
+                job.append(&format!("
+{n}"), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(9.5), color: DIM, ..Default::default() });
+                job.wrap.max_rows = 3;
+            }
+            let galley = ui.painter().layout_job(job);
+            ui.painter().galley(egui::pos2(rect.center().x, rect.top() + 2.0), galley, colour);
+            resp
+        };
         let mut mix = self.project.timeline.mix.clone();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
@@ -281,12 +317,22 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     // Tall faders.
                     ui.spacing_mut().slider_width = 150.0;
-                    for (lane, name) in lanes.iter().zip(&names) {
+                    // The live level of the whole mix, big enough to read. First, so it is never cut off.
+                    egui::Frame::new().fill(Color32::from_gray(26)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            let (rect, resp) = ui.allocate_exact_size(egui::vec2(58.0, 238.0), egui::Sense::hover());
+                            self.meter.paint_tall(ui.painter(), rect.shrink2(egui::vec2(0.0, 6.0)));
+                            resp.on_hover_text(format!("{}
+Not changed by the playback volume: this is the level the export will have (before loudness).", self.meter.tip()));
+                        });
+                    });
+                    for ((lane, name), muted) in lanes.iter().zip(&names).zip(&all_muted) {
                         let lane = *lane;
-                        egui::Frame::new().fill(Color32::from_gray(32)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                            ui.set_width(74.0);
+                        egui::Frame::new().fill(Color32::from_gray(32)).corner_radius(4.0).inner_margin(5.0).show(ui, |ui| {
+                            ui.set_width(STRIP_W);
                             ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new(name.as_str()).color(TEXT).small());
+                                name_box(ui, name, if *muted { DIM } else { TEXT }, muted.then_some("muted"))
+                                    .on_hover_text(if *muted { "Every clip on this row has its sound muted, so this fader changes nothing. Unmute clips in the Inspector's Audio tab." } else { "Volume for every clip on this row" });
                                 let mut v = mix.tracks.get(&lane).copied().unwrap_or(0.0);
                                 let r = ui.add(egui::Slider::new(&mut v, -60.0..=12.0).vertical().show_value(false));
                                 if r.double_clicked() {
@@ -309,15 +355,17 @@ impl App {
                             });
                         });
                     }
-                    egui::Frame::new().fill(Color32::from_gray(40)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
-                        ui.set_width(74.0);
+                    egui::Frame::new().fill(Color32::from_gray(40)).corner_radius(4.0).inner_margin(5.0).show(ui, |ui| {
+                        ui.set_width(STRIP_W);
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Master").color(accent()).small());
-                            let r = ui.add(egui::Slider::new(&mut mix.master_db, -30.0..=12.0).vertical().show_value(false));
+                            name_box(ui, "Master", accent(), None);
+                            let r = ui.add(egui::Slider::new(&mut mix.master_db, -60.0..=12.0).vertical().show_value(false));
                             if r.double_clicked() {
                                 mix.master_db = 0.0;
                             }
                             ui.label(egui::RichText::new(db_text(mix.master_db)).small().monospace());
+                            // Same height as the other strips' Mute/Solo row.
+                            ui.add_space(ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
                         });
                     });
                 });
