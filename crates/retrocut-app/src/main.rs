@@ -236,6 +236,8 @@ struct App {
     history: History<Timeline>,
     path: Option<PathBuf>,
     dirty: bool,
+    /// When the project was last written (by Save or autosave), for the top bar.
+    saved_at: Option<Instant>,
     /// Project files already backed up this session (see `autosave.rs`).
     autosave_backed_up: std::collections::HashSet<PathBuf>,
     page: Page,
@@ -494,6 +496,7 @@ impl App {
             history: History::default(),
             path: None,
             dirty: false,
+            saved_at: None,
             autosave_backed_up: Default::default(),
             page: Page::Edit,
             selected: None,
@@ -852,6 +855,7 @@ impl App {
                 self.version_since = None;
                 self.playhead = Time::ZERO;
                 self.dirty = false;
+                self.saved_at = None;
                 self.status = if upgraded {
                     format!("Upgraded and opened {}", open_path.display())
                 } else if self.tabs.count() > 1 {
@@ -887,6 +891,7 @@ impl App {
                 self.remember(&path);
                 self.path = Some(path);
                 self.dirty = false;
+                self.saved_at = Some(Instant::now());
             }
             Err(e) => self.status = format!("Save failed: {e}"),
         }
@@ -2777,10 +2782,34 @@ impl App {
             ui.painter().text(
                 bar.center(),
                 Align2::CENTER_CENTER,
-                format!("{}{}", self.project.name, if self.dirty { "  •  edited" } else { "" }),
+                &self.project.name,
                 FontId::proportional(12.5),
                 TEXT,
             );
+            // Whether the work is on disk: autosave writes a few seconds
+            // after a change, so this mostly says it is.
+            let name_w = ui.fonts(|f| f.layout_no_wrap(self.project.name.clone(), FontId::proportional(12.5), TEXT).size().x);
+            let (state, colour) = if self.dirty {
+                ("Not saved yet: saving in a moment".to_string(), Color32::from_rgb(235, 200, 70))
+            } else if let Some(at) = self.saved_at {
+                let s = at.elapsed().as_secs();
+                let when = if s < 60 { "just now".to_string() } else if s < 3600 { format!("{} min ago", s / 60) } else { format!("{} h ago", s / 3600) };
+                (format!("Saved {when}"), DIM)
+            } else if self.path.is_some() {
+                ("Saved".to_string(), DIM)
+            } else {
+                ("Not saved to a file yet".to_string(), DIM)
+            };
+            ui.painter().text(
+                bar.center() + Vec2::new(name_w / 2.0 + 12.0, 0.0),
+                Align2::LEFT_CENTER,
+                state,
+                FontId::proportional(10.5),
+                colour,
+            );
+            if self.saved_at.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_secs(30));
+            }
         });
     }
 

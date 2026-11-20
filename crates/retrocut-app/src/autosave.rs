@@ -305,6 +305,7 @@ impl App {
                 }
                 self.path = Some(path);
                 self.dirty = false;
+                self.saved_at = Some(std::time::Instant::now());
                 // Ten minutes after the first unkept save, keep a version.
                 let since = *self.version_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= VERSION_EVERY {
