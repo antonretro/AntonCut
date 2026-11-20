@@ -42,7 +42,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ Check the shots (black or blank moments, slide to a good moment).
 - **Spot menus and results screens** too.
 - **Show what changed** after an AI / MCP edit (changed clips glow; named history steps).
-- **MCP batch tool** (many edits, one call, one undo step) and **clear errors for wrong setting names**.
+- ✅ **MCP batch tool** (many edits, one call, one undo step, all or nothing) and **clear errors for wrong setting names**.
 
 ## 7. Safer to change
 - **Refactor** (docs/refactor-plan.md): split the biggest files in small, tested steps.

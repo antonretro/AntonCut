@@ -48,6 +48,7 @@ struct Server {
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
+    ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
     ("new_project", "Start an empty project. Give a path to save it straight away (.acproj).", &["name?:string", "path?:string"]),
     ("open_project", "Open an .acproj or .rcproj project file.", &["path:string"]),
     ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new AntonCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .acproj.", &["project:string", "timeline?:string", "path?:string"]),
@@ -520,9 +521,10 @@ impl Server {
 
     /// One tool call, on the copy of the project the user sees.
     fn call_synced(&mut self, name: &str, a: &Value) -> Result<Value, String> {
+        check_args(name, a)?;
         self.label = label(name, a, &self.project);
         self.sync()?;
-        let result = self.call(name, a);
+        let result = if name == "batch" { self.batch(a) } else { self.call(name, a) };
         let handed = if result.is_ok() { self.hand_back(name) } else { Ok(false) };
         // Nothing handed over (a read, or it failed): the window stops showing it busy.
         if let (Some(link), Ok(false) | Err(_)) = (&self.window, &handed) {
@@ -602,6 +604,29 @@ impl Server {
             }
         }
         text(Value::String(what))
+    }
+
+    /// The `batch` tool: every step on this one copy; all or nothing.
+    fn batch(&mut self, a: &Value) -> Result<Value, String> {
+        let calls = a["calls"].as_array().ok_or("calls must be an array of {\"tool\": name, \"args\": {...}}")?;
+        if calls.is_empty() {
+            return Err("calls is empty".into());
+        }
+        let before = self.project.clone();
+        let mut said = Vec::new();
+        for (i, c) in calls.iter().enumerate() {
+            let tool = c["tool"].as_str().ok_or(format!("step {}: no \"tool\" name", i + 1))?;
+            let args = if c["args"].is_null() { json!({}) } else { c["args"].clone() };
+            let step = check_args(tool, &args).and_then(|_| if tool == "batch" { Err("a batch can't hold another batch".into()) } else { self.call(tool, &args) });
+            match step {
+                Ok(v) => said.push(format!("{}. {tool}: {}", i + 1, v[0]["text"].as_str().map_or_else(|| v.to_string(), str::to_string))),
+                Err(why) => {
+                    self.project = before;
+                    return Err(format!("step {} ({tool}) failed, so nothing was changed: {why}", i + 1));
+                }
+            }
+        }
+        text(Value::String(said.join("\n")))
     }
 
     fn edit<R>(&mut self, f: impl FnOnce(&mut retrocut_core::Timeline) -> Result<R, retrocut_core::EditError>) -> Result<R, String> {
@@ -2109,6 +2134,24 @@ pub(crate) fn is_tool(name: &str) -> bool {
 pub(crate) fn tool_list(skip: &[&str]) -> String {
     TOOLS.iter().filter(|t| !skip.contains(&t.0)).map(|t| format!("- {}({}): {}
 ", t.0, t.2.join(", "), t.1)).collect()
+}
+
+/// A setting a tool doesn't have is an error, not quietly ignored: a typo
+/// (gain_db for volume_db) would otherwise look like it worked.
+fn check_args(name: &str, a: &Value) -> Result<(), String> {
+    let Some(tool) = TOOLS.iter().find(|t| t.0 == name) else { return Ok(()) };
+    let Some(given) = a.as_object() else { return Ok(()) };
+    let known: Vec<&str> = tool.2.iter().map(|p| p.split(':').next().unwrap_or("").trim_end_matches('?')).collect();
+    let wrong: Vec<&String> = given.keys().filter(|k| !known.contains(&k.as_str())).collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let list = |v: &[&String]| v.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+    Err(format!(
+        "{name} has no setting {}; nothing was changed. It takes: {}",
+        list(&wrong),
+        if known.is_empty() { "nothing".into() } else { known.join(", ") }
+    ))
 }
 
 /// Run one tool on a project in memory (a step of a script), not on a file
