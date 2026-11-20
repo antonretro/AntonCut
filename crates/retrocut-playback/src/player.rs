@@ -287,6 +287,13 @@ impl Scrubber {
     }
 }
 
+
+/// How far ahead the next shots are started while one plays (see `play`).
+const LOOKAHEAD_SECS: f64 = 2.5;
+const LOOKAHEAD_SHOTS: usize = 2;
+/// Frames a started-early shot may have ready before it waits its turn.
+const LOOKAHEAD_FRAMES: usize = 8;
+
 pub struct Player {
     audio: Option<AudioOut>,
     session: Option<Session>,
@@ -365,9 +372,10 @@ impl Player {
         let canvas = (plan.size.0.max(2), plan.size.1.max(2));
         std::thread::spawn(move || {
             let active_segs: Vec<VideoSeg> = segs.into_iter().filter(|s| s.end > from).collect();
-            let mut lookahead: Option<(Receiver<Frame>, std::thread::JoinHandle<()>)> = None;
-            let spawn_seg = |seg: VideoSeg, stop_s: Arc<AtomicBool>| -> (Receiver<Frame>, std::thread::JoinHandle<()>) {
-                let (stx, srx) = sync_channel::<Frame>(frames_ahead);
+            // Shots started early, in order: (index, frames, worker).
+            let mut ahead: std::collections::VecDeque<(usize, Receiver<Frame>, std::thread::JoinHandle<()>)> = Default::default();
+            let spawn_seg = |seg: VideoSeg, stop_s: Arc<AtomicBool>, depth: usize| -> (Receiver<Frame>, std::thread::JoinHandle<()>) {
+                let (stx, srx) = sync_channel::<Frame>(depth);
                 let handle = std::thread::spawn(move || {
                     if stop_s.load(Relaxed) {
                         return;
@@ -451,12 +459,25 @@ impl Player {
                 if stop_v.load(Relaxed) {
                     return;
                 }
-                let (srx, handle) = match lookahead.take() {
-                    Some(prev) => prev,
-                    None => spawn_seg(seg.clone(), stop_v.clone()),
+                let (srx, handle) = match ahead.front() {
+                    Some((i, ..)) if *i == idx => {
+                        let (_, r, h) = ahead.pop_front().unwrap();
+                        (r, h)
+                    }
+                    _ => spawn_seg(seg.clone(), stop_v.clone(), frames_ahead),
                 };
-                if let Some(next_seg) = active_segs.get(idx + 1) {
-                    lookahead = Some(spawn_seg(next_seg.clone(), stop_v.clone()));
+                // Start the shots coming up while this one plays: about 2.5 s
+                // of them, at most two, so quick cuts (1-3 s, as in a Top 10)
+                // don't wait for ffmpeg to start and seek. Their queues are
+                // short, so a waiting worker holds only a few frames.
+                let mut queued: f64 = ahead.iter().filter_map(|(i, ..)| active_segs.get(*i)).map(|s| (s.end - s.start).secs()).sum();
+                let mut next = idx + 1 + ahead.len();
+                while ahead.len() < LOOKAHEAD_SHOTS && (ahead.is_empty() || queued < LOOKAHEAD_SECS) {
+                    let Some(up) = active_segs.get(next) else { break };
+                    let (r, h) = spawn_seg(up.clone(), stop_v.clone(), LOOKAHEAD_FRAMES);
+                    ahead.push_back((next, r, h));
+                    queued += (up.end - up.start).secs();
+                    next += 1;
                 }
                 while let Ok(frame) = srx.recv() {
                     if stop_v.load(Relaxed) || tx.send(frame).is_err() {

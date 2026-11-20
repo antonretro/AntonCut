@@ -1,0 +1,48 @@
+# AntonCut roadmap (Nov 20, 2026)
+
+Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), in the order it is being built. Each item is built, tested and committed before the next one. ✅ = done, 🔨 = in progress.
+
+## 1. Smoother
+- ✅ **Decode further ahead at fast cuts:** start the next few shots' decoders early (about 3 s ahead), so 1-3 s cuts don't hitch.
+- **One decoder kept open per file:** read forward through a file instead of starting a fresh FFmpeg and seeking at every cut.
+- **Render cache:** while idle, render the heavy parts (blur, cards, 4:3 shots) in the background so they replay instantly.
+- **Preview on the graphics card:** scaling, fades, crops and titles drawn by the GPU.
+
+## 2. Rendering
+- **Section-by-section export:** each section rendered on its own, then joined by copying (no re-encode). Less memory, clearer progress.
+- **Smart re-export:** sections that haven't changed are reused from the last export.
+
+## 3. Blur and render effects
+- ✅ Gaussian blur in linear light, float precision, premultiplied, mirrored edges.
+- **Zoom / radial blur** (punch-in on a hit).
+- **Tilt-shift** (sharp band, blurred above and below).
+- **Frosted glass** behind cards and text.
+- **True lens blur (bokeh):** bright points become soft circles.
+- **Motion blur** on fast moves and zooms.
+- **Bloom / glow** in linear light.
+- **Sharpen** for upscaled old footage.
+- **Denoise** for capture-card noise.
+
+## 4. Easier editing
+- **Replace shot:** right-click → Replace with… → pick a moment; same place and length.
+- **4:3 game shot in one click:** crop borders, true shape, blurred background; GameCube / Wii / N64 / SNES presets.
+- **Smart B-roll fill:** pick a section and a game; it fills the section with checked shots at your pacing.
+- **Ripple sections:** making one entry longer or shorter moves everything after it, music, cards and markers included.
+- **Voice drop-in:** drop the recording, and parts are matched to sections by the words (script headings), then Breathing room runs.
+
+## 5. Clearer screens
+- **One + button** for everything you can add.
+- **Tidier menus** (Edit, Clips, Sections, Sound, AI) with search, and the same right-click groups everywhere.
+- **Inspector "Quick" tab** with the five settings used most.
+- **Readable clips:** short names ("Dread · 4:12"), section colour on the playhead bar.
+- **Focus layout:** one key hides the side panels.
+- ✅ No bare ★ in the Inspector header.
+
+## 6. Smarter checks and AI
+- ✅ Check the shots (black or blank moments, slide to a good moment).
+- **Spot menus and results screens** too.
+- **Show what changed** after an AI / MCP edit (changed clips glow; named history steps).
+- **MCP batch tool** (many edits, one call, one undo step) and **clear errors for wrong setting names**.
+
+## 7. Safer to change
+- **Refactor** (docs/refactor-plan.md): split the biggest files in small, tested steps.
