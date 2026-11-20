@@ -48,6 +48,7 @@ struct Server {
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
+    ("show_as_4_3", "For an old console game (GameCube, Wii, N64, SNES...) captured stretched to fill 16:9: crops its black border, brings the picture back to its true 4:3 shape filling the height (a copy on the row above), and turns the clip itself into the blurred, zoomed background. One undo step. Returns the copy's clip id.", &["clip_id:number"]),
     ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
     ("new_project", "Start an empty project. Give a path to save it straight away (.acproj).", &["name?:string", "path?:string"]),
     ("open_project", "Open an .acproj or .rcproj project file.", &["path:string"]),
@@ -834,6 +835,12 @@ impl Server {
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         match name {
+            "show_as_4_3" => {
+                let id = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let job = crate::tracks::game_43_job(&self.project, id).ok_or(format!("no video clip {id}"))?;
+                let copy = self.edit(|t| crate::tracks::apply_game_43(t, id, &job))?;
+                text(json!({ "copy_clip_id": copy, "said": "Shown as a 4:3 game on blur: the copy is the sharp picture, the clip itself the blurred background." }))
+            }
             "new_project" => {
                 self.not_open_elsewhere(a["path"].as_str())?;
                 self.project = Project::default();

@@ -949,6 +949,14 @@ impl App {
                         });
                     }
                 });
+                if ui
+                    .button("Show as a 4:3 game (true shape on blur)")
+                    .on_hover_text("For an old console captured stretched to 16:9 (GameCube, Wii, N64, SNES...): crops the black border, brings the picture back to 4:3, and fills the sides with the same footage blurred. One undo step.")
+                    .clicked()
+                {
+                    self.make_43_shot(id);
+                    done = true;
+                }
                 ui.separator();
             }
             let ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
@@ -967,6 +975,19 @@ impl App {
             }
         });
         done
+    }
+
+    /// An old console's 4:3 picture captured stretched to fill 16:9: the
+    /// clip itself becomes the blurred, zoomed background, and a copy on the
+    /// row above shows the picture cropped and squeezed back to 4:3, filling
+    /// the height. One undo step; both stay ordinary clips to adjust.
+    pub(crate) fn make_43_shot(&mut self, id: ClipId) {
+        let Some(job) = game_43_job(&self.project, id) else { return };
+        let done = self.edit("Showed it as a 4:3 game on blur", |t| apply_game_43(t, id, &job));
+        if let Some(copy) = done {
+            self.status = "Shown as a 4:3 game: the sharp picture is the copy on the row above, the blurred background is the clip itself.".into();
+            self.click_clip(Some(copy), false);
+        }
     }
 
     /// Swap a clip's footage for another video, keeping its place and length
@@ -1635,6 +1656,71 @@ pub fn zoom_offset(offset: f32, anchor_px: f32, old_pps: f32, new_pps: f32) -> f
         return offset.max(0.0);
     }
     ((offset + anchor_px) / old_pps * new_pps - anchor_px).max(0.0)
+}
+
+// ---- 4:3 game shot -----------------------------------------------------------
+
+/// What `apply_game_43` needs, worked out (border found) before the edit.
+pub(crate) struct Game43 {
+    media: retrocut_core::MediaId,
+    name: String,
+    source_in: Time,
+    duration: Time,
+    anchor: ClipId,
+    offset: Time,
+    lane: i32,
+    crop: [f32; 4],
+    fill: f32,
+}
+
+/// Look at a clip for the 4:3 game treatment: its black border (plus a few
+/// pixels, so no edge line shows) and how much to zoom to fill the height.
+pub(crate) fn game_43_job(project: &retrocut_core::Project, id: ClipId) -> Option<Game43> {
+    let tl = &project.timeline;
+    let (media, name, source_in, duration, anchor, offset, lane) = if let Some(c) = tl.clips.iter().find(|c| c.id == id) {
+        (c.media, c.name.clone(), c.source_in, c.duration, id, Time::ZERO, 1)
+    } else {
+        let c = tl.connected.iter().find(|c| c.id == id)?;
+        (c.media, c.name.clone(), c.source_in, c.duration, c.anchor, c.offset, c.lane + 1)
+    };
+    let m = project.media(media)?;
+    let mut crop = retrocut_media::detect_borders(&m.path, source_in.secs(), duration.secs().min(4.0), (m.width, m.height)).unwrap_or([0.0; 4]);
+    let (px_w, px_h) = (6.0 / m.width.max(1) as f32, 6.0 / m.height.max(1) as f32);
+    crop = [crop[0] + px_w, crop[1] + px_h, crop[2] + px_w, crop[3] + px_h];
+    let fill = 1.0 / (1.0 - crop[1] - crop[3]).max(0.3);
+    Some(Game43 { media, name, source_in, duration, anchor, offset, lane, crop, fill })
+}
+
+/// An old console's 4:3 picture captured stretched to 16:9: the clip itself
+/// becomes the blurred, zoomed background, and a copy on the row above shows
+/// the picture cropped and squeezed back to 4:3, filling the height.
+/// Returns the copy's id.
+pub(crate) fn apply_game_43(t: &mut retrocut_core::Timeline, id: ClipId, j: &Game43) -> Result<ClipId, retrocut_core::EditError> {
+    let copy = t.connect(j.anchor, j.offset, j.media, &j.name, j.source_in, j.duration, j.lane)?;
+    let (grade, effects) = match (t.clips.iter().find(|c| c.id == id), t.connected.iter().find(|c| c.id == id)) {
+        (Some(c), _) => (c.grade.clone(), c.effects.clone()),
+        (_, Some(c)) => (c.grade.clone(), c.effects.clone()),
+        _ => return Err(retrocut_core::EditError::NoSuchClip(id)),
+    };
+    if let Some(c) = t.connected.iter_mut().find(|c| c.id == copy) {
+        c.grade = grade;
+        c.effects = effects;
+        c.sound.mute = true;
+        c.motion.base.crop = j.crop;
+        c.motion.base.scale = 0.75 * j.fill;
+        c.motion.base.stretch = 1.0 / 0.75;
+    }
+    let blur = || retrocut_core::Effect { kind: "blur".into(), amount: 0.9, on: true, ..Default::default() };
+    if let Some(c) = t.clips.iter_mut().find(|c| c.id == id) {
+        c.effects.push(blur());
+        c.motion.base.crop = j.crop;
+        c.motion.base.scale = j.fill * 1.35;
+    } else if let Some(c) = t.connected.iter_mut().find(|c| c.id == id) {
+        c.effects.push(blur());
+        c.motion.base.crop = j.crop;
+        c.motion.base.scale = j.fill * 1.35;
+    }
+    Ok(copy)
 }
 
 // ---- media pool groups ------------------------------------------------------
