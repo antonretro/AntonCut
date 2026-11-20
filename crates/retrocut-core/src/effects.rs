@@ -549,15 +549,41 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
                 format!("boxblur=lr='max(0,min({r},min(w,h)/2-1))':lp=2:cr='max(0,min({r},min(cw,ch)/2-1))':cp=2")
             }
         }
+        // A real lens: copies of the picture shifted round a disc (an outer
+        // ring of 12, an inner ring of 6 and the middle) averaged in linear
+        // light, so bright points spread into soft round circles; a light
+        // blur after smooths the samples together. Worked out at a quarter
+        // size and brought back up to the size it came in at.
         "lens_blur" => {
-            let r = px(a * hf / 40.0, 1);
-            if r >= 4 && h >= 540 {
-                let (dw, dh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
-                let hr = (r / 2).max(1);
-                format!("scale={dw}:{dh}:flags=area,avgblur=sizeX={hr}:sizeY={hr},scale={w}:{h}:flags=bicubic")
-            } else {
-                format!("avgblur=sizeX={r}:sizeY={r}")
+            let r = ((a * hf / 40.0 / 4.0).round() as i32).clamp(2, 40);
+            let mut pts = vec![(0, 0)];
+            for k in 0..12 {
+                let t = std::f32::consts::TAU * k as f32 / 12.0;
+                pts.push(((r as f32 * t.cos()).round() as i32, (r as f32 * t.sin()).round() as i32));
             }
+            for k in 0..6 {
+                let t = std::f32::consts::TAU * k as f32 / 6.0 + 0.5;
+                pts.push(((r as f32 / 2.0 * t.cos()).round() as i32, (r as f32 / 2.0 * t.sin()).round() as i32));
+            }
+            let count = pts.len();
+            let mut g = format!(
+                "scale='max(4,trunc(iw/8)*2)':'max(4,trunc(ih/8)*2)':flags=area,format=gbrapf32le,zscale=tin=iec61966-2-1:t=linear:npl=100,pad=iw+{d}:ih+{d}:{r}:{r},fillborders=left={r}:right={r}:top={r}:bottom={r}:mode=mirror,split={count}",
+                d = 2 * r
+            );
+            for i in 0..count {
+                g += &l(&format!("s{i}"));
+            }
+            for (i, (dx, dy)) in pts.iter().enumerate() {
+                g += &format!(";{}crop=iw-{}:ih-{}:{}:{}{}", l(&format!("s{i}")), 2 * r, 2 * r, r + dx, r + dy, l(&format!("c{i}")));
+            }
+            g += ";";
+            for i in 0..count {
+                g += &l(&format!("c{i}"));
+            }
+            g + &format!(
+                "mix=inputs={count},gblur=sigma={}:steps=3,zscale=tin=linear:t=iec61966-2-1:npl=100:dither=error_diffusion,format=gbrap,scale=iw*4:ih*4:flags=bilinear",
+                n(r as f32 * 0.37)
+            )
         }
         "directional_blur" => {
             let r = px(a * hf / 24.0, 1);
@@ -1214,7 +1240,7 @@ mod tests {
         let s = filter(&[Effect::new("surface_blur")], (1920, 1080), (30, 1), "x").unwrap();
         assert!(g.contains("gblur=sigma="), "{g}");
         assert!(b.contains("boxblur="), "{b}");
-        assert!(l.contains("avgblur=sizeX="), "{l}");
+        assert!(l.contains("mix=inputs=19") && l.contains("zscale=tin=iec61966-2-1:t=linear"), "{l}");
         assert!(d.contains("dblur=angle=0:radius="), "{d}");
         assert!(s.contains("bilateral=sigmaS="), "{s}");
     }

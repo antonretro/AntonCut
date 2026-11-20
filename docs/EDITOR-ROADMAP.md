@@ -17,7 +17,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **Zoom / radial blur** (was already there).
 - ✅ **Tilt-shift** (sharp band, blurred above and below; its mask is drawn from the clip, so it ends with it).
 - ✅ **Frosted glass** (as an effect on a clip).
-- **True lens blur (bokeh):** bright points become soft circles.
+- ✅ **True lens blur (bokeh):** "Lens / Bokeh blur" now averages the picture round a disc in linear light, so bright points become soft circles (docs/bokeh-before-after.png).
 - ✅ **Motion blur** (was already there; sideways).
 - ✅ **Bloom** in linear light.
 - ✅ **Sharpen** (was already there).
