@@ -587,25 +587,61 @@ fn export_in_parts(job: &ExportJob, on_progress: &mut impl FnMut(f64, &str) -> b
     bounds.push(job.plan.duration);
     let n = bounds.len() - 1;
     let mut list = String::new();
+    // Smart re-export: each part is kept, named by a fingerprint of all
+    // that goes into it (its shots, effects, titles, size, encoder), so a
+    // part that hasn't changed is reused next time instead of rendered
+    // again. Kept only when the drive has room to spare (three times the
+    // video's size); the folder holds just the last export's parts.
+    let ext = if job.encoder.is_mov() { "mov" } else { "mp4" };
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let cache = dir.join(".antoncut-parts-cache").join(&stem);
+    let keep = free_space(&dir).is_some_and(|free| free > estimate_bytes(seconds, job.size, job.plan.fps) * 3) && std::fs::create_dir_all(&cache).is_ok();
+    let mut used = Vec::new();
+    let mut reused = 0;
     for (i, w) in bounds.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
-        let part = work.path().join(format!("part{i:03}.{}", if job.encoder.is_mov() { "mov" } else { "mp4" }));
-        let sub = ExportJob {
+        let mut sub = ExportJob {
             plan: job.plan.range(a, b),
             size: job.size,
             backdrop: job.backdrop.clone(),
             captions: job.captions.clone(),
             overlay_from: a,
-            out: part.clone(),
+            out: PathBuf::new(),
             encoder: job.encoder,
         };
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}", sub.plan, sub.size, sub.encoder, sub.backdrop, sub.captions, sub.overlay_from).hash(&mut h);
+            h.finish()
+        };
+        let part = if keep { cache.join(format!("{key:016x}.{ext}")) } else { work.path().join(format!("part{i:03}.{ext}")) };
+        sub.out = part.clone();
         let (from, span) = (0.05 + 0.80 * a.secs() / seconds, 0.80 * (b - a).secs() / seconds);
-        let label = format!("Rendering part {} of {n}", i + 1);
-        export_one(&sub, false, false, |p, _| on_progress(from + p * span, &label))?;
+        if keep && part.is_file() {
+            reused += 1;
+            if !on_progress(from + span, &format!("Part {} of {n} hasn't changed: reused", i + 1)) {
+                return Err("cancelled".into());
+            }
+        } else {
+            let label = format!("Rendering part {} of {n}", i + 1);
+            export_one(&sub, false, false, |p, _| on_progress(from + p * span, &label))?;
+        }
+        used.push(part.clone());
         list += &format!("file '{}'\n", part.display().to_string().replace('\\', "/").replace('\'', "'\\''"));
     }
     let list_file = work.path().join("parts.txt");
     std::fs::write(&list_file, list).map_err(|e| e.to_string())?;
+    // Parts of older versions of this video are no use now.
+    if keep {
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            for e in entries.flatten() {
+                if !used.contains(&e.path()) {
+                    std::fs::remove_file(e.path()).ok();
+                }
+            }
+        }
+    }
 
     // 3. The sound, mixed once for the whole video.
     if !on_progress(0.86, "Mixing the sound") {
@@ -692,6 +728,13 @@ fn export_in_parts(job: &ExportJob, on_progress: &mut impl FnMut(f64, &str) -> b
     journal_edit(|l| l.retain(|x| *x != target_line));
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     on_progress(1.0, "Done");
+    if reused > 0 {
+        let same = format!("{reused} of {n} parts hadn't changed and were reused");
+        note = Some(match note {
+            Some(n) => format!("{n}. {same}"),
+            None => same,
+        });
+    }
     Ok(Report { path, seconds, frames, size: job.size, audio, bytes, note })
 }
 
@@ -1141,8 +1184,15 @@ mod parts_tests {
         assert_eq!(report.frames, 180 * 30, "every frame should be there");
         assert!(report.audio);
         assert!((report.seconds - 180.0).abs() < 0.05);
+        // Again, unchanged: every part is reused, and the result is the same.
+        let again = export(&job, |_, _| true).unwrap();
+        assert_eq!(again.frames, 180 * 30);
+        assert!(again.note.as_deref().is_some_and(|n| n.contains("3 of 3 parts")), "{:?}", again.note);
         // No work folder is left behind.
-        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".antoncut-parts")).collect();
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(".antoncut-parts") && name != ".antoncut-parts-cache"
+        }).collect();
         assert!(left.is_empty());
     }
 }

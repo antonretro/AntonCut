@@ -1069,7 +1069,8 @@ impl App {
                         let track = tracks::Track::from_lane(lane);
                         // A hidden track's clips are drawn faded: they are left out of the picture.
                         let fill = self.track_fill(track, fill).linear_multiply(if self.track_hidden(track) { 0.35 } else { 0.85 });
-                        draw(rect, &tracks::clip_label(&c.name, (video && fill == CLIP_VIDEO).then_some(c.source_in)), fill, on);
+                        let moving = self.project.media(c.media).is_some_and(|m| m.has_video && !m.still && !retrocut_media::background::is_generated(&m.path));
+                        draw(rect, &tracks::clip_label(&c.name, (video && moving).then_some(c.source_in)), fill, on);
                         if self.track_locked(track) {
                             sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
                         }

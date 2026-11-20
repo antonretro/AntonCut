@@ -70,7 +70,7 @@ impl Windowless {
     /// Run one frame with the input gathered since the last one.
     pub fn frame(&mut self) {
         self.time += FRAME;
-        let raw = egui::RawInput {
+        let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             predicted_dt: FRAME as f32,
@@ -83,6 +83,8 @@ impl Windowless {
             focused: true,
             ..Default::default()
         };
+        // As the real window does, before egui sees the input.
+        eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
         let app = &mut self.app;
         let mut out = self.ctx.run(raw, |ctx| app.ui(ctx));
         self.textures.push(std::mem::take(&mut out.textures_delta));

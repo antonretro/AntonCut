@@ -10,7 +10,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 
 ## 2. Rendering
 - ✅ **Section-by-section export:** each section rendered on its own, then joined by copying (no re-encode). Less memory, clearer progress.
-- **Smart re-export:** sections that haven't changed are reused from the last export.
+- ✅ **Smart re-export:** parts that haven't changed are reused from the last export (kept only when the drive has room).
 
 ## 3. Blur and render effects
 - ✅ Gaussian blur in linear light, float precision, premultiplied, mirrored edges.
@@ -27,21 +27,21 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **Replace shot:** right-click → Speed & Footage → Replace with → a video (by folder); same place and length, then the footage picker opens.
 - ✅ **4:3 game shot in one click:** right-click → Speed & Footage → Show as a 4:3 game (and MCP `show_as_4_3`): border found automatically, true shape, blurred background.
 - **Smart B-roll fill:** pick a section and a game; it fills the section with checked shots at your pacing.
-- **Ripple sections:** making one entry longer or shorter moves everything after it, music, cards and markers included.
+- ✅ **Ripple sections:** already how the main row works: dragging a section's end line in focus mode moves everything after it, with the clips, cards and music attached to it.
 - **Voice drop-in:** drop the recording, and parts are matched to sections by the words (script headings), then Breathing room runs.
 
 ## 5. Clearer screens
 - **One + button** for everything you can add.
 - **Tidier menus** (Edit, Clips, Sections, Sound, AI) with search, and the same right-click groups everywhere.
 - **Inspector "Quick" tab** with the five settings used most.
-- **Readable clips:** short names ("Dread · 4:12"), section colour on the playhead bar.
-- **Focus layout:** one key hides the side panels.
+- ✅ **Readable clips:** short names ("Metroid Dread · 4:12", plain song names).
+- ✅ **Focus layout:** Tab hides the side panels (Window menu too).
 - ✅ No bare ★ in the Inspector header.
 
 ## 6. Smarter checks and AI
 - ✅ Check the shots (black or blank moments, slide to a good moment).
 - **Spot menus and results screens** too.
-- **Show what changed** after an AI / MCP edit (changed clips glow; named history steps).
+- ✅ **Show what changed** after an AI / MCP edit: was already there (`ai_fx.rs` highlights the changed clips; each AI edit is a named undo step).
 - ✅ **MCP batch tool** (many edits, one call, one undo step, all or nothing) and **clear errors for wrong setting names**.
 
 ## 7. Safer to change

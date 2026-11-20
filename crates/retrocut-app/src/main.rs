@@ -281,6 +281,8 @@ struct App {
     lib_filter: String,
     /// The name typed for a new media pool folder, and a folder being renamed (old, new).
     lib_new_folder: String,
+    /// Tab was pressed (taken out of the input in `raw_input_hook`).
+    tab_pressed: bool,
     lib_rename: Option<(String, String)>,
     /// Media pool layout: true = thumbnail grid, false = compact list.
     lib_grid: bool,
@@ -532,6 +534,7 @@ impl App {
             show_timeline: true,
             lib_filter: String::new(),
             lib_new_folder: String::new(),
+            tab_pressed: false,
             lib_rename: None,
             lib_grid: true,
             el_browsing: false,
@@ -869,6 +872,14 @@ impl App {
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
         }
+    }
+
+    /// Hide both side panels, or bring them back.
+    fn toggle_focus_layout(&mut self) {
+        let focused = !self.show_pool && !self.show_inspector;
+        self.show_pool = focused;
+        self.show_inspector = focused;
+        self.status = if focused { "Side panels back (Tab hides them)".into() } else { "Focus layout: Tab brings the side panels back".into() };
     }
 
     fn save(&mut self, save_as: bool) {
@@ -2119,6 +2130,14 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::F9)) {
             self.toggle_game_recording();
         }
+        // Tab: focus layout. The side panels go, so the viewer and the
+        // timeline get the whole window; Tab again brings them back.
+        // Used up here, so it doesn't also move the keyboard focus to a button.
+        // Tab is taken out of the input before egui sees it (see
+        // `raw_input_hook`), so it doesn't also move the keyboard focus.
+        if std::mem::take(&mut self.tab_pressed) {
+            self.toggle_focus_layout();
+        }
         if ctx.input(|i| (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(Key::F12)) || (self.viewer_fullscreen && i.key_pressed(Key::Escape))) {
             self.viewer_fullscreen = !self.viewer_fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.viewer_fullscreen));
@@ -2678,6 +2697,11 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
+            let focused = !self.show_pool && !self.show_inspector;
+            if ui.selectable_label(focused, "Focus layout: viewer and timeline only (Tab)").clicked() {
+                self.toggle_focus_layout();
+                ui.close_menu();
+            }
             if ui.checkbox(&mut self.viewer_fullscreen, "Fullscreen Viewer (F12)").clicked() {
                 ui.close_menu();
             }
@@ -3908,6 +3932,20 @@ fn splash_steps() -> Vec<String> {
 }
 
 impl eframe::App for App {
+    /// A bare Tab (not while typing) is the focus layout key: it is taken
+    /// out here, before egui would use it to move the keyboard focus.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let before = raw_input.events.len();
+        raw_input.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none()));
+        if raw_input.events.len() < before {
+            self.tab_pressed = true;
+        }
+        raw_input.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, pressed: false, modifiers, .. } if modifiers.is_none()));
+    }
+
     fn on_exit(&mut self) {
         // Never leave ffmpeg writing a half file after the window closes.
         self.x.stop_export();
