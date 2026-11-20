@@ -42,6 +42,30 @@ pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Op
     (out.stdout.len() == size.0 as usize * size.1 as usize * 4).then_some(out.stdout)
 }
 
+/// How bright a frame is and how much detail it has: the mean and the
+/// spread of a tiny grey copy (0-255). A black screen is dark, a blank
+/// menu backdrop or a fade is flat. None when the frame can't be read.
+pub fn frame_level(path: &Path, at_secs: f64) -> Option<(f32, f32)> {
+    let (w, h) = (64usize, 36usize);
+    let out = command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", at_secs.max(0.0))])
+        .arg("-i")
+        .arg(path)
+        .args(["-frames:v", "1", "-an", "-sn", "-vf", &format!("scale={w}:{h},format=gray"), "-f", "rawvideo", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let b = out.stdout;
+    if b.len() != w * h {
+        return None;
+    }
+    let n = b.len() as f32;
+    let mean = b.iter().map(|&v| v as f32).sum::<f32>() / n;
+    let spread = (b.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt();
+    Some((mean, spread))
+}
+
 /// [`waveform`], saved to disk the first time: reading a long capture's
 /// whole soundtrack from a slow drive takes minutes, so it is done once per
 /// file, not every time a project opens.

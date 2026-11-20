@@ -133,6 +133,7 @@ pub fn kind_heading(kind: &str) -> &'static str {
         "uncaptioned_speech" => "Speech without captions",
         "no_loudness_target" | "too_loud_clip" | "loudness" | "true_peak" => "Sound level",
         "black" => "Black picture",
+        "blank_shot" => "Shots that go black or blank",
         "frozen" => "Frozen picture",
         "silence" => "Silence",
         "render_length" | "render_size" | "render_damaged" => "Finished file",

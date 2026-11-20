@@ -126,6 +126,8 @@ enum Act {
     MarkAll,
     StartOver,
     CheckRender,
+    CheckShots,
+    SlideShots,
 }
 
 impl App {
@@ -144,6 +146,7 @@ impl App {
     /// what that found too.
     fn all_problems(&mut self, now: f64) -> Vec<Problem> {
         let mut all = self.check_problems(now).to_vec();
+        all.extend(self.shot_problems());
         if let Some(Rendered { outcome: Ok(found), .. }) = &self.h.check.render {
             quality::merge(&mut all, found.problems.clone());
         }
@@ -242,6 +245,7 @@ impl App {
         }
         self.record_watching();
         self.poll_render_check();
+        self.poll_shot_check();
 
         let mut acts = Vec::new();
         let frame = egui::Frame::new().fill(BG1).inner_margin(egui::Margin::symmetric(14, 10));
@@ -273,6 +277,8 @@ impl App {
                     self.status = "Starting the check over: nothing is marked as watched now.".into();
                 }
                 Act::CheckRender => self.start_render_check(ctx),
+                Act::CheckShots => self.start_shot_check(ctx),
+                Act::SlideShots => self.slide_bad_shots(),
             }
         }
     }
@@ -394,6 +400,42 @@ impl App {
                     ui.label(egui::RichText::new("Export first to check the finished file too.").small().color(DIM));
                 }
                 _ => {}
+            }
+        });
+        // Every shot, without exporting: black or blank moments.
+        ui.horizontal(|ui| {
+            if self.h.shots.rx.is_some() {
+                ui.add(egui::ProgressBar::new(self.h.shots.progress).desired_width(200.0).text("Checking every shot…"));
+            } else {
+                if ui
+                    .button("Check the shots")
+                    .on_hover_text("Look at five points along every video shot for black screens, fades and blank menus. Runs in the background.")
+                    .clicked()
+                {
+                    acts.push(Act::CheckShots);
+                }
+                let current = self.h.shots.found.as_ref().filter(|(rev, _)| *rev == self.rev);
+                match current {
+                    Some((_, found)) if found.is_empty() => {
+                        ui.label(egui::RichText::new("Every shot looks right.").small().color(GREEN));
+                    }
+                    Some((_, found)) => {
+                        let slidable = found.iter().filter(|b| b.slide_to.is_some()).count();
+                        ui.label(egui::RichText::new(format!("{} with a black or blank moment", plural(found.len(), "shot"))).small().color(AMBER));
+                        if slidable > 0
+                            && ui
+                                .button(format!("Slide {} to a good moment", if slidable == 1 { "it".to_string() } else { format!("{slidable} of them") }))
+                                .on_hover_text("Moves each a few seconds along the same video, to where the whole shot looks right. Same length and place; one undo step.")
+                                .clicked()
+                        {
+                            acts.push(Act::SlideShots);
+                        }
+                    }
+                    None if self.h.shots.found.is_some() => {
+                        ui.label(egui::RichText::new("The edit has changed since the last check.").small().color(DIM));
+                    }
+                    None => {}
+                }
             }
         });
         ui.add_space(4.0);

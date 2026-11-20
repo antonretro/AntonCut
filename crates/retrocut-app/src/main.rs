@@ -23,6 +23,7 @@ mod prompter_ui;
 mod captions_ui;
 mod capture_ui;
 mod check_ui;
+mod shot_check;
 mod commands;
 mod cutting_ui;
 mod edit_tools;

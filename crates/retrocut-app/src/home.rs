@@ -52,6 +52,8 @@ pub struct State {
     pub cutting: crate::cutting_ui::State,
     /// What the Check tab is following while it plays (see `check_ui.rs`).
     pub check: crate::check_ui::State,
+    /// "Check the shots" on the Check page (see `shot_check`).
+    pub shots: crate::shot_check::State,
     /// New-project setup survey modal when starting a project from Home.
     pub survey: Option<NewProjectSurvey>,
 }
@@ -59,7 +61,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default(), survey: None }
+        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default(), shots: Default::default(), survey: None }
     }
 }
 

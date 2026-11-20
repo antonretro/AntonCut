@@ -380,16 +380,10 @@ impl App {
                         self.t.selected = None;
                     }
                     if let Selected::Clip(id) = sel {
-                        if let Some(a) = &self.lk.copied_attrs.clone() {
-                            if ui.small_button("📋 Paste Attrs").on_hover_text(format!("Paste attributes from \"{}\" (Ctrl+Alt+V)", a.from_name)).clicked() {
-                                self.paste_attributes(Some(id));
-                            }
-                        }
-                        if ui.small_button("Copy Attrs").on_hover_text("Copy this clip's Motion, Colour, Effects & Sound (Ctrl+Alt+C)").clicked() {
-                            self.copy_attributes(id);
-                        }
+                        // One menu for copying a clip's settings and saving them as a
+                        // preset; a quick Paste only shows once something is copied.
                         ui.menu_button("···", |ui| {
-                            if ui.button("Copy Attributes   Ctrl+Alt+C").clicked() {
+                            if ui.button("Copy settings (motion, colour, effects, sound)   Ctrl+Alt+C").clicked() {
                                 self.copy_attributes(id);
                                 ui.close_menu();
                             }
@@ -408,7 +402,7 @@ impl App {
                                 ui.checkbox(&mut self.lk.paste_flags[i], label);
                             }
                             ui.separator();
-                            if ui.button("★ Save as Element Preset...").clicked() {
+                            if ui.button("Save as a preset to reuse…").clicked() {
                                 self.open_save_preset_modal(id);
                                 ui.close_menu();
                             }
@@ -420,9 +414,11 @@ impl App {
                             }
                         })
                         .response
-                        .on_hover_text("Clip Attributes & Element Presets");
-                        if ui.small_button("★").on_hover_text("Save as Element Preset...").clicked() {
-                            self.open_save_preset_modal(id);
+                        .on_hover_text("Copy or paste this clip's settings, or save them as a preset to reuse");
+                        if let Some(a) = &self.lk.copied_attrs.clone() {
+                            if ui.small_button("Paste").on_hover_text(format!("Paste the settings copied from \"{}\" (Ctrl+Alt+V)", a.from_name)).clicked() {
+                                self.paste_attributes(Some(id));
+                            }
                         }
                     }
                 });
