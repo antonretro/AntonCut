@@ -48,6 +48,7 @@ struct Server {
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
+    ("drop_in_voice", "Voice drop-in: cut one long voiceover recording (media_id, already transcribed: use transcribe first) into the script's sections by finding where each # heading's first words are said, put each part on the voice row (A3) of its section a second in, and make each section as long as its voice. Headings are matched to sections by rank (\"10. X\" goes in \"#10 ...\") or name. Sections that already have a voice are left alone. One undo step.", &["media_id:number"]),
     ("fill_section", "Fill a section (group_id from list_timeline's sections) with good moments from the videos in a media pool folder (folder: its name as the pool shows it, usually the game's folder on disk, e.g. \"Metroid Dread\"): about a shot every 3 s, quick cuts mixed with holds, picked for brightness, detail and movement (no black, menus or still frames). They go on V2 over the section, replacing what is there; one undo step. Slow: it looks at the footage (about a minute).", &["group_id:number", "folder:string"]),
     ("show_as_4_3", "For an old console game (GameCube, Wii, N64, SNES...) captured stretched to fill 16:9: crops its black border, brings the picture back to its true 4:3 shape filling the height (a copy on the row above), and turns the clip itself into the blurred, zoomed background. One undo step. Returns the copy's clip id.", &["clip_id:number"]),
     ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
@@ -836,6 +837,20 @@ impl Server {
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         match name {
+            "drop_in_voice" => {
+                let id = a["media_id"].as_u64().ok_or("media_id is needed")?;
+                let words = self.project.transcripts.get(&id).ok_or("that recording hasn't been transcribed yet: run transcribe first")?.clone();
+                let parts = retrocut_core::voice_drop::find_parts(&words, &self.project.script);
+                if parts.is_empty() {
+                    return Err("none of the script's sections were found in the recording (is it the right script?)".into());
+                }
+                let name = self.project.media(id).map(|m| m.name.clone()).unwrap_or_default();
+                let sound_only: Vec<retrocut_core::MediaId> = self.project.media.iter().filter(|m| !m.has_video).map(|m| m.id).collect();
+                let done = self.edit(|t| t.drop_in_voice(id, &name, &parts, Time::from_secs(1.0), Time::from_secs(1.0), &|m| sound_only.contains(&m)))?;
+                let placed: Vec<String> = done.placed.iter().map(|(h, _)| h.clone()).collect();
+                text(json!({ "placed": placed, "no_section_for": done.no_section, "already_had_voice": done.had_voice,
+                    "said": format!("Put {} part(s) of the recording in their sections and fitted them", placed.len()) }))
+            }
             "fill_section" => {
                 let gid = a["group_id"].as_u64().ok_or("group_id is needed")?;
                 let folder = a["folder"].as_str().ok_or("folder is needed")?;

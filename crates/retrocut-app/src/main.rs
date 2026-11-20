@@ -3085,6 +3085,7 @@ impl App {
     /// Media pool: a searchable grid of everything imported.
     fn media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut act: Option<FolderAct> = None;
+        let mut voice_drop: Option<MediaId> = None;
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Media Pool");
         let import = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(26.0, 22.0));
@@ -3399,7 +3400,17 @@ impl App {
                                 append = Some(m.id);
                             }
                             let mid = m.id;
+                            let is_sound = !m.has_video;
                             resp.context_menu(|ui| {
+                                if is_sound
+                                    && ui
+                                        .button("Drop in as the voiceover")
+                                        .on_hover_text("Cuts this recording into the script's sections (where each heading's first words are said), puts each part in its section and fits the sections to the voice. Transcribe it first (Captions).")
+                                        .clicked()
+                                {
+                                    voice_drop = Some(mid);
+                                    ui.close_menu();
+                                }
                                 ui.menu_button("Move to folder", |ui| {
                                     ui.set_min_width(180.0);
                                     for n in &names {
@@ -3448,6 +3459,35 @@ impl App {
             self.append_media(id);
         }
         self.apply_folder_act(act);
+        if let Some(id) = voice_drop {
+            self.drop_in_voice(id);
+        }
+    }
+
+    /// The media pool's "Drop in as the voiceover" (see `voice_drop`).
+    fn drop_in_voice(&mut self, id: MediaId) {
+        let Some(words) = self.project.transcripts.get(&id).cloned() else {
+            self.status = "Transcribe the recording first (Captions page), so its words can be matched to the script.".into();
+            return;
+        };
+        let parts = retrocut_core::voice_drop::find_parts(&words, &self.project.script);
+        if parts.is_empty() {
+            self.status = "None of the script's sections were found in this recording. Is the right script in the Script page?".into();
+            return;
+        }
+        let name = self.project.media(id).map(|m| m.name.clone()).unwrap_or_default();
+        let sound_only: Vec<MediaId> = self.project.media.iter().filter(|m| !m.has_video).map(|m| m.id).collect();
+        let done = self.edit("Dropped in the voiceover", |t| t.drop_in_voice(id, &name, &parts, Time::from_secs(1.0), Time::from_secs(1.0), &|m| sound_only.contains(&m)));
+        if let Some(d) = done {
+            let mut s = format!("Put {} part(s) of the voiceover in their sections and fitted them. Trim retakes, then right-click a section > Fill with footage so the shots cover its new length.", d.placed.len());
+            if !d.no_section.is_empty() {
+                s += &format!(" No section for: {}.", d.no_section.join(", "));
+            }
+            if !d.had_voice.is_empty() {
+                s += &format!(" Already had a voice: {}.", d.had_voice.join(", "));
+            }
+            self.status = s;
+        }
     }
 
     /// Carry out what a media pool folder menu or drop asked for.

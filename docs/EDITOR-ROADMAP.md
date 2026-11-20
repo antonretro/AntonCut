@@ -28,7 +28,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **4:3 game shot in one click:** right-click → Speed & Footage → Show as a 4:3 game (and MCP `show_as_4_3`): border found automatically, true shape, blurred background.
 - ✅ **Smart B-roll fill:** right-click in a section → Fill with footage from → a pool folder (and MCP `fill_section`): about a shot every 3 s, picked for brightness, detail and movement; one undo step. Tested: 34 shots for Dread in 32 s. It can still land on a menu or a stream alert (see below).
 - ✅ **Ripple sections:** already how the main row works: dragging a section's end line in focus mode moves everything after it, with the clips, cards and music attached to it.
-- **Voice drop-in:** drop the recording, and parts are matched to sections by the words (script headings), then Breathing room runs.
+- ✅ **Voice drop-in:** right-click a transcribed recording in the pool > Drop in as the voiceover (and MCP `drop_in_voice`): each script heading's first words are found in it, each part goes on A3 of its section a second in, and the sections fit their voice. Tested on the real recording: Intro left alone (already voiced), #10 placed and fitted.
 
 ## 5. Clearer screens
 - ✅ **One + button** (above the track names): title, music, your elements and an avatar at the playhead; titles/cards, backgrounds, effects, transitions and elements to choose from; tracks.
