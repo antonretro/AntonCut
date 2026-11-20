@@ -520,7 +520,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_max_width(420.0);
                 ui.label("This project's file was changed outside this window (by an AI or another program), and you have unsaved changes here.");
-                ui.label("Nothing is lost either way: the version you don't keep is saved in File ▸ Versions.");
+                ui.label("Nothing is lost either way: the version you don't keep is saved in File > Versions.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     load = ui.button("Load the new version").clicked();
@@ -533,11 +533,11 @@ impl App {
             if let Ok(new) = Project::load(&path) {
                 self.take_in(new, "Changed outside AntonCut");
                 self.dirty = false;
-                self.status = "Loaded the new version. Yours is in File ▸ Versions.".into();
+                self.status = "Loaded the new version. Yours is in File > Versions.".into();
             }
         } else if keep {
             self.save_now();
-            self.status = "Kept your version. The other one is in File ▸ Versions.".into();
+            self.status = "Kept your version. The other one is in File > Versions.".into();
         }
     }
 }

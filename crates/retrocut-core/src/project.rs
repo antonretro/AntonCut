@@ -104,6 +104,10 @@ pub struct Project {
     /// short name ("V1", "A2"). Tracks left as they are aren't listed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tracks: BTreeMap<String, TrackStyle>,
+    /// Media pool folders the user put files in, by media id. Files not
+    /// listed sit in an automatic folder (see the app's `pool_folder`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub media_folders: BTreeMap<MediaId, String>,
     #[serde(default)]
     next_piece_id: u64,
     next_media_id: MediaId,
@@ -137,6 +141,7 @@ impl Default for Project {
             pieces: Vec::new(),
             review: Default::default(),
             tracks: BTreeMap::new(),
+            media_folders: BTreeMap::new(),
             next_piece_id: 0,
             next_media_id: 0,
         }

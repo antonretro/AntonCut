@@ -98,7 +98,7 @@ const TOUR: [(&str, &str, &str); 6] = [
     ("timeline", "The magnetic timeline", "Clips snap edge to edge with clip audio tucked cleanly into the bottom sublayer (toggle Sublayer anytime, or drag the audio strip down to detach to A2+). Press B to split, G to group, Ctrl+T or drag over yellow [ ] cut brackets for transitions, or right-click for freeze frames."),
     ("format", "One edit, every shape", "Switch the same edit between YouTube, Shorts and Instagram here. The frame rate stays where you set it, and Backdrop puts a picture behind footage that doesn't fill the frame."),
     ("pages", "Pages", "Library lists your footage folders, Captions writes subtitles from what's said, Ship exports the video. Home brings you back to your projects."),
-    ("", "You're set", "Help ▸ Getting started brings this tour back any time. Help ▸ Keyboard shortcuts lists every key."),
+    ("", "You're set", "Help > Getting started brings this tour back any time. Help > Keyboard shortcuts lists every key."),
 ];
 
 fn ago(t: SystemTime) -> String {

@@ -138,7 +138,7 @@ pub(crate) const TOPICS: &[DocTopic] = &[
             },
             DocSection {
                 heading: "Attribute Presets & Defaults",
-                body: "Click \"★ Default\" on any effect to save its starting sliders, or use \"★ Attribute Presets ▾\" to save and reuse an entire stack of effects.",
+                body: "Click \"★ Default\" on any effect to save its starting sliders, or use \"★ Attribute Presets\" to save and reuse an entire stack of effects.",
             },
         ],
         pro_tip: "Use the smooth sliding pill switch on each effect card to A/B compare your effect on and off without losing its settings.",

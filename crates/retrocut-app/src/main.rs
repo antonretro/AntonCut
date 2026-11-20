@@ -276,6 +276,9 @@ struct App {
     /// Bottom page switcher bar (Cut / Edit / Color / Audio / Deliver).
     /// Text typed in the media pool search box.
     lib_filter: String,
+    /// The name typed for a new media pool folder, and a folder being renamed (old, new).
+    lib_new_folder: String,
+    lib_rename: Option<(String, String)>,
     /// Media pool layout: true = thumbnail grid, false = compact list.
     lib_grid: bool,
     /// True when the Elements library tab is active in the left panel.
@@ -524,6 +527,8 @@ impl App {
             right_tab: 0,
             show_timeline: true,
             lib_filter: String::new(),
+            lib_new_folder: String::new(),
+            lib_rename: None,
             lib_grid: true,
             el_browsing: false,
             scripts_browsing: false,
@@ -2643,6 +2648,13 @@ impl App {
             if ui.checkbox(&mut self.s.show, "Sections").clicked() {
                 ui.close_menu();
             }
+            if ui
+                .checkbox(&mut self.tracks.show_bg, "Background rows (BG1, BG2)")
+                .on_hover_text("Rows under the main track for backdrops and blurred backgrounds. Hidden while nothing is on them; they show by themselves when something is.")
+                .clicked()
+            {
+                ui.close_menu();
+            }
         });
         ui.menu_button("Window", |ui| {
             ui.label(egui::RichText::new("Workspace Panels & Tabs").small().color(DIM));
@@ -3014,6 +3026,7 @@ impl App {
 
     /// Media pool: a searchable grid of everything imported.
     fn media_pool(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut act: Option<FolderAct> = None;
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Media Pool");
         let import = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(26.0, 22.0));
@@ -3021,7 +3034,7 @@ impl App {
             self.pick_files(ctx);
         }
         ui.horizontal_wrapped(|ui| {
-            ui.menu_button("🎵 + Music ▾", |ui| {
+            ui.menu_button("🎵 + Music", |ui| {
                 for (name, file, bytes) in my_elements_ui::BUILT_IN_MUSIC {
                     if ui.button(*name).on_hover_text("Put it on a sound row at the playhead").clicked() {
                         if let Some(path) = my_elements_ui::built_in_file(file, bytes) {
@@ -3031,7 +3044,7 @@ impl App {
                     }
                 }
             });
-            ui.menu_button("🔊 + Retro SFX ▾", |ui| {
+            ui.menu_button("🔊 + Retro SFX", |ui| {
                 for &(kind, label) in retrocut_playback::audio::RETRO_SFX {
                     if ui.button(label).clicked() {
                         let wav_path = std::env::temp_dir().join("antoncut_sfx").join(format!("{kind}.wav"));
@@ -3090,26 +3103,108 @@ impl App {
                 ui.label(egui::RichText::new("Drop files anywhere to import.\nThen drag a clip onto the timeline, or double-click it to add it at the end.").color(DIM));
             }
             let filter = self.lib_filter.to_lowercase();
+            // Folders: the user's own (right-click a file, or drop it on a
+            // folder), else automatic: videos by the folder they are in on
+            // disk (one per game), then Pictures, Sound and Backgrounds.
+            let media = self.project.media.clone();
+            let user_folders = self.project.media_folders.clone();
+            let folder_of = |m: &MediaItem| -> (u8, String) {
+                match user_folders.get(&m.id) {
+                    Some(name) => (0, name.clone()),
+                    None => tracks::auto_folder(tracks::pool_group(m.still, m.has_video, &m.path), &m.path),
+                }
+            };
+            let mut folders: Vec<((u8, String), Vec<&MediaItem>)> = Vec::new();
+            for m in media.iter().filter(|m| m.name.to_lowercase().contains(&filter)) {
+                let (rank, name) = folder_of(m);
+                match folders.iter_mut().find(|(k, _)| k.1 == name) {
+                    Some((k, items)) => {
+                        k.0 = k.0.min(rank);
+                        items.push(m);
+                    }
+                    None => folders.push(((rank, name), vec![m])),
+                }
+            }
+            folders.sort_by(|a, b| (a.0 .0, a.0 .1.to_lowercase()).cmp(&(b.0 .0, b.0 .1.to_lowercase())));
+            let mut names: Vec<String> = user_folders.values().cloned().collect();
+            names.sort_by_key(|n| n.to_lowercase());
+            names.dedup();
+            let searching = !filter.is_empty();
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // Grouped by kind, each under a small header with its count;
-                // a group with nothing in it (or nothing matching the search)
-                // is left out.
-                for group in tracks::PoolGroup::ALL {
-                    let items: Vec<&MediaItem> = self
-                        .project
-                        .media
-                        .iter()
-                        .filter(|m| m.name.to_lowercase().contains(&filter) && tracks::pool_group(m.still, m.has_video, &m.path) == group)
-                        .collect();
-                    if items.is_empty() {
+                for ((_, folder), items) in &folders {
+                    let open_id = egui::Id::new(("pool-folder-open", folder.as_str()));
+                    let open = searching || ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
+                    ui.add_space(2.0);
+                    let head = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let renaming = self.lib_rename.as_ref().is_some_and(|(old, _)| old == folder);
+                            if renaming {
+                                if let Some((_, new)) = self.lib_rename.as_mut() {
+                                    let r = ui.add(egui::TextEdit::singleline(new).desired_width(140.0));
+                                    r.request_focus();
+                                }
+                                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                    let new = self.lib_rename.as_ref().map(|r| r.1.trim().to_string()).unwrap_or_default();
+                                    if !new.is_empty() {
+                                        act = Some(FolderAct::Rename(folder.clone(), new));
+                                    }
+                                    self.lib_rename = None;
+                                } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                    self.lib_rename = None;
+                                }
+                                None
+                            } else {
+                                // The arrow is drawn: the font has no ▾ / ▸.
+                                let (arrow, _) = ui.allocate_exact_size(Vec2::new(9.0, 12.0), Sense::hover());
+                                let c = arrow.center();
+                                let pts = if open {
+                                    vec![c + Vec2::new(-4.0, -2.0), c + Vec2::new(4.0, -2.0), c + Vec2::new(0.0, 3.0)]
+                                } else {
+                                    vec![c + Vec2::new(-2.0, -4.0), c + Vec2::new(3.0, 0.0), c + Vec2::new(-2.0, 4.0)]
+                                };
+                                ui.painter().add(egui::Shape::convex_polygon(pts, DIM, Stroke::NONE));
+                                let r = ui.add(
+                                    egui::Label::new(egui::RichText::new(folder.as_str()).size(theme::FONT_SMALL).strong().color(TEXT))
+                                        .sense(Sense::click()),
+                                );
+                                ui.label(egui::RichText::new(items.len().to_string()).size(theme::FONT_SMALL).color(DIM));
+                                Some(r)
+                            }
+                        })
+                        .inner;
+                    if let Some(r) = head {
+                        if r.clicked() {
+                            ui.data_mut(|d| d.insert_temp(open_id, !open));
+                        }
+                        // Drop a file on a folder's name to put it there.
+                        if let Some(drag) = r.dnd_release_payload::<tracks::MediaDrag>() {
+                            act = Some(FolderAct::Put(drag.0, Some(folder.clone())));
+                        }
+                        if r.dnd_hover_payload::<tracks::MediaDrag>().is_some() {
+                            ui.painter().rect_stroke(r.rect.expand(2.0), 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Outside);
+                        }
+                        let is_users = names.contains(folder);
+                        let tip = if is_users {
+                            "Click to fold. Right-click to rename or remove. Drop files here to add them."
+                        } else {
+                            "An automatic folder. Click to fold; drop files here to keep them in a folder of this name."
+                        };
+                        r.on_hover_text(tip).context_menu(|ui| {
+                            if ui.button("Rename…").clicked() {
+                                self.lib_rename = Some((folder.clone(), folder.clone()));
+                                ui.close_menu();
+                            }
+                            if is_users && ui.button("Remove folder (files stay)").clicked() {
+                                act = Some(FolderAct::Remove(folder.clone()));
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    if !open {
+                        ui.add_space(4.0);
                         continue;
                     }
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(egui::RichText::new(group.label()).size(theme::FONT_SMALL).strong().color(TEXT));
-                        ui.label(egui::RichText::new(items.len().to_string()).size(theme::FONT_SMALL).color(DIM));
-                    });
                     ui.add_space(4.0);
                     let avail = (ui.available_width() - 14.0).max(80.0);
                     let spacing = 6.0;
@@ -3245,6 +3340,35 @@ impl App {
                             if resp.double_clicked() {
                                 append = Some(m.id);
                             }
+                            let mid = m.id;
+                            resp.context_menu(|ui| {
+                                ui.menu_button("Move to folder", |ui| {
+                                    ui.set_min_width(180.0);
+                                    for n in &names {
+                                        if ui.button(n).clicked() {
+                                            act = Some(FolderAct::Put(mid, Some(n.clone())));
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if !names.is_empty() {
+                                        ui.separator();
+                                    }
+                                    ui.horizontal(|ui| {
+                                        let r = ui.add(egui::TextEdit::singleline(&mut self.lib_new_folder).hint_text("New folder").desired_width(120.0));
+                                        let go = ui.button("Add").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                                        let name = self.lib_new_folder.trim().to_string();
+                                        if go && !name.is_empty() {
+                                            act = Some(FolderAct::Put(mid, Some(name)));
+                                            self.lib_new_folder.clear();
+                                            ui.close_menu();
+                                        }
+                                    });
+                                    if user_folders.contains_key(&mid) && ui.button("Back to its automatic folder").clicked() {
+                                        act = Some(FolderAct::Put(mid, None));
+                                        ui.close_menu();
+                                    }
+                                });
+                            });
                             let mut tip = m.path.display().to_string();
                             if m.has_video {
                                 tip += &format!("\n{}×{}", m.width, m.height);
@@ -3264,6 +3388,46 @@ impl App {
         }
         if let Some(id) = append {
             self.append_media(id);
+        }
+        self.apply_folder_act(act);
+    }
+
+    /// Carry out what a media pool folder menu or drop asked for.
+    fn apply_folder_act(&mut self, act: Option<FolderAct>) {
+        match act {
+            Some(FolderAct::Put(id, Some(name))) => {
+                self.project.media_folders.insert(id, name.clone());
+                self.status = format!("Moved to the \"{name}\" folder");
+                self.dirty = true;
+            }
+            Some(FolderAct::Put(id, None)) => {
+                self.project.media_folders.remove(&id);
+                self.dirty = true;
+            }
+            Some(FolderAct::Rename(old, new)) => {
+                // An automatic folder renamed becomes the user's: its files are put in it.
+                let ids: Vec<MediaId> = self
+                    .project
+                    .media
+                    .iter()
+                    .filter(|m| match self.project.media_folders.get(&m.id) {
+                        Some(n) => *n == old,
+                        None => tracks::auto_folder(tracks::pool_group(m.still, m.has_video, &m.path), &m.path).1 == old,
+                    })
+                    .map(|m| m.id)
+                    .collect();
+                for id in ids {
+                    self.project.media_folders.insert(id, new.clone());
+                }
+                self.status = format!("Renamed the folder to \"{new}\"");
+                self.dirty = true;
+            }
+            Some(FolderAct::Remove(name)) => {
+                self.project.media_folders.retain(|_, n| *n != name);
+                self.status = format!("Removed the \"{name}\" folder; its files are back in their automatic folders");
+                self.dirty = true;
+            }
+            None => {}
         }
     }
 
@@ -4559,4 +4723,11 @@ fn paint_cover(p: &egui::Painter, tex: &egui::TextureHandle, rect: Rect) {
 
 fn is_project_file(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("acproj") || e.eq_ignore_ascii_case("rcproj"))
+}
+
+/// What a media pool folder menu or drop asked for.
+enum FolderAct {
+    Put(MediaId, Option<String>),
+    Rename(String, String),
+    Remove(String),
 }

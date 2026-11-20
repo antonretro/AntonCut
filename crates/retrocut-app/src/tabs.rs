@@ -362,7 +362,7 @@ impl App {
         }
         ctx.copy_text(board.to_text());
         let n = board.clips.len();
-        self.status = format!("Copied {n} clip{} (Ctrl+V pastes clip; Ctrl+Alt+V or right-click ▸ Paste Attributes pastes Motion/Look/FX/Sound).", if n == 1 { "" } else { "s" });
+        self.status = format!("Copied {n} clip{} (Ctrl+V pastes clip; Ctrl+Alt+V or right-click > Paste Attributes pastes Motion/Look/FX/Sound).", if n == 1 { "" } else { "s" });
         self.tabs.board = Some(board);
     }
 

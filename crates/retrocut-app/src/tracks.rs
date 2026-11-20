@@ -548,6 +548,9 @@ pub struct State {
     pub extra_audio: i32,
     /// Empty background rows added from the Edit menu (BG3, BG4...).
     pub extra_bg: i32,
+    /// Show BG1 and BG2 even with nothing on them (View menu). Off by
+    /// default: unused background rows only take space.
+    pub show_bg: bool,
     /// Empty title layers added from the + menu.
     pub extra_title: i32,
     /// The red playhead is being dragged (grabbed on its line or the ruler).
@@ -596,6 +599,7 @@ impl Default for State {
             extra_video: 0,
             extra_audio: 0,
             extra_bg: 0,
+            show_bg: false,
             extra_title: 0,
             playhead_drag: false,
             trim_limit: false,
@@ -646,7 +650,13 @@ impl App {
             self.tracks.extra_title = 0;
         }
         let bg_used = self.project.timeline.connected.iter().filter_map(|c| retrocut_core::timeline::bg_row(c.lane)).max().unwrap_or(0);
-        let bg_rows = (bg_used + 1 + self.tracks.extra_bg).max(MIN_BG_ROWS);
+        // No background rows until something is on one (a blurred
+        // background, a backdrop picture) or they are asked for.
+        let bg_rows = if bg_used == 0 && self.tracks.extra_bg == 0 && !self.tracks.show_bg {
+            0
+        } else {
+            (bg_used + 1 + self.tracks.extra_bg).max(MIN_BG_ROWS)
+        };
         let mut lanes: Vec<i32> = self
             .project
             .timeline
@@ -1597,12 +1607,53 @@ pub fn pool_group(still: bool, has_video: bool, path: &Path) -> PoolGroup {
     }
 }
 
+/// The automatic media pool folder for a file the user hasn't put in one:
+/// videos go by the folder they are in on disk (a footage library sorted
+/// by game gives "Metroid Dread", "Super Mario Odyssey"...), unless that is
+/// a date or a catch-all like "Downloads"; everything else by kind.
+/// Returns (sort rank, name): rank keeps game folders before the rest.
+pub fn auto_folder(group: PoolGroup, path: &Path) -> (u8, String) {
+    match group {
+        PoolGroup::Videos => {
+            let parent = path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let generic = ["videos", "downloads", "desktop", "documents", "outputs", "captures", "recordings", "footage", "temp", "tmp"];
+            let lower = parent.to_lowercase();
+            let date_like = !parent.is_empty() && parent.chars().all(|c| c.is_ascii_digit() || "-_ .".contains(c));
+            if parent.is_empty() || date_like || generic.contains(&lower.as_str()) || lower.starts_with('_') {
+                (2, "Videos".into())
+            } else {
+                (1, parent)
+            }
+        }
+        PoolGroup::Pictures => (3, "Pictures".into()),
+        PoolGroup::Sound => (4, "Sound".into()),
+        PoolGroup::Backgrounds => (5, "Backgrounds".into()),
+    }
+}
+
 /// Add a default Drop shadow to a storyline clip if it doesn't already have one.
 fn ensure_drop_shadow(t: &mut retrocut_core::Timeline, id: ClipId) {
     if let Some(clip) = t.clips.iter_mut().find(|c| c.id == id) {
         if !clip.effects.iter().any(|e| e.kind == "shadow") {
             clip.effects.push(retrocut_core::effects::Effect::new("shadow"));
         }
+    }
+}
+
+#[cfg(test)]
+mod pool_folder_tests {
+    use super::*;
+
+    #[test]
+    fn videos_go_by_their_game_folder_unless_it_is_generic() {
+        let f = |p: &str| auto_folder(PoolGroup::Videos, Path::new(p)).1;
+        assert_eq!(f("E:/01 Footage Library/Nintendo Switch/Metroid Dread/Metroid Dread_3.mp4"), "Metroid Dread");
+        assert_eq!(f("E:/01 Footage Library/_By Date/_ORGANIZE_VIDEOS_BY_DATE/2023-10-15/Playing SMB Wonder LIVE.mp4"), "Videos");
+        assert_eq!(f("C:/Users/Anthony/Downloads/clip.mp4"), "Videos");
+        assert_eq!(f("clip.mp4"), "Videos");
+        assert_eq!(auto_folder(PoolGroup::Sound, Path::new("E:/Music/song.mp3")).1, "Sound");
+        // Game folders sort before the catch-alls.
+        assert!(auto_folder(PoolGroup::Videos, Path::new("E:/x/Pikmin 4/a.mp4")).0 < auto_folder(PoolGroup::Sound, Path::new("a.mp3")).0);
     }
 }
 
