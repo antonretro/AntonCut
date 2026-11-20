@@ -1028,7 +1028,7 @@ impl App {
     }
 
     /// Set the speed of clips as one undo step (1× removes the speed effect).
-    fn set_speed_of(&mut self, ids: &[ClipId], speed: f32) {
+    pub(crate) fn set_speed_of(&mut self, ids: &[ClipId], speed: f32) {
         let ids = ids.to_vec();
         let what = if speed < 0.0 { "Played backwards".to_string() } else { format!("Speed {}×", speed) };
         self.edit(&what, |t| {

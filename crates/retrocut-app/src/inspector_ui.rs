@@ -38,6 +38,7 @@ impl Kind {
 /// One tab across the top of the Inspector.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Tab {
+    Quick,
     Video,
     Colour,
     Effects,
@@ -49,6 +50,7 @@ pub(crate) enum Tab {
 impl Tab {
     fn name(self) -> &'static str {
         match self {
+            Tab::Quick => "Quick",
             Tab::Video => "Video",
             Tab::Colour => "Colour",
             Tab::Effects => "Effects",
@@ -60,6 +62,7 @@ impl Tab {
 
     fn hint(self) -> &'static str {
         match self {
+            Tab::Quick => "The settings used most: size, speed, volume",
             Tab::Video => "Position, size, turn, crop, opacity and animation",
             Tab::Colour => "Colour, curves, LUTs, masks and retro looks",
             Tab::Effects => "Blur, glow, CRT TV, glitch, drop shadow and more, run in order",
@@ -84,7 +87,7 @@ pub(crate) fn clip_kind(has_video: bool, still: bool, on_picture_lane: bool) -> 
 pub(crate) fn tabs_for(kind: Kind, has_audio: bool) -> Vec<Tab> {
     match kind {
         Kind::VideoClip | Kind::Picture => {
-            let mut tabs = vec![Tab::Video, Tab::Colour, Tab::Effects];
+            let mut tabs = vec![Tab::Quick, Tab::Video, Tab::Colour, Tab::Effects];
             if has_audio {
                 tabs.push(Tab::Audio);
             }
@@ -442,6 +445,7 @@ impl App {
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match (sel, tab) {
+                    (Selected::Clip(id), Some(Tab::Quick)) => self.quick_sections(ui, id, has_audio),
                     (Selected::Clip(id), Some(Tab::Video)) => self.motion_sections(ui, id, false),
                     (Selected::Clip(id), Some(Tab::Colour)) => self.look_sections(ui, id, false),
                     (Selected::Clip(id), Some(Tab::Effects)) => self.effects_sections(ui, id),
@@ -452,6 +456,91 @@ impl App {
                 }
             });
         });
+    }
+}
+
+impl App {
+    /// The Quick tab: the few settings changed most, on one screen.
+    fn quick_sections(&mut self, ui: &mut egui::Ui, id: ClipId, has_audio: bool) {
+        let row = |ui: &mut egui::Ui, label: &str| {
+            ui.add_sized([70.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
+        };
+        // Size and place (an animated clip's size is set in the Video tab,
+        // where its keyframes are).
+        if self.project.timeline.motion(id).is_some_and(|m| !m.keys.is_empty()) {
+            ui.horizontal(|ui| {
+                row(ui, "Size");
+                ui.label(egui::RichText::new("Animated: change it in the Video tab").small().color(DIM));
+            });
+            ui.add_space(8.0);
+        } else if let Some(m) = self.project.timeline.motion(id).cloned() {
+            let mut scale = m.base.scale * 100.0;
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                row(ui, "Size");
+                changed |= ui.add(egui::Slider::new(&mut scale, 10.0..=400.0).suffix(" %").max_decimals(0)).changed();
+            });
+            ui.horizontal(|ui| {
+                row(ui, "");
+                for (label, s) in [("Fit", 100.0_f32), ("Half", 50.0), ("Quarter", 25.0)] {
+                    if ui.small_button(label).clicked() {
+                        scale = s;
+                        changed = true;
+                    }
+                }
+                if ui.small_button("Centre").on_hover_text("Back to the middle of the frame").clicked() {
+                    if let Some(mm) = self.project.timeline.motion_mut(id) {
+                        mm.base.pos = [0.0, 0.0];
+                    }
+                    self.rev += 1;
+                    self.dirty = true;
+                }
+            });
+            if changed {
+                if let Some(mm) = self.project.timeline.motion_mut(id) {
+                    mm.base.scale = (scale / 100.0).clamp(0.1, 4.0);
+                }
+                self.rev += 1;
+                self.dirty = true;
+            }
+            ui.add_space(8.0);
+        }
+        // Speed.
+        let speed = self.project.timeline.effects(id).and_then(|fx| fx.iter().find(|e| e.on && e.kind == "speed")).map_or(1.0_f32, |e| e.amount);
+        ui.horizontal(|ui| {
+            row(ui, "Speed");
+            for (label, s) in [("0.5×", 0.5_f32), ("1×", 1.0), ("2×", 2.0), ("4×", 4.0)] {
+                if ui.selectable_label((speed.abs() - s).abs() < 0.03, label).clicked() {
+                    self.set_speed_of(&[id], if speed < 0.0 && s != 1.0 { -s } else { s });
+                }
+            }
+        });
+        ui.add_space(8.0);
+        // Sound.
+        if has_audio {
+            if let Some(snd) = self.project.timeline.sound(id).cloned() {
+                let (mut gain, mut mute) = (snd.gain_db, snd.mute);
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    row(ui, "Volume");
+                    changed |= ui.add(egui::Slider::new(&mut gain, -60.0..=12.0).suffix(" dB").max_decimals(1)).changed();
+                });
+                ui.horizontal(|ui| {
+                    row(ui, "");
+                    changed |= ui.checkbox(&mut mute, "Mute").changed();
+                });
+                if changed {
+                    if let Some(s) = self.project.timeline.sound_mut(id) {
+                        s.gain_db = gain;
+                        s.mute = mute;
+                    }
+                    self.rev += 1;
+                    self.dirty = true;
+                }
+            }
+        }
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new("Everything else is in the Video, Colour, Effects and Audio tabs.").small().color(DIM));
     }
 }
 
@@ -489,13 +578,13 @@ mod tests {
 
     #[test]
     fn a_video_clip_with_sound_gets_video_colour_and_audio() {
-        assert_eq!(tabs_for(Kind::VideoClip, true), vec![Tab::Video, Tab::Colour, Tab::Effects, Tab::Audio]);
+        assert_eq!(tabs_for(Kind::VideoClip, true), vec![Tab::Quick, Tab::Video, Tab::Colour, Tab::Effects, Tab::Audio]);
     }
 
     #[test]
     fn a_silent_video_clip_has_no_audio_tab() {
-        assert_eq!(tabs_for(Kind::VideoClip, false), vec![Tab::Video, Tab::Colour, Tab::Effects]);
-        assert_eq!(tabs_for(Kind::Picture, false), vec![Tab::Video, Tab::Colour, Tab::Effects]);
+        assert_eq!(tabs_for(Kind::VideoClip, false), vec![Tab::Quick, Tab::Video, Tab::Colour, Tab::Effects]);
+        assert_eq!(tabs_for(Kind::Picture, false), vec![Tab::Quick, Tab::Video, Tab::Colour, Tab::Effects]);
     }
 
     #[test]
@@ -518,8 +607,8 @@ mod tests {
     #[test]
     fn a_tab_that_does_not_apply_falls_back_to_the_first() {
         let tabs = tabs_for(Kind::VideoClip, false);
-        assert_eq!(pick_tab(Some(Tab::Audio), &tabs), Some(Tab::Video));
-        assert_eq!(pick_tab(None, &tabs), Some(Tab::Video));
+        assert_eq!(pick_tab(Some(Tab::Audio), &tabs), Some(Tab::Quick));
+        assert_eq!(pick_tab(None, &tabs), Some(Tab::Quick));
         assert_eq!(pick_tab(None, &[]), None);
     }
 

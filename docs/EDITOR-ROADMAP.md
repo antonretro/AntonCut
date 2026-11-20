@@ -33,7 +33,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 ## 5. Clearer screens
 - ✅ **One + button** (above the track names): title, music, your elements and an avatar at the playhead; titles/cards, backgrounds, effects, transitions and elements to choose from; tracks.
 - **Tidier menus** (Edit, Clips, Sections, Sound, AI) with search, and the same right-click groups everywhere.
-- **Inspector "Quick" tab** with the five settings used most.
+- ✅ **Inspector "Quick" tab** (first for video and pictures): size with Fit/Half/Quarter/Centre, speed, volume, mute.
 - ✅ **Readable clips:** short names ("Metroid Dread · 4:12", plain song names).
 - ✅ **Focus layout:** Tab hides the side panels (Window menu too).
 - ✅ No bare ★ in the Inspector header.
