@@ -900,6 +900,33 @@ impl App {
 
     /// The right-click menu: only the items that apply to what was clicked.
     /// Every item calls the same action as the menus and shortcuts.
+    /// "Fill this section with footage from" a pool folder, when `at` is in
+    /// a section.
+    fn fill_section_menu(&mut self, ui: &mut egui::Ui, at: Time) -> bool {
+        let tl = &self.project.timeline;
+        let Some((gid, name)) = tl.groups_in_order().iter().find(|(_, s)| s.start <= at && at < s.end).map(|(g, _)| (g.id, g.name.clone())) else {
+            return false;
+        };
+        let folders = self.video_folders();
+        let mut done = false;
+        let busy = self.broll.job.is_some();
+        ui.add_enabled_ui(!busy && !folders.is_empty(), |ui| {
+            ui.menu_button(format!("Fill \"{name}\" with footage from"), |ui| {
+                ui.set_min_width(220.0);
+                for (f, count) in folders {
+                    if ui.button(format!("{f} ({count})")).on_hover_text("Picks good moments from these videos, about a shot every 3 s, and puts them on V2 over this section, replacing what is there. One undo step.").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.start_broll_fill(gid, &f, &ctx);
+                        ui.close_menu();
+                        done = true;
+                    }
+                }
+            });
+        });
+        ui.separator();
+        done
+    }
+
     /// "Speed & Footage" in a clip's right-click menu: the things done most
     /// often to a clip without opening the Inspector.
     fn speed_footage_menu(&mut self, ui: &mut egui::Ui, id: ClipId, has_video: bool) -> bool {
@@ -1483,6 +1510,7 @@ impl App {
                 }
             }
             MenuTarget::Empty(at) => {
+                done |= self.fill_section_menu(ui, at);
                 if ui.button("Add a marker here").on_hover_text("A marker is also a YouTube chapter").clicked() {
                     self.seek(at);
                     self.add_marker_at_playhead();

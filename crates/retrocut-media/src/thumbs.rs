@@ -46,6 +46,15 @@ pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Op
 /// spread of a tiny grey copy (0-255). A black screen is dark, a blank
 /// menu backdrop or a fade is flat. None when the frame can't be read.
 pub fn frame_level(path: &Path, at_secs: f64) -> Option<(f32, f32)> {
+    let b = frame_gray(path, at_secs)?;
+    let n = b.len() as f32;
+    let mean = b.iter().map(|&v| v as f32).sum::<f32>() / n;
+    let spread = (b.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt();
+    Some((mean, spread))
+}
+
+/// A tiny 64x36 grey copy of the frame at `at_secs` (for judging shots).
+pub fn frame_gray(path: &Path, at_secs: f64) -> Option<Vec<u8>> {
     let (w, h) = (64usize, 36usize);
     let out = command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", at_secs.max(0.0))])
@@ -56,14 +65,7 @@ pub fn frame_level(path: &Path, at_secs: f64) -> Option<(f32, f32)> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    let b = out.stdout;
-    if b.len() != w * h {
-        return None;
-    }
-    let n = b.len() as f32;
-    let mean = b.iter().map(|&v| v as f32).sum::<f32>() / n;
-    let spread = (b.iter().map(|&v| (v as f32 - mean).powi(2)).sum::<f32>() / n).sqrt();
-    Some((mean, spread))
+    (out.stdout.len() == w * h).then_some(out.stdout)
 }
 
 /// [`waveform`], saved to disk the first time: reading a long capture's

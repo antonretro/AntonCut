@@ -48,6 +48,7 @@ struct Server {
 
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
+    ("fill_section", "Fill a section (group_id from list_timeline's sections) with good moments from the videos in a media pool folder (folder: its name as the pool shows it, usually the game's folder on disk, e.g. \"Metroid Dread\"): about a shot every 3 s, quick cuts mixed with holds, picked for brightness, detail and movement (no black, menus or still frames). They go on V2 over the section, replacing what is there; one undo step. Slow: it looks at the footage (about a minute).", &["group_id:number", "folder:string"]),
     ("show_as_4_3", "For an old console game (GameCube, Wii, N64, SNES...) captured stretched to fill 16:9: crops its black border, brings the picture back to its true 4:3 shape filling the height (a copy on the row above), and turns the clip itself into the blurred, zoomed background. One undo step. Returns the copy's clip id.", &["clip_id:number"]),
     ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
     ("new_project", "Start an empty project. Give a path to save it straight away (.acproj).", &["name?:string", "path?:string"]),
@@ -835,6 +836,18 @@ impl Server {
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         match name {
+            "fill_section" => {
+                let gid = a["group_id"].as_u64().ok_or("group_id is needed")?;
+                let folder = a["folder"].as_str().ok_or("folder is needed")?;
+                let (files, need) = crate::broll_fill::fill_job(&self.project, gid, folder).ok_or(format!("no section {gid}, or no video over 30 s in the folder \"{folder}\""))?;
+                let shots = crate::broll_fill::pick_shots(&files, need);
+                if shots.is_empty() {
+                    return Err(format!("no good moments found in \"{folder}\" (all dark, flat or still)"));
+                }
+                let names: Vec<(retrocut_core::MediaId, String, Time)> = self.project.media.iter().map(|m| (m.id, m.name.clone(), m.duration)).collect();
+                let put = self.edit(|t| crate::broll_fill::apply_fill(t, gid, &shots, &names))?;
+                text(json!({ "shots": put, "said": format!("Filled the section with {put} shots from {folder}") }))
+            }
             "show_as_4_3" => {
                 let id = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
                 let job = crate::tracks::game_43_job(&self.project, id).ok_or(format!("no video clip {id}"))?;

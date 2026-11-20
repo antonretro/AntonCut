@@ -26,7 +26,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 ## 4. Easier editing
 - ✅ **Replace shot:** right-click → Speed & Footage → Replace with → a video (by folder); same place and length, then the footage picker opens.
 - ✅ **4:3 game shot in one click:** right-click → Speed & Footage → Show as a 4:3 game (and MCP `show_as_4_3`): border found automatically, true shape, blurred background.
-- **Smart B-roll fill:** pick a section and a game; it fills the section with checked shots at your pacing.
+- ✅ **Smart B-roll fill:** right-click in a section → Fill with footage from → a pool folder (and MCP `fill_section`): about a shot every 3 s, picked for brightness, detail and movement; one undo step. Tested: 34 shots for Dread in 32 s. It can still land on a menu or a stream alert (see below).
 - ✅ **Ripple sections:** already how the main row works: dragging a section's end line in focus mode moves everything after it, with the clips, cards and music attached to it.
 - **Voice drop-in:** drop the recording, and parts are matched to sections by the words (script headings), then Breathing room runs.
 
@@ -40,7 +40,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 
 ## 6. Smarter checks and AI
 - ✅ Check the shots (black or blank moments, slide to a good moment).
-- **Spot menus and results screens** too.
+- **Spot menus and results screens** too. Tried on Nov 20: movement can't tell a map screen from calm gameplay (map 0.33-0.40 of the picture changing, gameplay 0.06-0.73). Needs image recognition (a small local model that knows what a menu looks like).
 - ✅ **Show what changed** after an AI / MCP edit: was already there (`ai_fx.rs` highlights the changed clips; each AI edit is a named undo step).
 - ✅ **MCP batch tool** (many edits, one call, one undo step, all or nothing) and **clear errors for wrong setting names**.
 

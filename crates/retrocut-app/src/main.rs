@@ -24,6 +24,7 @@ mod captions_ui;
 mod capture_ui;
 mod check_ui;
 mod shot_check;
+mod broll_fill;
 mod commands;
 mod cutting_ui;
 mod edit_tools;
@@ -281,6 +282,8 @@ struct App {
     lib_filter: String,
     /// The name typed for a new media pool folder, and a folder being renamed (old, new).
     lib_new_folder: String,
+    /// Smart B-roll fill running in the background (see `broll_fill`).
+    broll: broll_fill::State,
     /// Tab was pressed (taken out of the input in `raw_input_hook`).
     tab_pressed: bool,
     lib_rename: Option<(String, String)>,
@@ -534,6 +537,7 @@ impl App {
             show_timeline: true,
             lib_filter: String::new(),
             lib_new_folder: String::new(),
+            broll: Default::default(),
             tab_pressed: false,
             lib_rename: None,
             lib_grid: true,
@@ -3991,6 +3995,7 @@ impl App {
         }
         self.collect_imports();
         self.collect_proxies();
+        self.poll_broll_fill();
         self.collect_stabilization();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);
