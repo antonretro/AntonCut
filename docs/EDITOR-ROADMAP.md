@@ -2,9 +2,6 @@
 
 Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), in the order it is being built. Each item is built, tested and committed before the next one. ✅ = done, 🔨 = in progress.
 
-## ⚠ First thing next time
-- **Tilt-shift can run forever in an animated graph:** its still mask repeats (`loop=-1`); the test `every_advertised_keyframe_effect_renders_a_real_animated_graph` hung on it. Fix: draw the mask from the clip itself (small, then scaled up) so it ends with the clip; then re-run the playback tests.
-
 ## 1. Smoother
 - ✅ **Decode further ahead at fast cuts:** start the next few shots' decoders early (about 3 s ahead), so 1-3 s cuts don't hitch.
 - **One decoder kept open per file:** read forward through a file instead of starting a fresh FFmpeg and seeking at every cut.
@@ -18,7 +15,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 ## 3. Blur and render effects
 - ✅ Gaussian blur in linear light, float precision, premultiplied, mirrored edges.
 - ✅ **Zoom / radial blur** (was already there).
-- ✅ **Tilt-shift** (sharp band, blurred above and below).
+- ✅ **Tilt-shift** (sharp band, blurred above and below; its mask is drawn from the clip, so it ends with it).
 - ✅ **Frosted glass** (as an effect on a clip).
 - **True lens blur (bokeh):** bright points become soft circles.
 - ✅ **Motion blur** (was already there; sideways).

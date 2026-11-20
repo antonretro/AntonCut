@@ -850,13 +850,19 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         "tilt_shift" => {
             let sigma = 4.0 + a * hf / 45.0;
             let band = 0.16 + (1.0 - a) * 0.12;
+            // The mask is drawn from a small copy of the clip itself (made
+            // black, then white above and below the band), so it ends with
+            // the clip: a still mask repeated forever kept the graph running.
+            let (mw, mh) = (even(wf / 8.0).max(8), even(hf / 8.0).max(8));
             format!(
-                "format=gbrp,split{}{};{}{},format=gbrp{};\
-                 color=c=white:s={w}x{h}:r={}/{},trim=end_frame=1,format=gbrp,\
-                 drawbox=x=0:y=ih*{}:w=iw:h=ih*{}:color=black:t=fill,gblur=sigma={},format=gray,loop=loop=-1:size=1{};\
+                "format=gbrp,split=3{}{}{};{}{},format=gbrp{};\
+                 {}scale={mw}:{mh}:flags=bilinear,format=gray,lut=c0=0,\
+                 drawbox=x=0:y=0:w=iw:h=ih*{}:color=white:t=fill,drawbox=x=0:y=ih*{}:w=iw:h=ih*{}:color=white:t=fill,\
+                 gblur=sigma={},scale={w}:{h}:flags=bilinear{};\
                  {}format=gbrap{};{}{}alphamerge{};{}{}overlay=shortest=1:format=gbrp,eq=saturation={}",
-                l("a"), l("b"), l("b"), gaussian_blur(w, h, sigma), l("g"),
-                fps.0.max(1), fps.1.max(1), n(0.5 - band), n(band * 2.0), n(hf * 0.09), l("m"),
+                l("a"), l("b"), l("c"), l("b"), gaussian_blur(w, h, sigma), l("g"),
+                l("c"), n(0.5 - band), n(0.5 + band), n(0.5 - band),
+                n((hf * 0.09 / 8.0).max(0.5)), l("m"),
                 l("g"), l("ga"), l("ga"), l("m"), l("gm"), l("a"), l("gm"), n(1.0 + 0.3 * a)
             )
         }
