@@ -1658,6 +1658,65 @@ pub fn zoom_offset(offset: f32, anchor_px: f32, old_pps: f32, new_pps: f32) -> f
     ((offset + anchor_px) / old_pps * new_pps - anchor_px).max(0.0)
 }
 
+// ---- clip labels ---------------------------------------------------------------
+
+/// A clip's name as the timeline shows it: the file name without its
+/// extension, a leading date, a trailing take number (_3, 01) or the
+/// "Music Extended" kind of tail; for a video shot, where in the file it
+/// comes from ("Metroid Dread · 4:12"). The full name is in the Inspector.
+pub fn clip_label(name: &str, from: Option<Time>) -> String {
+    let mut s = name.to_string();
+    if let Some((stem, ext)) = s.rsplit_once('.') {
+        if (2..=4).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+            s = stem.to_string();
+        }
+    }
+    // "2023-11-13 Super Mario Odyssey 01" -> "Super Mario Odyssey 01"
+    let bytes: Vec<char> = s.chars().collect();
+    if bytes.len() > 11 && bytes[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == '-' } else { c.is_ascii_digit() }) && bytes[10] == ' ' {
+        s = bytes[11..].iter().collect();
+    }
+    for tail in [" Music Extended", " (Extended)", " [Extended]", " Extended", " OST", " Soundtrack"] {
+        if let Some(i) = s.find(tail) {
+            s = format!("{}{}", &s[..i], &s[i + tail.len()..]);
+        }
+    }
+    // A take number at the end: "Metroid Dread_3", "Smash Ultimate 01".
+    let trimmed = s.trim_end_matches(|c: char| c.is_ascii_digit());
+    // A lone digit after a space is part of the name ("Pikmin 4", "Mario Kart 8").
+    let digits = s.len() - trimmed.len();
+    if digits > 0 && (trimmed.ends_with('_') || (trimmed.ends_with(' ') && digits >= 2)) && trimmed.trim_end_matches(['_', ' ']).len() >= 3 {
+        s = trimmed.trim_end_matches(['_', ' ']).to_string();
+    }
+    let s = s.trim().trim_end_matches(['-', ' ']).to_string();
+    match from {
+        Some(t) => {
+            let secs = t.secs().max(0.0) as u64;
+            let at = if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60) } else { format!("{}:{:02}", secs / 60, secs % 60) };
+            format!("{s} · {at}")
+        }
+        None => s,
+    }
+}
+
+#[cfg(test)]
+mod clip_label_tests {
+    use super::*;
+
+    #[test]
+    fn labels_read_like_the_game_and_the_moment() {
+        let t = Time::from_secs;
+        assert_eq!(clip_label("Metroid Dread_3.mp4", Some(t(252.4))), "Metroid Dread · 4:12");
+        assert_eq!(clip_label("2023-11-13 Super Smash Bros Ultimate 01.mp4", Some(t(75.0))), "Super Smash Bros Ultimate · 1:15");
+        assert_eq!(clip_label("Playing SMB Wonder LIVE.mp4", Some(t(3725.0))), "Playing SMB Wonder LIVE · 1:02:05");
+        assert_eq!(clip_label("Burenia - Metroid Dread Music Extended.mp3", None), "Burenia - Metroid Dread");
+        assert_eq!(clip_label("Pikmin 4 OST - Dandori Practice Theme.mp3", None), "Pikmin 4 - Dandori Practice Theme");
+        assert_eq!(clip_label("Pikmin 4", None), "Pikmin 4");
+        assert_eq!(clip_label("Mario Kart 8 Deluxe_2.mp4", Some(t(5.0))), "Mario Kart 8 Deluxe · 0:05");
+        assert_eq!(clip_label("Card #10 Metroid Dread", None), "Card #10 Metroid Dread");
+    }
+}
+
 // ---- 4:3 game shot -----------------------------------------------------------
 
 /// What `apply_game_43` needs, worked out (border found) before the edit.

@@ -970,7 +970,8 @@ impl App {
                                 if !picture && video && !is_gap {
                                     a1_detach_rects.push((c.id, rect, s.start, c.duration));
                                 }
-                                let clip_label = if is_gap && !picture { "Gap (silence)" } else { &c.name };
+                                let shown = if is_gap { c.name.clone() } else { tracks::clip_label(&c.name, video.then_some(c.source_in)) };
+                                let clip_label = if is_gap && !picture { "Gap (silence)" } else { shown.as_str() };
                                 draw(rect, clip_label, fill, on);
                                 if picture && !c.grade.is_neutral() {
                                     graded(rect);
@@ -1068,7 +1069,7 @@ impl App {
                         let track = tracks::Track::from_lane(lane);
                         // A hidden track's clips are drawn faded: they are left out of the picture.
                         let fill = self.track_fill(track, fill).linear_multiply(if self.track_hidden(track) { 0.35 } else { 0.85 });
-                        draw(rect, &c.name, fill, on);
+                        draw(rect, &tracks::clip_label(&c.name, (video && fill == CLIP_VIDEO).then_some(c.source_in)), fill, on);
                         if self.track_locked(track) {
                             sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
                         }
@@ -1151,7 +1152,7 @@ impl App {
                         let picture_track = tracks::Track::Connected(tracks::shown_lane(c.lane, true));
                         let row_track = tracks::Track::Connected(row);
                         let own = if self.project.tracks.get(&picture_track.short_name()).is_some_and(|s| s.colour.is_some()) { picture_track } else { row_track };
-                        draw(rect, &c.name, self.track_fill(own, CLIP_AUDIO).linear_multiply(0.85), on);
+                        draw(rect, &tracks::clip_label(&c.name, None), self.track_fill(own, CLIP_AUDIO).linear_multiply(0.85), on);
                         if self.track_locked(picture_track) {
                             sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
                         }
