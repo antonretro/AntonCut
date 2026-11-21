@@ -29,6 +29,7 @@ pub mod tracking;
 pub mod multicam;
 pub mod split_screen;
 pub mod shorts;
+pub mod beats;
 pub mod transitions;
 
 pub use captions::{CaptionAnim, CaptionOptions, CaptionRules, CaptionStyle, CustomLook, Word};

@@ -25,7 +25,7 @@ without any model that isn't there (like menu spotting does now).
 | 1 | CLIP text encoder (clip-vit-base-patch32, quantized ONNX) | ~64 MB | pack (with the image model already downloaded) | **Search footage by describing it** ("coaster loop", "boss fight"); match B-roll to what each script line says; tag clips in the library |
 | 2 | Silero VAD | ~2 MB | built in | Exact speech detection: tighter voice cuts, silence removal, better ducking |
 | 3 | DeepFilterNet | ~10 MB | built in | Voice noise and echo removal, better than ffmpeg's afftdn |
-| 4 | Beat tracking (beat_this small, or a DSP tracker) | small | built in | Beat markers on music, and a "cut to the beat" button (the trailer's beats were worked out by hand) |
+| 4 ✅ | Beat tracking: a DSP tracker in `retrocut-core/src/beats.rs` (onsets, tempo, Ellis dynamic programming, bars), no model needed. Checked on "Sunny Day Park" against its MIDI: 139.9 BPM (true 140), beats within ~20 ms | none | built in | Beat markers on music, and a "cut to the beat" button (the trailer's beats were worked out by hand) |
 | 5 | YAMNet (sound events) | ~4 MB | built in | Hears laughs, cheers, explosions, crashes: better moments for Make a Short and highlights |
 | 6 | Demucs (htdemucs) | ~80 MB | pack | Separate voice from game music: remove game music under commentary, or keep only music |
 | 7 | RIFE (frame interpolation) | ~10 MB | built in | Smooth slow motion from 60 fps, smoother speed ramps |

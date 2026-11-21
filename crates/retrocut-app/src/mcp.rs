@@ -85,6 +85,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("sync_by_sound", "Multicam: line clips up by their sound. clip_ids[0] stays where it is (usually the main track clip); the others (overlay clips: a face cam, a second recording, an external mic) slide so their sound matches it. Searches 5 minutes either way of where each sits. One undo step. Returns how far each moved and how sure the match is (0..1).", &["clip_ids:numbers"]),
     ("switch_angle", "Multicam: from `at` (seconds on the timeline) show angle `angle`: 1 = the main track, 2 = the lowest overlay video clip on screen there, 3 the next ... (hold opacity keyframes on the overlay angles, nothing is cut).", &["at:number", "angle:number"]),
     ("split_screen", "Split screen: several pieces of gameplay on screen at once, each filling its part. The pieces are the main track clip (clip_id, or the main clip under it) and the video clips stacked above it on overlay rows, lowest first; missing pieces are copies of the main clip from later in its footage (new overlay rows, sound muted). layout: 2 (side by side), 2v (stacked), 3 (columns), 1+2 (one big, two small), 4 (2x2). gap: thin black lines between them (default true). One undo step.", &["clip_id:number", "layout:string", "gap?:boolean"]),
+    ("music_beats", "The tempo, beats and bars of a sound clip (a song), on the timeline: bpm, beat times in seconds, and the times bars start. For cutting on the beat.", &["clip_id:number"]),
+    ("cut_to_beat", "Cut to the beat: move the cuts between these main track clips (in order; the last one's end stays) onto the nearest beat of the music, within half a beat, keeping each clip at least 0.4 s. music_clip_id: the song (default: the sound-only clip under them). Later clips move with it. One undo step.", &["clip_ids:numbers", "music_clip_id?:number"]),
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; stretch makes the height that many times the width's scale (e.g. 1.333 with scale 0.75 turns a picture squashed to 16:9 back into 4:3); rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "stretch?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
@@ -922,6 +924,24 @@ impl Server {
                 let copies = split.copies();
                 let placed = self.edit(|t| split.apply(t))?;
                 text(json!({ "pieces": placed, "copies_made": copies, "said": format!("Split screen with {placed} pieces ({copies} copied)") }))
+            }
+            "music_beats" => {
+                let id = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let b = crate::beats_ui::clip_beats(&self.project, id).ok_or("no steady beat found in that clip (or it has no sound)")?;
+                let bars: Vec<f64> = b.bars.iter().filter_map(|i| b.beats.get(*i).copied()).collect();
+                text(json!({ "bpm": (b.bpm * 10.0).round() / 10.0, "beats": b.beats.iter().map(|t| (t * 1000.0).round() / 1000.0).collect::<Vec<_>>(), "bars": bars.iter().map(|t| (t * 1000.0).round() / 1000.0).collect::<Vec<_>>() }))
+            }
+            "cut_to_beat" => {
+                let ids: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` is required")?.iter().filter_map(Value::as_u64).collect();
+                let spans: Vec<(f64, f64)> = ids.iter().filter_map(|id| self.project.timeline.span_of(*id).ok().map(|s| (s.start.secs(), s.end.secs()))).collect();
+                let (lo, hi) = (spans.iter().map(|s| s.0).fold(f64::MAX, f64::min), spans.iter().map(|s| s.1).fold(0.0, f64::max));
+                let music = match a["music_clip_id"].as_u64() {
+                    Some(m) => m,
+                    None => crate::beats_ui::music_under(&self.project, lo, hi).ok_or("no music under those clips")?,
+                };
+                let b = crate::beats_ui::clip_beats(&self.project, music).ok_or("no steady beat found in the music")?;
+                let n = self.edit(|t| t.cut_to_beats(&ids, &b.beats, 0.4))?;
+                text(json!({ "moved": n, "bpm": b.bpm, "said": format!("Moved {n} cut(s) onto the beat ({:.0} BPM)", b.bpm) }))
             }
             "ease_keyframes" => {
                 let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();

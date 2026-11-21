@@ -66,6 +66,7 @@ mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
 mod shorts_ui;
+mod beats_ui;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;

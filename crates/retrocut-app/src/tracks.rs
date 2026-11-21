@@ -981,6 +981,14 @@ impl App {
                     }
                 });
                 if ui
+                    .button("Cut to the beat")
+                    .on_hover_text("Move the cuts between the selected main track clips (or all of them) onto the beats of the music under them")
+                    .clicked()
+                {
+                    self.cut_selection_to_beat();
+                    done = true;
+                }
+                if ui
                     .button("Make a Short")
                     .on_hover_text("The liveliest 45 s of this clip (found by its sound), as a new 9:16 project in its own tab, the picture filling the tall frame, captions on if it's transcribed. This project stays as it is.")
                     .clicked()

@@ -26,6 +26,10 @@ impl App {
                 self.toggle_cams();
                 ui.close_menu();
             }
+            if ui.button("Cut to the beat").on_hover_text("Move the cuts between the selected main track clips (or all of them) onto the beats of the music under them").clicked() {
+                self.cut_selection_to_beat();
+                ui.close_menu();
+            }
             if ui.button("Freeze frame at the playhead   F").clicked() {
                 self.freeze_frame_at_playhead(2.0);
                 ui.close_menu();

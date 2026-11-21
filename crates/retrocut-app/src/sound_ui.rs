@@ -529,24 +529,19 @@ One undo step; every setting stays on this page to change.")
         ui.add_space(6.0);
         let has_beat_markers = self.project.timeline.markers.iter().any(|m| m.name.starts_with("Beat "));
         ui.horizontal_wrapped(|ui| {
-            if ui.button("🥁 Auto-Detect Beats → Add Markers")
-                .on_hover_text("Scans this audio clip's waveform peaks for beats/transients and places snapping markers along the timeline")
+            if ui
+                .button("Mark the bars")
+                .on_hover_text("Finds the song's tempo and beats and puts a marker on every bar. Clips and cuts snap to them.")
                 .clicked()
             {
-                let beats = self.detect_clip_beats(id);
-                let count = beats.len();
-                if count > 0 {
-                    let existing = self.project.timeline.markers.iter().filter(|m| m.name.starts_with("Beat ")).count();
-                    self.edit(&format!("Added {count} beat markers"), |t| {
-                        for (i, bt) in beats.iter().enumerate() {
-                            t.add_marker(*bt, &format!("Beat {}", existing + i + 1), 2);
-                        }
-                        Ok(())
-                    });
-                    self.status = format!("Added {count} beat markers — clips and cuts will snap to them!");
-                } else {
-                    self.status = "No clear beats found in this clip.".into();
-                }
+                self.mark_bars(id);
+            }
+            if ui
+                .button("✂ Cut to the beat")
+                .on_hover_text("Moves the cuts between the selected main track clips (or all of them) onto this music's beats")
+                .clicked()
+            {
+                self.cut_selection_to_beat();
             }
             if ui.add_enabled(has_beat_markers, egui::Button::new("🧹 Clear Beats"))
                 .on_hover_text("Remove all auto-detected Beat markers from the timeline")
@@ -574,71 +569,6 @@ One undo step; every setting stays on this page to change.")
                 }
             });
         }
-    }
-
-    /// Detect beat/transient timeline timestamps for a clip using its cached
-    /// waveform peaks (or a clean 1.0s rhythmic grid fallback while still loading).
-    fn detect_clip_beats(&self, id: ClipId) -> Vec<Time> {
-        let tl = &self.project.timeline;
-        let info = tl
-            .clips
-            .iter()
-            .find(|c| c.id == id)
-            .and_then(|c| tl.span_of(id).ok().map(|sp| (c.media, sp.start, c.source_in, c.duration)))
-            .or_else(|| {
-                tl.connected
-                    .iter()
-                    .find(|c| c.id == id)
-                    .and_then(|c| tl.connected_start(c).map(|st| (c.media, st, c.source_in, c.duration)))
-            });
-        let Some((media_id, tl_start, source_in, duration)) = info else {
-            return Vec::new();
-        };
-        let dur_s = duration.secs().max(0.0);
-        if dur_s < 0.2 {
-            return Vec::new();
-        }
-        let media_dur_s = self.project.media(media_id).map_or(dur_s, |m| m.duration.secs()).max(0.1);
-        let mut beats = Vec::new();
-        if let Some(peaks) = self.waves.get(&media_id).filter(|p| !p.is_empty()) {
-            let n = peaks.len();
-            let start_frac = (source_in.secs() / media_dur_s).clamp(0.0, 1.0);
-            let end_frac = ((source_in.secs() + dur_s) / media_dur_s).clamp(start_frac, 1.0);
-            let i0 = ((start_frac * n as f64).floor() as usize).min(n - 1);
-            let i1 = ((end_frac * n as f64).ceil() as usize).clamp(i0 + 1, n);
-            let span_bins = (i1 - i0).max(1);
-            let half_win = ((0.35 / dur_s) * span_bins as f64).round().clamp(2.0, 12.0) as usize;
-            let mut last_beat_s = -1.0_f64;
-            for i in i0..i1 {
-                let p = peaks[i];
-                if p <= 0.14 {
-                    continue;
-                }
-                let prev = i.checked_sub(1).map_or(0.0, |j| peaks[j]);
-                let next = peaks.get(i + 1).copied().unwrap_or(0.0);
-                if p < prev || p < next {
-                    continue;
-                }
-                let w0 = i.saturating_sub(half_win).max(i0);
-                let w1 = (i + half_win + 1).min(i1);
-                let avg = peaks[w0..w1].iter().copied().sum::<f32>() / (w1 - w0).max(1) as f32;
-                if p > avg * 1.35 {
-                    let local_s = ((i - i0) as f64 / span_bins as f64) * dur_s;
-                    if last_beat_s < 0.0 || (local_s - last_beat_s) >= 0.38 {
-                        beats.push(tl_start + Time::from_secs(local_s));
-                        last_beat_s = local_s;
-                    }
-                }
-            }
-        }
-        if beats.is_empty() {
-            let mut t = 0.0_f64;
-            while t < dur_s - 0.15 {
-                beats.push(tl_start + Time::from_secs(t));
-                t += 1.0;
-            }
-        }
-        beats
     }
 }
 
