@@ -84,6 +84,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("track_point", "Motion tracking: follow one point of a video clip from `from` (seconds from the clip's start) to the clip's end, then make something move with it as keyframes. x / y: the point, as shares of the clip's own picture (0..1 from the left / top); pick a sharp detail (a corner, a letter), not a plain area. follow: \"new_title\" (a title placed at the point), \"title:<id>\" or \"clip:<id>\" (an overlay clip). One undo step. Returns how long it was followed and how many frames were lost.", &["clip_id:number", "from:number", "x:number", "y:number", "follow:string"]),
     ("sync_by_sound", "Multicam: line clips up by their sound. clip_ids[0] stays where it is (usually the main track clip); the others (overlay clips: a face cam, a second recording, an external mic) slide so their sound matches it. Searches 5 minutes either way of where each sits. One undo step. Returns how far each moved and how sure the match is (0..1).", &["clip_ids:numbers"]),
     ("switch_angle", "Multicam: from `at` (seconds on the timeline) show angle `angle`: 1 = the main track, 2 = the lowest overlay video clip on screen there, 3 the next ... (hold opacity keyframes on the overlay angles, nothing is cut).", &["at:number", "angle:number"]),
+    ("split_screen", "Split screen: several pieces of gameplay on screen at once, each filling its part. The pieces are the main track clip (clip_id, or the main clip under it) and the video clips stacked above it on overlay rows, lowest first; missing pieces are copies of the main clip from later in its footage (new overlay rows, sound muted). layout: 2 (side by side), 2v (stacked), 3 (columns), 1+2 (one big, two small), 4 (2x2). gap: thin black lines between them (default true). One undo step.", &["clip_id:number", "layout:string", "gap?:boolean"]),
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; stretch makes the height that many times the width's scale (e.g. 1.333 with scale 0.75 turns a picture squashed to 16:9 back into 4:3); rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "stretch?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
@@ -911,6 +912,16 @@ impl Server {
                 let keyed = self.edit(|t| t.switch_angle(&list, at, n)).map_err(|e| format!("{e} (angles here: 1 to {})", angles.len() + 1))?;
                 let name = if n == 1 { "the main track".to_string() } else { angles[n - 2].3.clone() };
                 text(json!({ "keyed": keyed, "said": format!("Angle {n} ({name}) from {:.2} s", at.secs()) }))
+            }
+            "split_screen" => {
+                let id = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let name = a["layout"].as_str().ok_or("layout is needed")?;
+                let layout = retrocut_core::split_screen::Layout::from_name(name).ok_or(format!("unknown layout {name} (2, 2v, 3, 1+2, 4)"))?;
+                let gap = if a["gap"].as_bool() == Some(false) { 0.0 } else { crate::split_screen_ui::GAP };
+                let split = crate::split_screen_ui::plan(&self.project, id, layout, gap)?;
+                let copies = split.copies();
+                let placed = self.edit(|t| split.apply(t))?;
+                text(json!({ "pieces": placed, "copies_made": copies, "said": format!("Split screen with {placed} pieces ({copies} copied)") }))
             }
             "ease_keyframes" => {
                 let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();

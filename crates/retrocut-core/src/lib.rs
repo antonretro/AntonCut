@@ -27,6 +27,7 @@ pub mod voice_drop;
 pub mod ease_keys;
 pub mod tracking;
 pub mod multicam;
+pub mod split_screen;
 pub mod transitions;
 
 pub use captions::{CaptionAnim, CaptionOptions, CaptionRules, CaptionStyle, CustomLook, Word};

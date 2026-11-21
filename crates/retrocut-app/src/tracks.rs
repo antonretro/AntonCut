@@ -980,6 +980,15 @@ impl App {
                         });
                     }
                 });
+                ui.menu_button("Split screen", |ui| {
+                    ui.label(egui::RichText::new("This clip and the video stacked above it, side by side. Missing pieces are copied from later in this footage.").small().color(crate::DIM));
+                    for (layout, name, _) in retrocut_core::split_screen::Layout::ALL {
+                        if ui.button(name).clicked() {
+                            self.make_split_screen(id, layout);
+                            ui.close_menu();
+                        }
+                    }
+                });
                 if ui
                     .button("Track a point…")
                     .on_hover_text("Follow one point of this clip (a car, a face, a sign) from the playhead on, then make a title or an overlay move with it. Click the point in the viewer.")

@@ -63,6 +63,7 @@ mod crash_recovery;
 mod timeline_marks;
 mod tracking_ui;
 mod multicam_ui;
+mod split_screen_ui;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
