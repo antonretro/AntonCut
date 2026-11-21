@@ -16,6 +16,9 @@ Where things stand on 2026-11-21:
   heavy_fps timing tool on my Top 10 project and writing the "before"
   table into the plan, then build phase 1, measure "after", commit, push.
   Exports must not change.
+- First, a quick bug: slow zooms on still pictures wobble (see the top of
+  docs/gpu-preview-plan.md). Fix it, then re-export the Fix a Theme Park
+  trailer.
 - Also still open: a hardening pass (play and edit my real projects hard
   to shake out rare bugs).
 - My Top 10 project: C:\Users\Anthony\Documents\Codex\2026-11-18\

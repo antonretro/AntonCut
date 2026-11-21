@@ -26,6 +26,21 @@ and gets committed when it is measured and checked.
     decodes the layer under it and the clip separately and draws both with
     egui (textured quads, so the GPU stacks them).
 
+## First: fix the wobbly zoom on stills (found Nov 21)
+
+The Fix a Theme Park trailer's end card (a 1920x1080 PNG with the "Ken Burns
+zoom" motion preset) wobbles like an old PlayStation game in the export:
+measured on the logo's edge, it moves back and forth by 1-8 px from frame to
+frame (270 of 359 frames jump more than 0.6 px; a smooth slow zoom moves a
+fraction of a pixel, always the same way). Likely the per-frame scale and
+place being rounded to whole (even) pixels for a still on the main track,
+so size and position snap separately. 0.3.2 fixed this for some paths
+("Slow zooms grow smoothly instead of in 2-pixel steps"); find which path a
+still with motion takes and make it subpixel (e.g. scale once to a larger
+size, then crop/scale with the zoom kept in fractions). Check with the same
+measurement on `Videos\Fix a Theme Park Trailer.mp4` from 30 s, then
+re-export the trailer.
+
 ## Measure first (start of phase 1)
 
 `crates/retrocut-playback/examples/heavy_fps.rs` times the current path on a
