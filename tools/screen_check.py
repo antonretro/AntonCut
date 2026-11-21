@@ -52,9 +52,18 @@ PIXEL = 40
 MAX_PIXELS = 120
 
 
-def ignored(h, w):
+# Parts of one screen that change by themselves (boxes in 1280x800 pixels).
+MASKS = {
+    "ship": [(520, 560, 760, 592)],  # "Space: needs about .. GB, .. GB free."
+}
+
+
+def ignored(h, w, name=""):
     """Mask of the corners that change on every build."""
     m = np.zeros((h, w), bool)
+    for x0, y0, x1, y1 in MASKS.get(name, []):
+        k = w / 1280
+        m[int(y0 * k):int(y1 * k), int(x0 * k):int(x1 * k)] = True
     sx, sy = w / 1600, h / 1000
     m[int(950 * sy):, int(1200 * sx):] = True  # version, build time, opened-in-ms
     m[int(760 * sy):int(950 * sy), int(1150 * sx):] = True  # toasts
@@ -73,12 +82,12 @@ def take(exe, name, args):
     return out, None
 
 
-def compare(good, new, diff_out):
+def compare(good, new, diff_out, name=""):
     a = np.asarray(Image.open(good).convert("RGB")).astype(np.int16)
     b = np.asarray(Image.open(new).convert("RGB")).astype(np.int16)
     if a.shape != b.shape:
         return a.shape[0] * a.shape[1], None
-    changed = (np.abs(a - b).max(axis=2) > PIXEL) & ~ignored(*a.shape[:2])
+    changed = (np.abs(a - b).max(axis=2) > PIXEL) & ~ignored(*a.shape[:2], name)
     count = int(changed.sum())
     box = None
     if count > MAX_PIXELS:
@@ -116,7 +125,7 @@ def main():
             shutil.copyfile(new, good)
             print(f"  kept  {name}")
             continue
-        count, box = compare(good, new, os.path.join(RUN, name + "-diff.png"))
+        count, box = compare(good, new, os.path.join(RUN, name + "-diff.png"), name)
         if count > MAX_PIXELS:
             print(f"  DIFF  {name}: {count} pixels changed, within {box} (see last-run/{name}-diff.png)")
             failed.append(name)

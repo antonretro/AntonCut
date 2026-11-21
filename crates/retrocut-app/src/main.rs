@@ -61,6 +61,7 @@ mod title_shadow;
 mod titles_ui;
 mod crash_recovery;
 mod timeline_marks;
+mod tracking_ui;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
@@ -409,6 +410,8 @@ struct App {
     tabs: tabs::State,
     /// The "where you were" note for crash recovery (`crash_recovery.rs`).
     crash: crash_recovery::State,
+    /// Motion tracking (`tracking_ui.rs`).
+    trk: tracking_ui::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -625,6 +628,7 @@ impl App {
             splash_steps: splash_steps(),
             tabs: Default::default(),
             crash: Default::default(),
+            trk: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
@@ -2109,6 +2113,8 @@ impl App {
         self.poll_broll_fill();
         self.tend_render_cache();
         self.tend_crash_note();
+        self.collect_tracking();
+        self.tracking_window(ctx);
         self.collect_stabilization();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);

@@ -81,6 +81,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("remove_effect", "Remove an effect from a video clip (by effect id/name, index, or all=true to clear all effects on that clip).", &["clip_id:number", "effect?:string", "index?:number", "all?:boolean"]),
     ("set_sound", "One or more clips' sound (storyline or connected): pass clip_id, clip_ids (array), or all=true. volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
     ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo. master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
+    ("track_point", "Motion tracking: follow one point of a video clip from `from` (seconds from the clip's start) to the clip's end, then make something move with it as keyframes. x / y: the point, as shares of the clip's own picture (0..1 from the left / top); pick a sharp detail (a corner, a letter), not a plain area. follow: \"new_title\" (a title placed at the point), \"title:<id>\" or \"clip:<id>\" (an overlay clip). One undo step. Returns how long it was followed and how many frames were lost.", &["clip_id:number", "from:number", "x:number", "y:number", "follow:string"]),
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; stretch makes the height that many times the width's scale (e.g. 1.333 with scale 0.75 turns a picture squashed to 16:9 back into 4:3); rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "stretch?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
@@ -851,6 +852,26 @@ impl Server {
                 let placed: Vec<String> = done.placed.iter().map(|(h, _)| h.clone()).collect();
                 text(json!({ "placed": placed, "no_section_for": done.no_section, "already_had_voice": done.had_voice,
                     "said": format!("Put {} part(s) of the recording in their sections and fitted them", placed.len()) }))
+            }
+            "track_point" => {
+                let clip = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let from = a["from"].as_f64().ok_or("from is needed")?;
+                let (x, y) = (a["x"].as_f64().ok_or("x is needed")? as f32, a["y"].as_f64().ok_or("y is needed")? as f32);
+                let follower = match a["follow"].as_str().unwrap_or("new_title") {
+                    "new_title" => crate::tracking_ui::Follower::NewTitle,
+                    f if f.starts_with("title:") => crate::tracking_ui::Follower::Title(f[6..].parse().map_err(|_| "follow: title:<id>")?),
+                    f if f.starts_with("clip:") => crate::tracking_ui::Follower::Clip(f[5..].parse().map_err(|_| "follow: clip:<id>")?),
+                    _ => return Err("follow is new_title, title:<id> or clip:<id>".into()),
+                };
+                let (start, _) = crate::tracking_ui::span(&self.project, clip).ok_or("no such clip")?;
+                let track = crate::tracking_ui::track_blocking(&self.project, clip, start + Time::from_secs(from.max(0.0)), [x, y])?;
+                let plan = crate::tracking_ui::plan_follow(&self.project, &track, follower)?;
+                let keys = plan.keys();
+                let made = self.edit(|t| plan.apply(t))?;
+                let (frames, lost) = (track.points.len(), track.points.iter().filter(|p| p.lost).count());
+                let secs = frames as f64 / crate::tracking_ui::FPS;
+                text(json!({ "seconds": secs, "frames": frames, "lost_frames": lost, "keyframes": keys, "title_id": made,
+                    "said": format!("Followed the point for {secs:.1} s ({lost} frames lost); {keys} keyframes") }))
             }
             "ease_keyframes" => {
                 let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();

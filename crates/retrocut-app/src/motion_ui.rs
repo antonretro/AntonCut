@@ -91,7 +91,7 @@ impl App {
     }
 
     /// The source picture's size, for drawing its box.
-    fn source_size(&self, id: ClipId) -> (u32, u32) {
+    pub(crate) fn source_size(&self, id: ClipId) -> (u32, u32) {
         let tl = &self.project.timeline;
         let media = tl.clips.iter().find(|c| c.id == id).map(|c| c.media).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.media));
         media.and_then(|m| self.project.media(m)).map_or((16, 9), |m| (m.width.max(1), m.height.max(1)))
@@ -135,7 +135,7 @@ impl App {
 
     /// The box the clip's picture fills in the viewer, at the playhead:
     /// (centre, half size before turning, angle in radians).
-    fn motion_box(&self, id: ClipId, canvas: Rect) -> Option<(Pos2, Vec2, f32, Transform)> {
+    pub(crate) fn motion_box(&self, id: ClipId, canvas: Rect) -> Option<(Pos2, Vec2, f32, Transform)> {
         let (start, _) = self.clip_span(id)?;
         let m = self.project.timeline.motion(id)?;
         let t = m.at((self.playhead - start).secs());

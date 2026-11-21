@@ -65,6 +65,7 @@ impl App {
                 self.page = page;
             }
         }
+        let track_pick = flag("--track-pick");
         let setup = flag("--setup");
         let tour = flag("--tour");
         let home = flag("--home");
@@ -96,6 +97,13 @@ impl App {
         }
         if setup {
             self.h.setup = Some(0);
+        }
+        // Dev flag: wait for a click on a point to track in the first clip.
+        if track_pick {
+            if let Some(id) = self.project.timeline.clips.first().map(|c| c.id) {
+                self.page = Page::Edit;
+                self.start_track_pick(id);
+            }
         }
         if tour {
             self.start_tour();

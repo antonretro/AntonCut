@@ -63,7 +63,7 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 - 🔨 **Refactor** of the big files (docs/refactor-plan.md).
 
 ## 3. Pro tools
-- **Motion tracking:** pick a point on a clip; a title, blur or clip follows it (as motion keyframes you can still edit).
+- ✅ **Motion tracking:** right-click a clip > Speed & Footage > **Track a point…**, click the point in the viewer; it is followed from the playhead to the clip's end in the background (green path over the viewer, Esc stops), then a title or overlay clip on screen then, or a new title at the point, follows it as keyframes you can still edit. Weighted pattern matching with look-ahead; finds the point again after it is covered. Tested on a moving picture: typically 3 px off at 1280x720. AI tool `track_point`. (Not yet: a blur box that follows, e.g. to hide a name.)
 - ✅ **Keyframe ease:** the curve editor was already there (Motion › Animation: pick "Custom curve" on a keyframe and drag its two handles). New: the **Ease button** (Anthony, Nov 21): click keyframe diamonds on the timeline (Ctrl/Shift+click for more), press **Ease** on the toolbar or **E**, and they get **Smooth** (a soft start and soft landing, now the first ease preset). With none picked it smooths every keyframe on the selected clips. Also in the diamond's right-click menu, on the Motion page's keyframe sheet, and as the AI tool `ease_keyframes`.
 - **Audio per track:** EQ (low/mid/high) and a compressor on each mixer strip.
 - **Multicam:** game footage and face cam lined up by their sound; switch angle with 1/2/3 while it plays.

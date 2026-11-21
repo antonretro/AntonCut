@@ -981,6 +981,14 @@ impl App {
                     }
                 });
                 if ui
+                    .button("Track a point…")
+                    .on_hover_text("Follow one point of this clip (a car, a face, a sign) from the playhead on, then make a title or an overlay move with it. Click the point in the viewer.")
+                    .clicked()
+                {
+                    self.start_track_pick(id);
+                    done = true;
+                }
+                if ui
                     .button("Show as a 4:3 game (true shape on blur)")
                     .on_hover_text("For an old console captured stretched to 16:9 (GameCube, Wii, N64, SNES...): crops the black border, brings the picture back to 4:3, and fills the sides with the same footage blurred. One undo step.")
                     .clicked()

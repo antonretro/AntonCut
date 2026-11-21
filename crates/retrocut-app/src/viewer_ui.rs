@@ -176,6 +176,8 @@ impl App {
             _ => self.titles_on_canvas(ui, canvas),
         }
         self.draw_captions(&p, canvas);
+        // Motion tracking: picking the point, and its path.
+        self.tracking_on_canvas(ui, canvas);
         // A caption style from the Captions tab, dropped on the picture.
         let drop = ui.interact(canvas, egui::Id::new("viewer-caption-drop"), Sense::hover());
         if drop.dnd_hover_payload::<captions_ui::StyleDrag>().is_some() {
