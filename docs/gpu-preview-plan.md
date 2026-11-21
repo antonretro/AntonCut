@@ -41,6 +41,39 @@ size, then crop/scale with the zoom kept in fractions). Check with the same
 measurement on `Videos\Fix a Theme Park Trailer.mp4` from 30 s, then
 re-export the trailer.
 
+**What was found on Nov 22 (morning):**
+- The right measurement is patch tracking, not one row's edges (a zoom slides
+  letters across a row by itself): `scratchpad/trailer/wobble.py` style,
+  following 8 detailed patches by normalised cross-correlation to a tenth of
+  a pixel. Checked on a mathematically perfect zoom of the same logo
+  (rendered in Python, bicubic affine, same x264 encode): 0.01-0.10 px
+  frame-to-frame change, no direction flips. The trailer's end card:
+  0.47-0.96 px, direction flips on about half the frames. So the shimmer is
+  real.
+- Cause: the slow-zoom path in `decode.rs` (`overlay_chain`, the `ss > 1`
+  branch) draws at 2x for big canvases (4x only up to 1400 px), so sizes step
+  in half pixels; centring rounds again; and `overlay` places the canvas at
+  whole pixels (it truncates). The roundings fight each other.
+- Tried and ruled out (all ffmpeg 9.0):
+  - `perspective` with eval=frame: its `in` counter never advances, so it
+    can't animate (tested with a moving bar: no movement).
+  - `libplacebo` crop_x/pos_x: per-frame, but rounds to whole pixels.
+  - `geq` with interpolation=bilinear and T: perfectly smooth (0.02 px), but
+    about 0.07x real time even on a simple formula, and far slower with the
+    motion's piecewise formula (the trailer export went from 63 s to over
+    10 min). Not usable.
+  - Drawing at 8x: smooth enough, but ~500 MB a frame at 1080p.
+- **Fix to build:** draw slow motion on a *still picture* in Rust, not ffmpeg:
+  for each frame, an exact affine resample (separable bicubic, premultiplied,
+  rayon across rows) of the picture into the canvas, with the fraction of
+  the position included; write the frames as a lossless intermediate
+  (FFV1/qtrle with alpha) named by a hash of picture + motion + size + fps,
+  and use that file as the overlay source with the motion already applied
+  (overlay at the whole-pixel position). Stills are the common case
+  (logos, photos, Ken Burns on screenshots). For slow zooms on *video*, the
+  GPU preview (phase 1) draws them exactly in the viewer; for the export,
+  look at decoding at 2x and the same Rust resample, measured before adopting.
+
 Also test a slow zoom and a slow move (pan) on a **video** clip, on the main
 track and on an overlay row, in the export and in the viewer, with the same
 measurement: fix every path that steps or wobbles, and add a test that fails
