@@ -59,6 +59,7 @@ mod user_scripts;
 mod sections;
 mod title_shadow;
 mod titles_ui;
+mod timeline_marks;
 mod timeline_ui;
 mod transitions_ui;
 mod updates;
