@@ -262,7 +262,12 @@ fn whole_fades(m: &retrocut_core::motion::Motion, offset: f64) -> Option<String>
         if a == b {
             continue;
         }
-        let (start, len) = (w[0].at.secs() - offset, (w[1].at.secs() - w[0].at.secs()).max(0.001));
+        // A hold stays put, then changes at once at the next keyframe.
+        let (start, len) = if w[0].ease == retrocut_core::Ease::Hold {
+            (w[1].at.secs() - offset - 0.001, 0.001)
+        } else {
+            (w[0].at.secs() - offset, (w[1].at.secs() - w[0].at.secs()).max(0.001))
+        };
         // The segment starts after this fade ended: in, nothing to do; out,
         // hidden from the start.
         if start + len <= 0.0 {
@@ -270,7 +275,9 @@ fn whole_fades(m: &retrocut_core::motion::Motion, offset: f64) -> Option<String>
                 faded_in = true;
             } else {
                 faded_out = true;
-                out += ",fade=t=out:st=0:d=0.001:alpha=1";
+                // Hidden from the very first frame (a fade starting at 0
+                // still shows frame 0 whole).
+                out += ",colorchannelmixer=aa=0";
             }
             continue;
         }
@@ -1077,6 +1084,18 @@ mod tests {
         // Part-way through a fade, or a partial opacity: the exact formula.
         assert!(super::whole_fades(&m, 0.1).is_none());
         assert!(super::whole_fades(&keys(&[(0.0, 1.0, 0.0), (0.5, 1.0, 0.6)]), 0.0).is_none());
+        // Faded out before the segment starts: hidden from its first frame
+        // (a fade starting at 0 would still show frame 0).
+        let f = super::whole_fades(&m, 3.0).unwrap();
+        assert_eq!(f, ",colorchannelmixer=aa=0");
+    }
+
+    #[test]
+    fn hold_keyframes_cut_at_once_at_the_next_key() {
+        let mut m = keys(&[(3.5, 1.0, 0.0), (8.5, 1.0, 1.0), (13.5, 1.0, 0.0)]);
+        m.keys.iter_mut().for_each(|k| k.ease = retrocut_core::Ease::Hold);
+        let f = super::whole_fades(&m, 0.0).unwrap();
+        assert!(f.contains("fade=t=in:st=8.4990:d=0.0010") && f.contains("fade=t=out:st=13.4990:d=0.0010"), "{f}");
     }
 
     /// A picture that pops in from small and grows, with a drop shadow, as

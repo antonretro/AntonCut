@@ -321,7 +321,7 @@ impl App {
         tl.clip(span.id).filter(|c| has_video(c.media)).map(|c| c.id)
     }
 
-    fn clip_name(&self, id: ClipId) -> String {
+    pub(crate) fn clip_name(&self, id: ClipId) -> String {
         let tl = &self.project.timeline;
         tl.clips.iter().find(|c| c.id == id).map(|c| c.name.clone()).or_else(|| tl.connected.iter().find(|c| c.id == id).map(|c| c.name.clone())).unwrap_or_default()
     }

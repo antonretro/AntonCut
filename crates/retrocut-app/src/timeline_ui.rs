@@ -122,6 +122,11 @@ impl App {
                 {
                     self.ease_keyframes();
                 }
+                // Multicam is turned on from the Timeline menu; while on, it
+                // shows here, lit, to turn it off.
+                if self.cams.on && tool_text(ui, "Cams 1-9", true).on_hover_text("Multicam is on: keys 1-9 switch angle at the playhead. Click to turn it off.").clicked() {
+                    self.toggle_cams();
+                }
                 let cuts = self.project.timeline.clips.len() > 1;
                 if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T) at the selected clip's ends or the cut nearest the playhead", cuts, false) {
                     self.add_default_transition();

@@ -21,6 +21,11 @@ use std::sync::Arc;
 /// Shots shorter than this are left alone (not worth a file).
 const MIN_SECS: f64 = 0.4;
 
+/// Part of every cached shot's name: raise it whenever the way shots are
+/// drawn changes (a fix in the filters), so old renderings aren't played.
+/// 2: opacity hold keyframes and overlays hidden from a segment's start.
+const RENDER_REV: u32 = 2;
+
 struct Job {
     seg: VideoSeg,
     size: (u32, u32),
@@ -96,7 +101,7 @@ fn cache_path(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32)) -> PathBuf {
     one.end = seg.end - seg.start;
     one.start = Time::ZERO;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{one:?}|{size:?}|{fps:?}").hash(&mut h);
+    format!("{RENDER_REV}|{one:?}|{size:?}|{fps:?}").hash(&mut h);
     retrocut_media::cache::root_dir().join("render").join(format!("{:016x}.mp4", h.finish()))
 }
 

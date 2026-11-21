@@ -62,6 +62,7 @@ mod titles_ui;
 mod crash_recovery;
 mod timeline_marks;
 mod tracking_ui;
+mod multicam_ui;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
@@ -412,6 +413,8 @@ struct App {
     crash: crash_recovery::State,
     /// Motion tracking (`tracking_ui.rs`).
     trk: tracking_ui::State,
+    /// Multicam: lining up by sound, and the Cams angle keys (`multicam_ui.rs`).
+    cams: multicam_ui::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -629,6 +632,7 @@ impl App {
             tabs: Default::default(),
             crash: Default::default(),
             trk: Default::default(),
+            cams: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
@@ -2114,6 +2118,8 @@ impl App {
         self.tend_render_cache();
         self.tend_crash_note();
         self.collect_tracking();
+        self.collect_sync();
+        self.cam_keys(ctx);
         self.tracking_window(ctx);
         self.collect_stabilization();
         self.collect_voice(ctx);

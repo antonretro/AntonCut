@@ -998,6 +998,17 @@ impl App {
                 }
                 ui.separator();
             }
+            if self.can_sync_by_sound(id) {
+                if ui
+                    .button("Line up by sound")
+                    .on_hover_text("Slides this clip (a face cam, a second recording) until its sound matches the main track clip under it. With several clips selected, they line up to the main track one. Then Cams on the toolbar cuts between them with 1, 2, 3.")
+                    .clicked()
+                {
+                    self.sync_by_sound(id);
+                    done = true;
+                }
+                ui.separator();
+            }
             let ids: Vec<ClipId> = if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
             for (label, mult) in [("Half speed (0.5×)", 0.5_f32), ("Normal speed (1×)", 1.0), ("Double speed (2×)", 2.0), ("Fast-forward (4×)", 4.0)] {
                 let now = (speed.abs() - mult).abs() < 0.03;

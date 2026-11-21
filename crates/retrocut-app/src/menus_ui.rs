@@ -18,6 +18,14 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
+            if ui
+                .selectable_label(self.cams.on, "Multicam: switch angles with 1-9")
+                .on_hover_text("While on, keys 1-9 cut between the recordings stacked at the playhead (1 = main track, 2 = the overlay row above it ...), playing or paused. Line them up first: right-click a clip > Speed & Footage > Line up by sound.")
+                .clicked()
+            {
+                self.toggle_cams();
+                ui.close_menu();
+            }
             if ui.button("Freeze frame at the playhead   F").clicked() {
                 self.freeze_frame_at_playhead(2.0);
                 ui.close_menu();

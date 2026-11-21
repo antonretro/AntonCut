@@ -82,6 +82,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_sound", "One or more clips' sound (storyline or connected): pass clip_id, clip_ids (array), or all=true. volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
     ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo, and the track's own EQ and compressor (on every clip in it): track_fx preset (Flat, Voice, Music under voice, Game sound) and/or track_low / track_mid / track_high in dB (-12..12; 120 Hz shelf, 1 kHz bell, 6 kHz shelf) and track_comp 0 (off)..1 (strong). master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "track_fx?:string", "track_low?:number", "track_mid?:number", "track_high?:number", "track_comp?:number", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
     ("track_point", "Motion tracking: follow one point of a video clip from `from` (seconds from the clip's start) to the clip's end, then make something move with it as keyframes. x / y: the point, as shares of the clip's own picture (0..1 from the left / top); pick a sharp detail (a corner, a letter), not a plain area. follow: \"new_title\" (a title placed at the point), \"title:<id>\" or \"clip:<id>\" (an overlay clip). One undo step. Returns how long it was followed and how many frames were lost.", &["clip_id:number", "from:number", "x:number", "y:number", "follow:string"]),
+    ("sync_by_sound", "Multicam: line clips up by their sound. clip_ids[0] stays where it is (usually the main track clip); the others (overlay clips: a face cam, a second recording, an external mic) slide so their sound matches it. Searches 5 minutes either way of where each sits. One undo step. Returns how far each moved and how sure the match is (0..1).", &["clip_ids:numbers"]),
+    ("switch_angle", "Multicam: from `at` (seconds on the timeline) show angle `angle`: 1 = the main track, 2 = the lowest overlay video clip on screen there, 3 the next ... (hold opacity keyframes on the overlay angles, nothing is cut).", &["at:number", "angle:number"]),
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; stretch makes the height that many times the width's scale (e.g. 1.333 with scale 0.75 turns a picture squashed to 16:9 back into 4:3); rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "stretch?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
@@ -872,6 +874,43 @@ impl Server {
                 let secs = frames as f64 / crate::tracking_ui::FPS;
                 text(json!({ "seconds": secs, "frames": frames, "lost_frames": lost, "keyframes": keys, "title_id": made,
                     "said": format!("Followed the point for {secs:.1} s ({lost} frames lost); {keys} keyframes") }))
+            }
+            "sync_by_sound" => {
+                let ids: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids, the first stays put) is required")?.iter().filter_map(Value::as_u64).collect();
+                let (reference, others) = ids.split_first().filter(|(_, o)| !o.is_empty()).ok_or("give at least two clip ids")?;
+                let done = crate::multicam_ui::sync_blocking(&self.project, *reference, others)?;
+                let moves: Vec<(u64, Time)> = done.iter().filter_map(|(id, r)| r.as_ref().ok().map(|(at, _)| (*id, *at))).collect();
+                let report: Vec<Value> = done
+                    .iter()
+                    .map(|(id, r)| match r {
+                        Ok((at, sure)) => {
+                            let was = crate::tracking_ui::span(&self.project, *id).map_or(0.0, |s| s.0.secs());
+                            json!({ "clip_id": id, "start": at.secs(), "moved_by": at.secs() - was, "sure": sure })
+                        }
+                        Err(e) => json!({ "clip_id": id, "error": e }),
+                    })
+                    .collect();
+                if !moves.is_empty() {
+                    self.edit(|t| {
+                        for (id, at) in &moves {
+                            t.move_connected(*id, *at, None)?;
+                        }
+                        Ok(())
+                    })?;
+                }
+                text(json!({ "clips": report, "said": format!("Lined up {} of {} clip(s) by sound", moves.len(), others.len()) }))
+            }
+            "switch_angle" => {
+                let at = Time::from_secs(a["at"].as_f64().ok_or("at is needed")?.max(0.0));
+                let n = a["angle"].as_u64().ok_or("angle is needed")? as usize;
+                let angles = crate::multicam_ui::angles_at(&self.project, at);
+                if angles.is_empty() {
+                    return Err("no overlay video clip on screen there, so there is only one angle".into());
+                }
+                let list: Vec<(u64, Time, Time)> = angles.iter().map(|x| (x.0, x.1, x.2)).collect();
+                let keyed = self.edit(|t| t.switch_angle(&list, at, n)).map_err(|e| format!("{e} (angles here: 1 to {})", angles.len() + 1))?;
+                let name = if n == 1 { "the main track".to_string() } else { angles[n - 2].3.clone() };
+                text(json!({ "keyed": keyed, "said": format!("Angle {n} ({name}) from {:.2} s", at.secs()) }))
             }
             "ease_keyframes" => {
                 let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();
