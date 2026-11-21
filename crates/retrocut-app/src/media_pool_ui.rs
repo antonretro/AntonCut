@@ -389,7 +389,7 @@ impl App {
     }
 
     /// The media pool's "Drop in as the voiceover" (see `voice_drop`).
-    fn drop_in_voice(&mut self, id: MediaId) {
+    pub(crate) fn drop_in_voice(&mut self, id: MediaId) {
         let Some(words) = self.project.transcripts.get(&id).cloned() else {
             self.status = "Transcribe the recording first (Captions page), so its words can be matched to the script.".into();
             return;

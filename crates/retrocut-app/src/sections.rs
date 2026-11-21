@@ -297,6 +297,13 @@ impl App {
 With no headings yet, a 10-entry script is started for you.").clicked() {
                     self.build_top10();
                 }
+                if ui
+                    .button("Auto Top 10")
+                    .on_hover_text("In one go: the sections from the script (if not made yet), the transcribed voice recording dropped into them and fitted, and every section without footage filled from the pool folder named after its game. Sections that already have footage are left alone.")
+                    .clicked()
+                {
+                    self.auto_top10(ui.ctx());
+                }
                 if ui.add_enabled(!groups.is_empty(), egui::Button::new("Fit to voice")).on_hover_text("Make each section as long as the voiceover recorded in it, so the footage lines up. Later sections move, nothing is cut.").clicked() {
                     self.fit_sections_to_voice();
                 }

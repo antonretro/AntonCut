@@ -72,7 +72,7 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 
 ## 4. Smart
 - **Menu and results-screen spotting** (a small image model run on the PC), used by B-roll fill and Check the shots.
-- **Auto Top 10:** script + voice + footage folders → sections, cards, shots, music, fitted, in one go.
+- ✅ **Auto Top 10:** Sections panel > **Auto Top 10**: makes the sections from the script (if not there), drops in the transcribed voice recording and fits the sections to it, then fills every section that has no footage from the pool folder named after its game ("#4 Paper Mario: TTYD" finds "Paper Mario The Thousand-Year Door"; short forms and "Super/Bros/Deluxe" are understood), one section at a time in the background. Sections that already have footage are left alone. Says which sections had no folder. (Music is still added by hand.)
 - **Shorts from any video:** the best moments found and cut to 9:16 with captions.
 
 ## 5. Feels great

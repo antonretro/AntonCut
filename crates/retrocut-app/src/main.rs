@@ -64,6 +64,7 @@ mod timeline_marks;
 mod tracking_ui;
 mod multicam_ui;
 mod split_screen_ui;
+mod auto_top10;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
@@ -2116,6 +2117,8 @@ impl App {
         self.collect_imports();
         self.collect_proxies();
         self.poll_broll_fill();
+        // Auto Top 10: the next section waiting for footage.
+        self.next_queued_fill(ctx);
         self.tend_render_cache();
         self.tend_crash_note();
         self.collect_tracking();

@@ -26,6 +26,10 @@ pub enum Msg {
 pub struct State {
     pub job: Option<(GroupId, String, Receiver<Msg>)>,
     pub progress: f32,
+    /// Sections waiting their turn (Auto Top 10), with their folders.
+    pub queue: Vec<(GroupId, String)>,
+    /// Said again once the queue is done (sections that had no folder).
+    pub note: Option<String>,
 }
 
 /// How good a moment looks: None for black, flat or still, else higher is
