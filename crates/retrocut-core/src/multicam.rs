@@ -17,7 +17,7 @@
 use crate::{ClipId, Ease, EditError, Keyframe, Time, Timeline};
 
 /// Onsets: log loudness less its 1-second running average, kept above 0.
-fn onsets(env: &[f32], rate: f32) -> Vec<f32> {
+pub(crate) fn onsets(env: &[f32], rate: f32) -> Vec<f32> {
     let log: Vec<f32> = env.iter().map(|v| (1.0 + 60.0 * v.max(0.0)).ln()).collect();
     let half = (rate * 0.5) as usize;
     let mut sum = vec![0.0f64; log.len() + 1];

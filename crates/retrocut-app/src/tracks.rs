@@ -980,6 +980,14 @@ impl App {
                         });
                     }
                 });
+                if ui
+                    .button("Make a Short")
+                    .on_hover_text("The liveliest 45 s of this clip (found by its sound), as a new 9:16 project in its own tab, the picture filling the tall frame, captions on if it's transcribed. This project stays as it is.")
+                    .clicked()
+                {
+                    self.make_short(id);
+                    done = true;
+                }
                 ui.menu_button("Split screen", |ui| {
                     ui.label(egui::RichText::new("This clip and the video stacked above it, side by side. Missing pieces are copied from later in this footage.").small().color(crate::DIM));
                     for (layout, name, _) in retrocut_core::split_screen::Layout::ALL {

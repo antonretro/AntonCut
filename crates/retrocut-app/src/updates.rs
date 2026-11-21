@@ -21,6 +21,29 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.3",
+        &[
+            "Auto Top 10: one button on the Sections panel makes the sections from your script, drops in your recorded voice and fills every empty section with good moments from the pool folder named after its game.",
+            "Smart B-roll fill: right-click a section > Fill with footage from a folder: about a shot every 3 seconds, picked for brightness, detail and movement.",
+            "Voice drop-in: one long voiceover is cut into the script's sections by its words, and each section fits its voice.",
+            "Motion tracking: right-click a clip > Track a point, click the point, and a title or overlay follows it as keyframes you can still change.",
+            "Multicam: Line up by sound slides a face cam or second recording into sync with the game; then switch angles with 1-9 while it plays (Timeline menu).",
+            "Split screen: 2, 3 or 4 pieces of gameplay at once (side by side, stacked, columns, 1 big + 2, 2x2), each filling its part.",
+            "Make a Short: the liveliest 45 seconds of a clip, found by its sound, as a new 9:16 project filling the tall frame, captions on.",
+            "Ease button (E): pick keyframes and they get a smooth start and landing. Smooth is now the first ease.",
+            "Each mixer track has an FX button: EQ (low, mid, high) and a compressor, with Voice, Music under voice and Game sound presets.",
+            "Show as a 4:3 game: one click brings old consoles captured stretched to 16:9 back to their true shape, on a blurred background.",
+            "Replace with: swap a clip's footage for another video, same place and length.",
+            "Better blur: Gaussian blur in linear light with smooth edges, a real lens (bokeh) blur, and new Bloom, Tilt-shift and Frosted glass effects.",
+            "Smoother playback: the next shots start loading early so quick cuts don't hitch, and heavy shots (blur, 4:3 on blur, layers) are rendered once in the background and then play smoothly.",
+            "Long exports render in parts of about a minute and re-use the parts that didn't change since the last export.",
+            "Crash recovery: if AntonCut ever closes unexpectedly, it reopens your projects where you were, and nothing is lost.",
+            "Easier screens: one + button for everything you can add, a Quick tab (size, speed, volume), readable clip names (Metroid Dread · 4:12), media pool folders, Tab hides the side panels, and the top bar says when the project was saved.",
+            "Check the shots finds black or blank moments and slides them to a good one.",
+            "Fixed: pictures hidden with a keyframe could show for a moment after jumping to a spot, and files imported together could land in a random order.",
+        ],
+    ),
+    (
         "0.3.2",
         &[
             "Stabilization: two-pass camera smoothing, shake sensitivity, accuracy and automatic edge zoom, plus Quick mode and cancellation. Originals stay available through Undo.",

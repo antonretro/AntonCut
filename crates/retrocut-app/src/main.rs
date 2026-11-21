@@ -65,6 +65,7 @@ mod tracking_ui;
 mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
+mod shorts_ui;
 mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
@@ -417,6 +418,8 @@ struct App {
     trk: tracking_ui::State,
     /// Multicam: lining up by sound, and the Cams angle keys (`multicam_ui.rs`).
     cams: multicam_ui::State,
+    /// Make a Short (`shorts_ui.rs`).
+    shorts: shorts_ui::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -635,6 +638,7 @@ impl App {
             crash: Default::default(),
             trk: Default::default(),
             cams: Default::default(),
+            shorts: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
@@ -2123,6 +2127,7 @@ impl App {
         self.tend_crash_note();
         self.collect_tracking();
         self.collect_sync();
+        self.collect_short();
         self.cam_keys(ctx);
         self.tracking_window(ctx);
         self.collect_stabilization();
