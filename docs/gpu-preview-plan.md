@@ -146,7 +146,31 @@ Done when: the Top 10's PiP / split-screen / multicam shots play at 60 fps
 from cold in the viewer, the comparison tests pass, the screen check is
 unchanged, and the heavy_fps table shows the gain.
 
-## Phase 2: blur on the GPU (about 1 session)
+## Phases 2-3 measured first (Nov 22): not needed
+
+A test project (Mario Kart 8 1080p60 from the E: drive): a 4:3 game on its
+blurred self, Gaussian blur, lens blur, and two dissolves (one into lens
+blur). `heavy_fps <project> 12 all` now times every busy shot and splits
+the time to the first frame from the steady speed; `fast` plays it as the
+app does in Fast quality (editing copies, 768x432).
+
+| shot | originals: first frame / steady fps | Fast (copies): first frame / steady fps |
+|---|---|---|
+| 4:3 on blur (3 layers) | 1.23 s / 65 | 0.21 s / 122 |
+| Gaussian blur | 0.64 s / 89 | 0.35 s / 146 |
+| lens blur | 0.56 s / 154 | 0.37 s / 206 |
+| dissolve into lens blur | 0.95 s / 85 | 0.16 s / 160 |
+| dissolve | 1.76 s / 97 | 0.14 s / 256 |
+
+Every kind of shot already runs faster than 60 fps once started. The only
+slow part was the first frame from the original files: Switch captures have
+a keyframe every ~4 s, so jumping in decodes up to 4 s of video (about 1 s;
+hardware decoding measured no faster). The editing copies (made in the
+background on import) fix that, and the player starts the next two shots
+early while one plays. So GPU blur and GPU transitions would not be felt;
+they stay parked unless a project shows a shot under 60 fps in `fast` mode.
+
+## Phase 2: blur on the GPU (about 1 session) (parked)
 
 What: the 4:3 game on its blurred self (`blur_behind`), backdrop blur,
 Gaussian blur, and probably bloom.
