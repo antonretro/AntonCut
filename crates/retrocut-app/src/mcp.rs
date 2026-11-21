@@ -1364,6 +1364,7 @@ impl Server {
             }
             "export" => {
                 let out = PathBuf::from(string(a, "path")?);
+                crate::clean_ui::clean_now(&self.project);
                 let f = self.project.format();
                 let job = ExportJob {
                     plan: retrocut_playback::plan(&self.project),

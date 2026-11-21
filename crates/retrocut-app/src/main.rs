@@ -65,6 +65,7 @@ mod tracking_ui;
 mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
+mod clean_ui;
 mod packs_ui;
 mod shorts_ui;
 mod shot_search_ui;
@@ -425,6 +426,7 @@ struct App {
     shorts: shorts_ui::State,
     shots: shot_search_ui::State,
     packs: packs_ui::State,
+    cleaned: clean_ui::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -646,6 +648,7 @@ impl App {
             shorts: Default::default(),
             shots: Default::default(),
             packs: Default::default(),
+            cleaned: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
@@ -2127,6 +2130,7 @@ impl App {
         }
         self.collect_imports();
         self.collect_proxies();
+        self.collect_cleaned();
         self.poll_broll_fill();
         // Auto Top 10: the next section waiting for footage.
         self.next_queued_fill(ctx);

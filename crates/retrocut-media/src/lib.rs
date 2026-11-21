@@ -13,6 +13,7 @@ pub mod setup;
 pub mod sound_events;
 pub mod thumbs;
 pub mod vad;
+pub mod voice_clean;
 pub mod transcribe;
 
 use serde::Deserialize;

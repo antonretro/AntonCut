@@ -42,8 +42,14 @@ impl Sound {
 
     /// ffmpeg audio filters for the clip's effects, or `None`.
     pub fn filter(&self) -> Option<String> {
+        self.filter_with(true)
+    }
+
+    /// The filters, leaving noise removal out when `denoise` is false (the
+    /// sound is already a cleaned copy).
+    pub fn filter_with(&self, denoise: bool) -> Option<String> {
         let mut f = Vec::new();
-        if self.denoise > 0.0 {
+        if denoise && self.denoise > 0.0 {
             f.push(format!("afftdn=nr={:.1}:nf=-40", 6.0 + self.denoise.clamp(0.0, 1.0) * 30.0));
         }
         if self.voice {

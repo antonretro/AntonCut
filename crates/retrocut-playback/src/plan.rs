@@ -313,7 +313,10 @@ pub fn plan(project: &Project) -> Plan {
                 Some(parts.join(","))
             });
         // The clip's own sound, then its track's EQ and compressor, then speed.
-        let clip_af = match (l.sound.filter(), tl.mix.track_filter(l.lane)) {
+        // Noise removal uses DeepFilterNet's cleaned copy once it is made
+        // (see retrocut_media::voice_clean); until then, the plain filter.
+        let cleaned = (l.sound.denoise > 0.0).then(|| retrocut_media::voice_clean::existing(&l.media.path, l.sound.denoise)).flatten();
+        let clip_af = match (l.sound.filter_with(cleaned.is_none()), tl.mix.track_filter(l.lane)) {
             (Some(a), Some(b)) => Some(format!("{a},{b}")),
             (a, b) => a.or(b),
         };
@@ -326,7 +329,7 @@ pub fn plan(project: &Project) -> Plan {
         let mut seg = AudioSeg {
             start: l.start,
             end: l.end,
-            path: l.media.path.clone(),
+            path: cleaned.unwrap_or_else(|| l.media.path.clone()),
             source_in: l.source_in,
             fade_in: None,
             fade_out: None,

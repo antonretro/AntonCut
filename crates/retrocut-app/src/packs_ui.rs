@@ -45,6 +45,15 @@ pub(crate) const PACKS: &[Pack] = &[
         licence: "Silero VAD, MIT (GitHub)",
     },
     Pack {
+        name: "Voice clean-up",
+        does: "Noise removal on a clip takes away fans, hum, keyboard and game sound under your voice, far better than the plain filter.",
+        folder: "deepfilternet3",
+        files: &[("DeepFilterNet3_onnx.tar.gz", "https://github.com/Rikorose/DeepFilterNet/raw/main/models/DeepFilterNet3_onnx.tar.gz")],
+        ready: "tmp/export/df_dec.onnx",
+        size: "16 MB",
+        licence: "DeepFilterNet 3, MIT / Apache 2.0 (GitHub)",
+    },
+    Pack {
         name: "Sound events",
         does: "Hears laughing, cheering, shouting and explosions, so Make a Short picks the liveliest part.",
         folder: "yamnet",
