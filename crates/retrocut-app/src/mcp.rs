@@ -933,7 +933,7 @@ impl Server {
             }
             "hear_moments" => {
                 if !retrocut_media::sound_events::available() {
-                    return Err("Hearing moments needs the YAMNet model (models/yamnet) and Python with onnxruntime and numpy.".into());
+                    return Err("Hearing moments needs the YAMNet model (models/yamnet) and onnxruntime.dll.".into());
                 }
                 let path = PathBuf::from(a["path"].as_str().ok_or("`path` is required")?);
                 let from = a["from"].as_f64().unwrap_or(0.0);
@@ -1093,7 +1093,7 @@ impl Server {
             }
             "index_footage" | "find_shots" => {
                 if !retrocut_media::clip_search::available() {
-                    return Err("Footage search needs the CLIP pack (models/clip-b32 with the text model) and Python with onnxruntime, numpy and tokenizers.".into());
+                    return Err("Footage search needs the CLIP pack (models/clip-b32 with the text model) and onnxruntime.dll.".into());
                 }
                 let filter = a["filter"].as_str().unwrap_or("").to_lowercase();
                 let folders = match a["folder"].as_str() {

@@ -3,9 +3,11 @@
 
 pub mod background;
 pub mod cache;
+pub mod clip;
 pub mod clip_search;
 pub mod listen;
 pub mod menu_spot;
+pub mod onnx;
 pub mod scenes;
 pub mod setup;
 pub mod sound_events;

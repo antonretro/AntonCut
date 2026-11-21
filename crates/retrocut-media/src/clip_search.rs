@@ -4,74 +4,115 @@
 //! Uses the CLIP model already used by menu spotting (image half) plus its
 //! text half, in `<cache root>\models\clip-b32\`:
 //! `vision_model_quantized.onnx`, `text_model_quantized.onnx`, `tokenizer.json`
-//! (Xenova/clip-vit-base-patch32, MIT). Needs a Python with `onnxruntime`,
-//! `numpy` and `tokenizers`; quietly does nothing without them.
+//! (Xenova/clip-vit-base-patch32, MIT), run by `crate::clip`; quietly does
+//! nothing without them.
 //!
 //! Each video is looked at once (a frame about every 3 s, keyframes only)
 //! and its 512 numbers per frame are kept in `<cache root>\clip_index`, so a
 //! search afterwards takes about a second for a whole library.
 //! Everything runs on this PC.
 
-use std::io::{BufRead, BufReader, Write};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
-const SCRIPT: &str = include_str!("../assets/clip_search.py");
+use crate::clip::{self, DIM, SIDE};
 
-fn dir() -> PathBuf {
-    crate::cache::root_dir().join("models").join("clip-b32")
-}
+/// About one frame every this many seconds is looked at.
+const STEP: f64 = 3.0;
 
 fn cache_dir() -> PathBuf {
     crate::cache::root_dir().join("clip_index")
 }
 
-fn python() -> String {
-    std::env::var("RETROCUT_MENU_PYTHON").unwrap_or_else(|_| "python".into())
-}
-
-/// Whether footage search can run here (checked once).
+/// Whether footage search can run here.
 pub fn available() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| {
-        let d = dir();
-        ["vision_model_quantized.onnx", "text_model_quantized.onnx", "tokenizer.json"].iter().all(|f| d.join(f).is_file())
-            && crate::command(&python())
-                .args(["-c", "import onnxruntime, numpy, tokenizers"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-    })
+    clip::can_read()
 }
 
-fn script() -> Option<PathBuf> {
-    let path = dir().join("clip_search.py");
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(SCRIPT) {
-        std::fs::write(&path, SCRIPT).ok()?;
+/// What was seen in one video: frame times and their 512 numbers each.
+struct Seen {
+    times: Vec<f32>,
+    embeds: Vec<f32>,
+}
+
+fn index_path(file: &Path) -> Option<PathBuf> {
+    Some(cache_dir().join(format!("{}.clip", crate::cache::asset_key(file)?)))
+}
+
+fn save(path: &Path, seen: &Seen) -> Option<()> {
+    let mut b = Vec::with_capacity(8 + seen.times.len() * 4 + seen.embeds.len() * 4);
+    b.extend_from_slice(b"ACL1");
+    b.extend_from_slice(&(seen.times.len() as u32).to_le_bytes());
+    for v in seen.times.iter().chain(&seen.embeds) {
+        b.extend_from_slice(&v.to_le_bytes());
     }
-    Some(path)
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let part = path.with_extension("part");
+    std::fs::write(&part, b).ok()?;
+    std::fs::rename(&part, path).ok()
 }
 
-/// Runs one job, handing each JSON line to `each`; returns the last line.
-fn run(job: serde_json::Value, mut each: impl FnMut(&serde_json::Value)) -> Option<serde_json::Value> {
-    if !available() {
+fn load(path: &Path) -> Option<Seen> {
+    let b = std::fs::read(path).ok()?;
+    if b.get(..4)? != b"ACL1" {
         return None;
     }
-    let script = script()?;
-    let mut child = crate::command(&python()).arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    child.stdin.take()?.write_all(job.to_string().as_bytes()).ok()?;
-    let mut last = None;
-    for line in BufReader::new(child.stdout.take()?).lines() {
-        let Ok(line) = line else { break };
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-            each(&v);
-            last = Some(v);
-        }
+    let n = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?) as usize;
+    let floats: Vec<f32> = b.get(8..)?.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    (floats.len() == n * (1 + DIM)).then(|| Seen { times: floats[..n].to_vec(), embeds: floats[n..].to_vec() })
+}
+
+/// Loaded indexes, kept for the next search.
+fn loaded(file: &Path) -> Option<Arc<Seen>> {
+    static L: OnceLock<Mutex<HashMap<PathBuf, Arc<Seen>>>> = OnceLock::new();
+    let path = index_path(file)?;
+    let map = L.get_or_init(Default::default);
+    if let Some(s) = map.lock().ok()?.get(&path) {
+        return Some(s.clone());
     }
-    child.wait().ok()?.success().then_some(())?;
-    last.filter(|v| v["done"].as_bool() == Some(true))
+    let s = Arc::new(load(&path)?);
+    map.lock().ok()?.insert(path, s.clone());
+    Some(s)
+}
+
+/// Keyframes about `STEP` s apart, as (seconds, 224x224 RGB).
+fn frames(file: &Path) -> Option<(Vec<f32>, Vec<Vec<u8>>)> {
+    // showinfo reports each frame's time at the info level.
+    let out = crate::command("ffmpeg")
+        .args(["-v", "info", "-nostats", "-hide_banner", "-nostdin", "-skip_frame", "nokey", "-i"])
+        .arg(file)
+        .args([
+            "-vf",
+            &format!(r"select='isnan(prev_selected_t)+gte(t-prev_selected_t\,{STEP})',scale={SIDE}:{SIDE}:flags=bilinear,showinfo"),
+            "-fps_mode",
+            "vfr",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .output()
+        .ok()?;
+    let times: Vec<f32> = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter_map(|l| l.split("pts_time:").nth(1)?.split_whitespace().next()?.parse().ok())
+        .collect();
+    let pics: Vec<Vec<u8>> = out.stdout.chunks_exact(SIDE * SIDE * 3).map(|c| c.to_vec()).collect();
+    let n = times.len().min(pics.len());
+    Some((times[..n].to_vec(), pics[..n].to_vec()))
+}
+
+/// Look at one video now (if not looked at yet).
+fn look_at(file: &Path) -> Option<()> {
+    let path = index_path(file)?;
+    if path.is_file() {
+        return Some(());
+    }
+    let (times, pics) = frames(file)?;
+    let embeds = clip::embed_images(&pics)?.concat();
+    save(&path, &Seen { times, embeds })
 }
 
 fn video_files(files: &[PathBuf]) -> Vec<&PathBuf> {
@@ -89,16 +130,16 @@ pub fn index(files: &[PathBuf], mut progress: impl FnMut(f32, &Path)) -> Option<
     if files.is_empty() {
         return Some(0);
     }
+    if !available() {
+        return None;
+    }
     let mut ready = 0;
-    run(
-        serde_json::json!({"job": "index", "model_dir": dir(), "ffmpeg": crate::tool_path("ffmpeg"), "cache": cache_dir(), "files": files, "step": 3}),
-        |v| {
-            if let (Some(p), Some(f)) = (v["progress"].as_f64(), v["file"].as_str()) {
-                ready += 1;
-                progress(p as f32, Path::new(f));
-            }
-        },
-    )?;
+    for (i, f) in files.iter().enumerate() {
+        if look_at(f).is_some() {
+            ready += 1;
+        }
+        progress((i + 1) as f32 / files.len() as f32, f);
+    }
     Some(ready)
 }
 
@@ -118,14 +159,27 @@ pub fn search(files: &[PathBuf], query: &str, limit: usize) -> Option<Vec<Hit>> 
     if files.is_empty() || query.trim().is_empty() {
         return Some(Vec::new());
     }
-    let done = run(serde_json::json!({"job": "search", "model_dir": dir(), "cache": cache_dir(), "files": files, "query": query, "limit": limit}), |_| {})?;
-    Some(
-        done["results"]
-            .as_array()?
-            .iter()
-            .filter_map(|r| Some(Hit { path: PathBuf::from(r[0].as_str()?), secs: r[1].as_f64()?, score: r[2].as_f64()? as f32 }))
-            .collect(),
-    )
+    let q = clip::embed_text(query)?;
+    let mut found: Vec<(f32, &PathBuf, f32)> = Vec::new();
+    for f in &files {
+        let Some(seen) = loaded(f) else { continue };
+        for (k, t) in seen.times.iter().enumerate() {
+            let e = &seen.embeds[k * DIM..(k + 1) * DIM];
+            found.push((e.iter().zip(&q).map(|(a, b)| a * b).sum(), f, *t));
+        }
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<Hit> = Vec::new();
+    for (score, f, t) in found {
+        if out.iter().any(|h| &h.path == f && (h.secs - t as f64).abs() < 6.0) {
+            continue;
+        }
+        out.push(Hit { path: (*f).clone(), secs: t as f64, score });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]

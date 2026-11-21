@@ -2,64 +2,51 @@
 //! loading or system screen rather than gameplay, so footage pickers skip
 //! it and Check the shots can point it out.
 //!
-//! It needs two things on the PC, and quietly does nothing without them:
-//! - the CLIP image model in `<cache root>\models\clip-b32\vision_model_quantized.onnx`
-//!   (openai clip-vit-base-patch32 as ONNX, 89 MB);
-//! - a Python with `onnxruntime` (`RETROCUT_MENU_PYTHON`, else `python`).
-//!
-//! The helper script and the small trained layer on top of CLIP are built
-//! into AntonCut (`assets/`) and written next to the model when first used.
+//! It needs the CLIP image model (`crate::clip`) and quietly does nothing
+//! without it. The small trained layer on top of CLIP is built into
+//! AntonCut (`assets/menu_probe.json`).
 //! Trained on 264 frames from 44 videos of Anthony's library, labelled by
 //! eye; on videos it hadn't seen it caught 65 of 80 menus and wrongly
 //! flagged 5 of 184 gameplay frames.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 use std::sync::OnceLock;
 
-const SCRIPT: &str = include_str!("../assets/menu_spot.py");
 const PROBE: &str = include_str!("../assets/menu_probe.json");
 
 /// Odds above this count as a menu.
 pub const THRESHOLD: f32 = 0.85;
 
-fn dir() -> PathBuf {
-    crate::cache::root_dir().join("models").join("clip-b32")
+pub fn model_path() -> std::path::PathBuf {
+    crate::clip::vision_path()
 }
 
-pub fn model_path() -> PathBuf {
-    dir().join("vision_model_quantized.onnx")
-}
-
-fn python() -> String {
-    std::env::var("RETROCUT_MENU_PYTHON").unwrap_or_else(|_| "python".into())
-}
-
-/// Whether menu spotting can run here (checked once).
+/// Whether menu spotting can run here.
 pub fn available() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| {
-        model_path().is_file()
-            && crate::command(&python())
-                .args(["-c", "import onnxruntime, numpy"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-    })
+    crate::clip::can_see()
 }
 
-/// The helper and the trained layer, written next to the model if they
-/// aren't there or have changed.
-fn files() -> Option<(PathBuf, PathBuf)> {
-    let (script, probe) = (dir().join("menu_spot.py"), dir().join("menu_probe.json"));
-    for (path, text) in [(&script, SCRIPT), (&probe, PROBE)] {
-        if std::fs::read_to_string(path).ok().as_deref() != Some(text) {
-            std::fs::write(path, text).ok()?;
-        }
-    }
-    Some((script, probe))
+/// The trained layer: 512 weights and a bias.
+fn probe() -> Option<&'static (Vec<f32>, f32)> {
+    static P: OnceLock<Option<(Vec<f32>, f32)>> = OnceLock::new();
+    P.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(PROBE).ok()?;
+        let w: Vec<f32> = v["w"].as_array()?.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect();
+        Some((w, v["b"].as_f64()? as f32))
+    })
+    .as_ref()
+}
+
+/// The frame at `t`, the whole picture squashed to 224x224 (as trained).
+fn frame(path: &Path, t: f64) -> Option<Vec<u8>> {
+    let side = crate::clip::SIDE;
+    let out = crate::command("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-ss", &format!("{:.3}", t.max(0.0)), "-i"])
+        .arg(path)
+        .args(["-frames:v", "1", "-vf", &format!("scale={side}:{side}:flags=bicubic"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .ok()?;
+    (out.stdout.len() >= side * side * 3).then(|| out.stdout[..side * side * 3].to_vec())
 }
 
 /// The odds (0..1) that each moment is a menu or similar screen, in order;
@@ -68,19 +55,22 @@ pub fn menu_odds(items: &[(&Path, f64)]) -> Option<Vec<f32>> {
     if items.is_empty() || !available() {
         return None;
     }
-    let (script, probe) = files()?;
-    let job = serde_json::json!({
-        "model": model_path(),
-        "probe": probe,
-        "ffmpeg": crate::tool_path("ffmpeg"),
-        "items": items.iter().map(|(p, t)| serde_json::json!([p, t])).collect::<Vec<_>>(),
-    });
-    let mut child = crate::command(&python()).arg(&script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    child.stdin.take()?.write_all(job.to_string().as_bytes()).ok()?;
-    let out = child.wait_with_output().ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let odds: Vec<f32> = v["odds"].as_array()?.iter().map(|x| x.as_f64().unwrap_or(-1.0) as f32).collect();
-    (odds.len() == items.len()).then_some(odds)
+    let (w, b) = probe()?;
+    let pics: Vec<Option<Vec<u8>>> = items.iter().map(|(p, t)| frame(p, *t)).collect();
+    // One at a time, as it was trained: the model scales its numbers over
+    // the whole batch, so pictures run together nudge each other.
+    let mut embeds = pics.iter().flatten().map(|p| crate::clip::embed_images(std::slice::from_ref(p)).and_then(|mut e| e.pop())).collect::<Option<Vec<_>>>()?.into_iter();
+    Some(
+        pics.iter()
+            .map(|p| match p {
+                None => -1.0,
+                Some(_) => embeds.next().map_or(-1.0, |e| {
+                    let z: f32 = e.iter().zip(w).map(|(a, b)| a * b).sum::<f32>() + b;
+                    1.0 / (1.0 + (-z).exp())
+                }),
+            })
+            .collect(),
+    )
 }
 
 /// Whether each moment is a menu (false where unknown). None when menu
