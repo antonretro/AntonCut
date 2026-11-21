@@ -50,7 +50,13 @@ impl App {
         let at = Time::from_secs(t);
         let peak = |media, source: f64| {
             let peaks = self.waves.get(&media)?;
-            peaks.get((source * rate).floor().max(0.0) as usize).copied()
+            let p = peaks.get((source * rate).floor().max(0.0) as usize).copied()?;
+            // Talking (Silero VAD) is never silence, even when it is quiet.
+            let path = &self.project.media(media)?.path;
+            let talking = retrocut_media::vad::speech_soon(path).is_some_and(|sp| {
+                [source - retrocut_media::vad::HOP, source, source + retrocut_media::vad::HOP].iter().any(|s| retrocut_media::vad::at(&sp, *s).is_some_and(|v| v > retrocut_media::vad::SPEECH))
+            });
+            Some(if talking { p.max(1.0) } else { p })
         };
         for c in tl.connected.iter().filter(|c| self.project.transcripts.contains_key(&c.media)) {
             let Some(s) = tl.connected_start(c) else { continue };
@@ -66,6 +72,14 @@ impl App {
         peak(clip.media, clip.source_in.secs() + (t - span.start.secs()))
     }
 
+    /// Silero VAD listens to every transcribed recording now (once each),
+    /// so the cuts that follow can trust it.
+    fn listen_for_speech(&self) {
+        for m in self.project.transcripts.keys().filter_map(|m| self.project.media(*m)) {
+            retrocut_media::vad::speech(&m.path);
+        }
+    }
+
     /// What counts as silence in the spoken sound on the timeline.
     fn voice_quiet(&self) -> f32 {
         let all: Vec<f32> = self.project.transcripts.keys().filter_map(|m| self.waves.get(m)).flatten().copied().collect();
@@ -79,6 +93,7 @@ impl App {
     /// Remove the given phrases (by number) from the timeline, as one undo step.
     fn cut_takes(&mut self, which: &[usize]) {
         let Some(phrases) = self.c.takes.clone() else { return };
+        self.listen_for_speech();
         let level = |t: f64| self.voice_level(t);
         let levels = Levels { level: &level, quiet: self.voice_quiet() };
         let words: Vec<(f64, f64)> = captions::spoken(&self.project).0.into_iter().map(|w| (w.start, w.end)).collect();
@@ -96,6 +111,7 @@ impl App {
 
     /// Shorten every pause longer than a second or so to a natural breath.
     fn tighten_pauses(&mut self) {
+        self.listen_for_speech();
         let words: Vec<Said> = captions::spoken(&self.project).0.into_iter().map(|w| Said { text: w.text, start: w.start, end: w.end }).collect();
         let level = |t: f64| self.voice_level(t);
         let levels = Levels { level: &level, quiet: self.voice_quiet() };

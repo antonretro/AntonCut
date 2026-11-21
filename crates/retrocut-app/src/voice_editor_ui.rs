@@ -76,6 +76,15 @@ fn snap_to_quiet(peaks: &[f32], quiet: f32, words: &[Said], t: f64) -> Option<f6
     (0..=reach).flat_map(|k| [at - k, at + k]).find(|i| is_quiet(*i) && !in_word(*i as f64 / rate)).map(|i| i as f64 / rate)
 }
 
+/// The peaks with talking (Silero VAD, when it is here and has listened)
+/// never quiet, so edges never snap into a word the transcript missed.
+fn speech_guarded(peaks: &[f32], path: &std::path::Path, quiet: f32) -> Vec<f32> {
+    match retrocut_media::vad::speech_soon(path) {
+        Some(sp) => retrocut_media::vad::guard_peaks(peaks, retrocut_media::thumbs::WAVE_RATE as f64, &sp, quiet.max(1e-3) * 2.0),
+        None => peaks.to_vec(),
+    }
+}
+
 /// Where the sound inside `(a, b)` starts and stops, from the peaks.
 fn loud_span(peaks: &[f32], quiet: f32, (a, b): (f64, f64)) -> Option<(f64, f64)> {
     let rate = retrocut_media::thumbs::WAVE_RATE as f64;
@@ -256,6 +265,7 @@ impl App {
         let path = item.path.clone();
         let length = item.duration.secs().max(0.1);
         let peaks = self.waves.get(&ed.media).cloned();
+        retrocut_media::vad::speech_soon(&path);
         let quiet = peaks.as_ref().map(|p| quiet_level(p)).unwrap_or(0.02);
         let phrases: Vec<Phrase> = pick(&words);
         let pairs = retakes(&words);
@@ -403,7 +413,8 @@ impl App {
                             }
                         });
                         if ui.add_enabled(peaks.is_some(), egui::Button::new("Set every pause")).on_hover_text("Trims the silence at both ends of every section so each pause between lines is about this long. Only silence is trimmed, never a word").clicked() {
-                            if let Some(peaks) = &peaks {
+                            if let Some(peaks) = peaks.as_ref().map(|p| speech_guarded(p, &path, quiet)) {
+                                let peaks = &peaks;
                                 ed.before_change();
                                 let half = PAUSES[ed.pause].1 / 2.0;
                                 for s in ed.sections.iter_mut() {
@@ -653,7 +664,7 @@ impl App {
                             if resp.dragged() && k < ed.sections.len() {
                                 let mut t = t_of(pos.x);
                                 if !ui.input(|i| i.modifiers.alt) {
-                                    if let Some(s) = peaks.as_ref().and_then(|p| snap_to_quiet(p, quiet, &words, t)) {
+                                    if let Some(s) = peaks.as_ref().and_then(|p| snap_to_quiet(&speech_guarded(p, &path, quiet), quiet, &words, t)) {
                                         t = s;
                                     }
                                 }

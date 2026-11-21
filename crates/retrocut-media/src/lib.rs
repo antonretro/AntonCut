@@ -10,6 +10,7 @@ pub mod scenes;
 pub mod setup;
 pub mod sound_events;
 pub mod thumbs;
+pub mod vad;
 pub mod transcribe;
 
 use serde::Deserialize;
