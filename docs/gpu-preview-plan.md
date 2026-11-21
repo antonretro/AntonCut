@@ -41,6 +41,11 @@ size, then crop/scale with the zoom kept in fractions). Check with the same
 measurement on `Videos\Fix a Theme Park Trailer.mp4` from 30 s, then
 re-export the trailer.
 
+Also test a slow zoom and a slow move (pan) on a **video** clip, on the main
+track and on an overlay row, in the export and in the viewer, with the same
+measurement: fix every path that steps or wobbles, and add a test that fails
+if a slow zoom ever moves backwards or by more than a pixel a frame.
+
 ## Measure first (start of phase 1)
 
 `crates/retrocut-playback/examples/heavy_fps.rs` times the current path on a
