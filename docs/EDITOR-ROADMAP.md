@@ -52,7 +52,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done with this editor." Already there before this list: autosave + version history, live GPU colour grading (curves, wheels, LUTs), scopes, voice noise removal, compressor, keyframe eases, hardware decoding (`-hwaccel auto`), the command search (Ctrl+K), the Learn page.
 
 ## 1. Speed you can feel
-- **GPU preview:** fades, scale/position, crops and blur drawn by the graphics card (the GPU grading path, extended), so heavy shots play live without waiting for the render cache.
+- **GPU preview:** fades, scale/position, crops and blur drawn by the graphics card (the GPU grading path, extended), so heavy shots play live without waiting for the render cache. Plan in three phases: docs/gpu-preview-plan.md (starting Nov 22).
 - **Decode on the GPU end to end** (frames stay on the card for the preview).
 - **Start-up and opening:** measure, then make thumbnails and waveforms ready before they're needed.
 

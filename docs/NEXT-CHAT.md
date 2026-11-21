@@ -4,24 +4,28 @@ Paste the block below as the first message. Pick the model (Opus) in the
 model selector beside the message box before sending.
 
 ```
-I'm Anthony. Carry on my AntonSuite work. Read the project notes first
+I'm Anthony. Carry on my AntonCut work. Read the project notes first
 (the memory index loads on its own) and the skill `antoncut-dev`.
 
-Where things stand on 2026-11-16:
-- AntonCut (this repo, branch ui/shared-anton-ui-kit) has uncommitted work
-  from several sessions. Do not discard any of it.
-- AntonRecord was started in C:\Users\Anthony\Documents\Projects\AntonRecord
-  by a session that stopped part-way when my usage limit ran out. Look at
-  what it committed and continue its first milestone: record one window
-  with microphone sound, crash-safe, with mouse data saved beside it.
-  The brief is in the notes file antonrecord-idea.
-- The launch video in D:\antoncut-launch also stopped part-way.
-- The shared kit (..\anton-ui) now has splashes and icons for AntonMusic,
-  SMW Studio and WAD Studio. SMW Studio's splash is wired into
-  Game-Development\SMW-Studio\crates\smw-app.
-- C: is nearly full (about 15 GB free). Build to D:, one build at a time
-  with -j 2, and never delete or move my files without asking.
+Where things stand on 2026-11-21:
+- AntonCut is at version 0.3.3 (not released yet; don't publish without
+  asking me). Everything is committed and pushed on branch
+  ui/shared-anton-ui-kit. The roadmap is docs/EDITOR-ROADMAP.md.
+- Today's job: GPU preview, phase 1 of docs/gpu-preview-plan.md
+  (layered shots stacked by the graphics card). Start by running the
+  heavy_fps timing tool on my Top 10 project and writing the "before"
+  table into the plan, then build phase 1, measure "after", commit, push.
+  Exports must not change.
+- Also still open: a hardening pass (play and edit my real projects hard
+  to shake out rare bugs).
+- My Top 10 project: C:\Users\Anthony\Documents\Codex\2026-11-18\
+  nearly-the-building-is-done-and\outputs\Top 10 Nintendo Switch Games -
+  Rebuild.acproj. The Fix a Theme Park trailer project:
+  C:\Users\Anthony\Documents\AntonCut Projects\Fix a Theme Park Trailer.acproj
+- Build to C:/Users/Anthony/rc-build with CARGO_INCREMENTAL=0 and -j 2.
+  C: is tight (about 11-18 GB free) and memory is short: if Spinstone is
+  running and eating RAM, ask me before closing it. Never delete or move my
+  files without asking.
 
-Start by telling me in a few lines what state AntonRecord is in, then
-keep building it.
+Start by telling me in a few lines what phase 1 will change, then build it.
 ```
