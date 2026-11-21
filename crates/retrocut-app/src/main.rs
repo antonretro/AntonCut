@@ -60,6 +60,7 @@ mod sections;
 mod title_shadow;
 mod titles_ui;
 mod timeline_marks;
+mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
 mod updates;

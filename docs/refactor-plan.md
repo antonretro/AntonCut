@@ -22,7 +22,8 @@ Rules:
 - ✅ Nov 20: keyboard shortcuts (316 lines) to `keys_ui.rs`, top bar/page tabs/bottom bar (231) to `chrome_ui.rs`, viewer (362) to `viewer_ui.rs`. `main.rs` is now 3203 lines (from 4866).
 - ✅ Nov 20: start-up, the command-line files, import, open and save (step 6) to `project_io.rs`. `main.rs` is now 2892 lines. The App struct stays in `main.rs` (moving it would open up every field).
 - ✅ Nov 20: timeline markers and the range bar (220 lines) out of `timeline()` into `timeline_marks.rs`, with a small `Geo` (where things are this frame) to pass instead of a dozen locals.
-- Next: the rest of `timeline()` is one 2200-line function whose parts share many locals (clip rects, drag state). Each part moves out the same way, with `Geo`. Then `mcp.rs`, `timeline.rs`.
+- ✅ Nov 21: the ruler and the clip marks (name band, fades, keyframes, look dot, fx tag, freeze hatching) to `timeline_paint.rs` as plain drawing functions.
+- Next: the rest of `timeline()` is one 2000-line function whose parts share many locals (clip rects, drag state). Each part moves out the same way, with `Geo`. Then `mcp.rs`, `timeline.rs`.
 
 ## Steps
 

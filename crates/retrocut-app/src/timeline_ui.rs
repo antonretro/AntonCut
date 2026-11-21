@@ -371,30 +371,7 @@ impl App {
                     let p_rows = p;
                     let p = &full;
                     let ruler = Rect::from_min_size(Pos2::new(o.x, band_top), Vec2::new(size.x, RULER));
-                    p.rect_filled(ruler, 0.0, BG1);
-                    p.line_segment([ruler.left_bottom(), ruler.right_bottom()], Stroke::new(1.0_f32, LINE));
-                    let step = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 600.0, 1800.0, 3600.0]
-                        .into_iter()
-                        .find(|s| s * pps >= 90.0)
-                        .unwrap_or_else(|| (90.0 / pps.max(1e-4)).ceil());
-                    let tick_width = step * pps / 5.0;
-                    let first = ((view.left() - o.x - 72.0) / tick_width).floor() as usize;
-                    let last = ((view.right().min(resp.rect.max.x) - o.x) / tick_width).ceil() as usize;
-                    for n in first..last {
-                        let x = o.x + n as f32 * tick_width;
-                        let major = n % 5 == 0;
-                        let top = ruler.bottom() - if major { 12.0 } else { 5.0 };
-                        p.line_segment([Pos2::new(x, top), Pos2::new(x, ruler.bottom())], Stroke::new(1.0_f32, Color32::from_gray(if major { 110 } else { 62 })));
-                        if major {
-                            p.text(
-                                Pos2::new(x + 4.0, ruler.top() + 4.0),
-                                Align2::LEFT_TOP,
-                                Time::from_secs((n as f32 * step / 5.0) as f64).timecode(),
-                                FontId::monospace(10.0),
-                                Color32::from_gray(150),
-                            );
-                        }
-                    }
+                    timeline_paint::ruler(p, ruler, o.x, pps, view.left(), view.right().min(resp.rect.max.x));
 
                     let p = p_rows;
                     let click = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged());
@@ -797,135 +774,18 @@ impl App {
                     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("timeline-spots"), tracks::Spots { origin_x: o.x, pps, rows_top, layout, title_row, rows_view }));
                     let section_hit = self.paint_sections(&full, sect_row, lanes_rect, x_of, click.filter(|_| resp.clicked() || resp.double_clicked()));
                     let mut hit: Option<ClipId> = None;
-                    let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| {
-                        // A fixed half-pixel off each side leaves the same gap between clips at any
-                        // zoom, and swallows clips narrower than a pixel when zoomed far out. Take off
-                        // less from narrow clips, and never draw one thinner than 2 px.
-                        let side = (lane.width() * 0.2).min(0.5);
-                        let mut r = lane.shrink2(Vec2::new(side, 2.0));
-                        if r.width() < 2.0 {
-                            r = Rect::from_min_size(Pos2::new(lane.center().x - 1.0, r.top()), Vec2::new(2.0, r.height()));
-                        }
-                        p.rect_filled(r, 3.0, fill);
-                        // Darker title band along the top of the clip.
-                        let band = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(15.0)));
-                        p.rect_filled(band, 3.0, Color32::from_black_alpha(70));
-                        let edge = if selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
-                        p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
-                        p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
-                            r.left_top() + Vec2::new(6.0, 1.5),
-                            Align2::LEFT_TOP,
-                            name,
-                            FontId::proportional(10.5),
-                            Color32::WHITE,
-                        );
-                    };
-
+                    let draw = |lane: Rect, name: &str, fill: Color32, selected: bool| timeline_paint::clip_box(&p, lane, name, fill, selected);
                     // Fades as slopes and the volume change as a number on sound clips.
-                    let sound_marks = |r: Rect, s: &retrocut_core::Sound| {
-                        let body = clip_body(r);
-                        let line = Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 200));
-                        if s.fade_in > 0.0 {
-                            let x = (body.left() + s.fade_in * pps).min(body.right());
-                            p.line_segment([body.left_bottom(), Pos2::new(x, body.top())], line);
-                        }
-                        if s.fade_out > 0.0 {
-                            let x = (body.right() - s.fade_out * pps).max(body.left());
-                            p.line_segment([Pos2::new(x, body.top()), body.right_bottom()], line);
-                        }
-                        let label = if s.mute { Some("muted".to_string()) } else if s.gain_db != 0.0 { Some(format!("{:+.0} dB", s.gain_db)) } else { None };
-                        let label = match (label, s.duck) {
-                            (Some(l), true) => Some(format!("{l} · ducks")),
-                            (None, true) => Some("ducks".into()),
-                            (l, false) => l,
-                        };
-                        if let Some(l) = label.filter(|_| r.width() > 50.0) {
-                            p.with_clip_rect(r).text(r.right_top() + Vec2::new(-6.0, 1.5), Align2::RIGHT_TOP, l, FontId::proportional(10.0), Color32::WHITE);
-                        }
-                    };
+                    let sound_marks = |r: Rect, s: &retrocut_core::Sound| timeline_paint::sound_marks(&p, pps, r, s);
                     // Keyframes as small diamonds along the bottom of the clip.
-                    let keys = |r: Rect, m: &retrocut_core::Motion, fx: &[retrocut_core::Effect]| {
-                        if r.width() < 4.0 {
-                            return;
-                        }
-                        for at in m.keys.iter().map(|k| k.at).chain(fx.iter().flat_map(|e| e.keys.iter().map(|k| k.at))) {
-                            let x = r.left() + at.secs() as f32 * pps;
-                            if x >= r.left() - 1.0 && x <= r.right() + 1.0 {
-                                let cx = if r.width() >= 8.0 {
-                                    x.clamp(r.left() + 4.0, r.right() - 4.0)
-                                } else {
-                                    r.center().x
-                                };
-                                let c = Pos2::new(cx, r.bottom() - 7.0);
-                                let d = 4.0;
-                                p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -d), c + Vec2::new(d, 0.0), c + Vec2::new(0.0, d), c + Vec2::new(-d, 0.0)], Color32::WHITE, Stroke::new(1.0_f32, Color32::BLACK)));
-                            }
-                        }
-                    };
+                    let keys = |r: Rect, m: &retrocut_core::Motion, fx: &[retrocut_core::Effect]| timeline_paint::keys(&p, pps, r, m, fx);
                     // A small colour dot on clips that have a look.
-                    let graded = |r: Rect| {
-                        if r.width() > 24.0 {
-                            let c = Pos2::new(r.right() - 9.0, r.top() + 9.0);
-                            p.circle(c, 4.0, accent(), Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
-                        }
-                    };
+                    let graded = |r: Rect| timeline_paint::graded(&p, r);
                     // A small "fx" tag on clips with effects (dim when all are off).
-                    let fx_badge = |r: Rect, on: bool| {
-                        if r.width() > 48.0 {
-                            let tag = Rect::from_min_size(Pos2::new(r.right() - 36.0, r.top() + 3.0), Vec2::new(18.0, 12.0));
-                            p.rect_filled(tag, 3.0, Color32::from_black_alpha(170));
-                            p.text(tag.center(), Align2::CENTER_CENTER, "fx", FontId::proportional(9.5), if on { Color32::WHITE } else { Color32::from_gray(130) });
-                        }
-                    };
+                    let fx_badge = |r: Rect, on: bool| timeline_paint::fx_badge(&p, r, on);
                     // Visual overlay for freeze-frame hold areas: icy frost tint,
                     // diagonal hatch pattern, cyan border, and a "❄ FREEZE · X.Xs" pill.
-                    let paint_freeze_area = |r: Rect, dur_secs: f64, selected: bool| {
-                        let inner = r.shrink2(Vec2::new(0.5, 2.0));
-                        let body = clip_body(r);
-                        if body.width() > 2.0 && body.height() > 2.0 {
-                            let vis_body = body.intersect(view);
-                            if vis_body.width() > 0.0 {
-                                let hp = p.with_clip_rect(vis_body);
-                                hp.rect_filled(vis_body, 2.0, Color32::from_rgba_unmultiplied(56, 189, 248, 44));
-                                let step = 12.0_f32;
-                                let h = body.height();
-                                let mut x = ((vis_body.left() - h - body.left()) / step).floor() * step + body.left();
-                                let end_x = vis_body.right();
-                                while x < end_x {
-                                    hp.line_segment(
-                                        [Pos2::new(x, body.bottom()), Pos2::new(x + h, body.top())],
-                                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(125, 211, 252, 70)),
-                                    );
-                                    x += step;
-                                }
-                            }
-                        }
-                        if !selected {
-                            p.rect_stroke(inner, 3.0, Stroke::new(1.5_f32, Color32::from_rgb(56, 189, 248)), StrokeKind::Inside);
-                        }
-                        if inner.width() >= 24.0 && body.height() >= 14.0 {
-                            let (badge_w, label): (f32, String) = if inner.width() >= 104.0 {
-                                (90.0_f32, format!("❄ FREEZE · {dur_secs:.1}s"))
-                            } else if inner.width() >= 66.0 {
-                                (58.0_f32, "❄ FREEZE".to_string())
-                            } else {
-                                (18.0_f32, "❄".to_string())
-                            };
-                            let pill = Rect::from_center_size(
-                                Pos2::new(inner.center().x, body.center().y.max(inner.top() + 18.0)),
-                                Vec2::new(badge_w.min(inner.width() - 6.0), 14.0),
-                            );
-                            p.rect_filled(pill, 4.0, Color32::from_rgba_unmultiplied(12, 38, 62, 228));
-                            p.rect_stroke(pill, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(56, 189, 248)), StrokeKind::Inside);
-                            p.with_clip_rect(pill).text(
-                                pill.center(),
-                                Align2::CENTER_CENTER,
-                                label,
-                                FontId::proportional(9.5),
-                                Color32::from_rgb(186, 230, 253),
-                            );
-                        }
-                    };
+                    let paint_freeze_area = |r: Rect, dur_secs: f64, selected: bool| timeline_paint::freeze_area(&p, view, r, dur_secs, selected);
                     // What is under the pointer, for right-click menus and
                     // dragging connected clips between rows.
                     let mut story_rects: Vec<(ClipId, Rect)> = Vec::new();
