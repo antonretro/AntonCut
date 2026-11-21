@@ -734,7 +734,16 @@ pub fn decode_video(job: &VideoJob, on_frame: impl FnMut(u64, Vec<u8>) -> bool) 
     let mut cmd = retrocut_media::command("ffmpeg");
     // Preview graphs run beside the editor. Avoid spawning a worker per CPU
     // for every small paused frame; the export path has its own settings.
-    cmd.args(["-v", "error", "-nostdin", "-filter_threads", "2", "-filter_complex_threads", "2"]);
+    // Playing a shot of several layers is the heaviest preview work: give
+    // it more threads (a paused frame keeps 2). On the Top 10, 3-layer shots
+    // went from 42-56 to 62-84 fps. RC_LAYER_THREADS sets it by hand, for
+    // measuring with the heavy_fps example.
+    let threads = match job.layered {
+        Some(seg) if job.length.secs() > 0.5 => std::env::var("RC_LAYER_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(2 + 2 * seg.overlays.len().min(2)),
+        _ => 2,
+    }
+    .to_string();
+    cmd.args(["-v", "error", "-nostdin", "-filter_threads", &threads, "-filter_complex_threads", &threads]);
     if let Some(seg) = job.layered {
         let (inputs, graph, _) = segment_graph(seg, job.out, job.fps, 0, "out");
         cmd.args(inputs).args(["-filter_complex", &graph, "-map", "[out]"]);
