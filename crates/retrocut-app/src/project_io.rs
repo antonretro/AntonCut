@@ -177,16 +177,22 @@ impl App {
         }
         for path in expanded {
             self.pending += 1;
+            let n = self.import_given;
+            self.import_given += 1;
             let (tx, ctx) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                tx.send(media_item(path)).ok();
+                tx.send((n, media_item(path))).ok();
                 ctx.request_repaint();
             });
         }
     }
 
     pub(crate) fn collect_imports(&mut self) {
-        while let Ok(result) = self.rx.try_recv() {
+        while let Ok((n, result)) = self.rx.try_recv() {
+            self.import_waiting.insert(n, result);
+        }
+        while let Some(result) = self.import_waiting.remove(&self.import_next) {
+            self.import_next += 1;
             self.pending = self.pending.saturating_sub(1);
             match result {
                 Ok(item) => {

@@ -57,14 +57,14 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 - **Start-up and opening:** measure, then make thumbnails and waveforms ready before they're needed.
 
 ## 2. Never loses work, never breaks
-- ✅ **Crash recovery:** after a crash (or power cut), starting AntonCut with nothing reopens its projects where you were (page, playhead, zoom, scroll) and says so; a crash also writes `crash-<time>.txt` (what went wrong, where) to `%APPDATA%RetroCutsessions`. Tested by killing a window.
-- **Screen tests on every build:** windowless shots of the main screens compared with the last good ones.
+- ✅ **Crash recovery:** after a crash (or power cut), starting AntonCut with nothing reopens its projects where you were (page, playhead, zoom, scroll) and says so; a crash also writes `crash-<time>.txt` (what went wrong, where) to `%APPDATA%\RetroCut\sessions`. Tested by killing a window.
+- ✅ **Screen tests on every build:** `python tools/screen_check.py` takes windowless shots of 9 main screens (test media only) and compares them with `tests/screens/`; changes are marked in red in `last-run/`. `--update` when a change was meant. Its first run caught imports landing in a random order (fixed: files go in in the order given).
 - **One edit path** (refactor step 5): every change is one undo step.
 - 🔨 **Refactor** of the big files (docs/refactor-plan.md).
 
 ## 3. Pro tools
 - **Motion tracking:** pick a point on a clip; a title, blur or clip follows it (as motion keyframes you can still edit).
-- **Keyframe graph:** the curve between keyframes, drag the handles for ease in/out.
+- **Keyframe graph:** the curve between keyframes, drag the handles for ease in/out. Plus an **Ease button**: select keyframes, press Ease, they get a nice smooth ease (Anthony, Nov 21).
 - **Audio per track:** EQ (low/mid/high) and a compressor on each mixer strip.
 - **Multicam:** game footage and face cam lined up by their sound; switch angle with 1/2/3 while it plays.
 - **Colour:** add what's missing next to the GPU grading (HSL qualifier on the GPU, live scopes while playing).

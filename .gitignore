@@ -3,3 +3,4 @@
 *.rcproj.tmp
 /dist
 /.cargo
+tests/screens/last-run/

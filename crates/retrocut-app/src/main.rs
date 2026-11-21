@@ -259,8 +259,14 @@ struct App {
     px_per_sec: f32,
     status: String,
     pending: usize,
-    tx: Sender<Probed>,
-    rx: Receiver<Probed>,
+    /// Imports are probed side by side but go in in the order they were
+    /// given: each gets a number, and one that finishes early waits for
+    /// the ones before it.
+    tx: Sender<(u64, Probed)>,
+    rx: Receiver<(u64, Probed)>,
+    import_given: u64,
+    import_next: u64,
+    import_waiting: std::collections::BTreeMap<u64, Probed>,
     started: Instant,
     first_frame_ms: Option<u128>,
     frame_dt_ema: f32,
@@ -529,6 +535,9 @@ impl App {
             pending: 0,
             tx,
             rx,
+            import_given: 0,
+            import_next: 0,
+            import_waiting: Default::default(),
             started: Instant::now(),
             first_frame_ms: None,
             frame_dt_ema: 1.0 / 60.0,
