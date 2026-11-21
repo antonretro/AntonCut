@@ -23,6 +23,13 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.3.3",
         &[
+            "Footage search: on the Library page, describe a shot (\"racing karts\", \"a dark cave\", \"a menu screen\") and AntonCut finds those moments in your videos; double-click one to add it. Each video is looked at once, all on this PC.",
+            "Cut to the beat: AntonCut finds a song's tempo, beats and bars. Mark the bars puts a marker on every bar, and Cut to the beat moves the selected cuts onto the nearest beat.",
+            "Slow zooms and pans on pictures are drawn exactly: no more shimmer or stepping, like an old game console.",
+            "Make a Short now hears laughing, cheering, shouting and explosions, and picks the part with the most of them.",
+            "Voice cuts get a second opinion from a speech detector, so a cut never lands on a quiet word the transcript missed.",
+            "Footage pickers skip menu, loading and title screens, and Check the shots points them out.",
+            "Titles can use any font installed on your PC.",
             "Auto Top 10: one button on the Sections panel makes the sections from your script, drops in your recorded voice and fills every empty section with good moments from the pool folder named after its game.",
             "Smart B-roll fill: right-click a section > Fill with footage from a folder: about a shot every 3 seconds, picked for brightness, detail and movement.",
             "Voice drop-in: one long voiceover is cut into the script's sections by its words, and each section fits its voice.",

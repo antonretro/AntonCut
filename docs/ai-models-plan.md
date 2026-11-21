@@ -22,11 +22,11 @@ without any model that isn't there (like menu spotting does now).
 
 | # | Model | Size | Built in / pack | What it does in AntonCut |
 |---|---|---|---|---|
-| 1 | CLIP text encoder (clip-vit-base-patch32, quantized ONNX) | ~64 MB | pack (with the image model already downloaded) | **Search footage by describing it** ("coaster loop", "boss fight"); match B-roll to what each script line says; tag clips in the library |
-| 2 | Silero VAD | ~2 MB | built in | Exact speech detection: tighter voice cuts, silence removal, better ducking |
-| 3 | DeepFilterNet | ~10 MB | built in | Voice noise and echo removal, better than ffmpeg's afftdn |
+| 1 ✅ | CLIP text encoder (clip-vit-base-patch32, quantized ONNX) | ~64 MB | pack (with the image model already downloaded) | **Search footage by describing it** ("coaster loop", "boss fight"); match B-roll to what each script line says; tag clips in the library. Done Nov 22: Library page "Describe a shot", AI tools `index_footage` / `find_shots` (`retrocut-media/src/clip_search.rs`); 4 videos looked at in 27 s, a search takes about 1 s |
+| 2 ✅ | Silero VAD | ~2 MB | built in | Exact speech detection. Done Nov 22 (`retrocut-media/src/vad.rs`): Take Picker, Tighten pauses and the Voice Editor never treat heard talking as silence. Still to use it for: ducking |
+| 3 | DeepFilterNet | ~10 MB | built in | Voice noise and echo removal, better than ffmpeg's afftdn. Downloaded Nov 22 (models/deepfilternet3: enc, erb_dec, df_dec ONNX); not wired yet: needs its whole DSP around the models (ERB features, deep filtering, overlap-add) ported. About one session |
 | 4 ✅ | Beat tracking: a DSP tracker in `retrocut-core/src/beats.rs` (onsets, tempo, Ellis dynamic programming, bars), no model needed. Checked on "Sunny Day Park" against its MIDI: 139.9 BPM (true 140), beats within ~20 ms | none | built in | Beat markers on music, and a "cut to the beat" button (the trailer's beats were worked out by hand) |
-| 5 | YAMNet (sound events) | ~4 MB | built in | Hears laughs, cheers, explosions, crashes: better moments for Make a Short and highlights |
+| 5 ✅ | YAMNet (sound events) | ~15 MB | built in | Hears laughs, cheers, explosions, crashes. Done Nov 22 (`retrocut-media/src/sound_events.rs`): Make a Short counts them; AI tool `hear_moments`. 10 min of sound in about 2 s |
 | 6 | Demucs (htdemucs) | ~80 MB | pack | Separate voice from game music: remove game music under commentary, or keep only music |
 | 7 | RIFE (frame interpolation) | ~10 MB | built in | Smooth slow motion from 60 fps, smoother speed ramps |
 | 8 | Real-ESRGAN small / Anime4K shaders | 5-20 MB | built in | Upscale Wii / GameCube / N64 captures to crisp 1080p |
@@ -39,6 +39,14 @@ without any model that isn't there (like menu spotting does now).
 Each model: check its licence allows shipping it (Apache/MIT/BSD are fine;
 note anything else and ask Anthony), measure speed on this PC, add a test
 with a real clip, and an AI tool so Claude can use it too.
+
+## Runner (decided Nov 22)
+
+Kept Python + onnxruntime for now: every model is a small helper script
+built into AntonCut (`retrocut-media/assets/*.py`), written next to its model
+when first used, and the feature quietly hides when Python or the model is
+missing. Moving to the `ort` crate (no Python needed) is the next step before
+these work on other PCs; the Packs list in Preferences goes with it.
 
 ## Order for tomorrow
 
