@@ -587,10 +587,67 @@ impl App {
                         }
                     });
                 });
+                if retrocut_media::clip_search::available() {
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let edit = ui
+                            .add(egui::TextEdit::singleline(&mut self.shots.query).hint_text("Describe a shot: racing karts, a dark cave…").desired_width(260.0))
+                            .on_hover_text("Finds moments by what is on screen, in the videos listed below. Narrow the list with the search box first (a game's folder name, say). Each video is looked at once; it all runs on this PC.");
+                        let go = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let busy = self.shots.busy();
+                        if (ui.add_enabled(!busy && !self.shots.query.trim().is_empty(), egui::Button::new("Find")).clicked() || go) && !busy {
+                            let files: Vec<PathBuf> = shown.iter().map(|&i| &self.x.files[i]).filter(|f| f.kind == Kind::Video).map(|f| f.path.clone()).collect();
+                            self.find_shots(files, ctx);
+                        }
+                        if !self.shots.hits.is_empty() && ui.small_button("× Clear").on_hover_text("Back to the file list").clicked() {
+                            self.shots.hits.clear();
+                            self.shots.note.clear();
+                        }
+                        if !self.shots.note.is_empty() {
+                            ui.label(egui::RichText::new(&self.shots.note).color(DIM));
+                        }
+                    });
+                }
             });
 
             if self.x.settings.libraries.is_empty() {
                 ui.centered_and_justified(|ui| ui.weak("Link a folder on the left to see your footage here."));
+                return;
+            }
+            if !self.shots.hits.is_empty() {
+                let mut add = None;
+                egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 24.0, self.shots.hits.len(), |ui, rows| {
+                    for row in rows {
+                        let h = &self.shots.hits[row];
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+                        let p = ui.painter().with_clip_rect(rect);
+                        if resp.hovered() {
+                            p.rect_filled(rect, 0.0, Color32::from_white_alpha(10));
+                        } else if row % 2 == 1 {
+                            p.rect_filled(rect, 0.0, Color32::from_white_alpha(3));
+                        }
+                        // How good a match: 0.18 and below reads as empty, 0.32 as full.
+                        let fill = ((h.score - 0.18) / 0.14).clamp(0.05, 1.0);
+                        let bar = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.center().y - 4.0), Vec2::new(40.0, 8.0));
+                        p.rect_filled(bar, 3.0, Color32::from_white_alpha(18));
+                        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(40.0 * fill, 8.0)), 3.0, accent());
+                        let y = rect.center().y;
+                        p.text(Pos2::new(rect.left() + 62.0, y), Align2::LEFT_CENTER, crate::shot_search_ui::clock(h.secs), FontId::monospace(12.0), TEXT);
+                        let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let used = self.project.media.iter().any(|m| m.path == h.path);
+                        p.text(Pos2::new(rect.left() + 130.0, y), Align2::LEFT_CENTER, if used { format!("{name}   ✔ in project") } else { name }, FontId::proportional(12.0), TEXT);
+                        p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0_f32, LINE.linear_multiply(0.4)));
+                        if resp.double_clicked() {
+                            add = Some(h.clone());
+                        }
+                        resp.on_hover_text(format!("{}
+Double-click: add 5 s from here to the end of the storyline", h.path.display()));
+                    }
+                });
+                if let Some(h) = add {
+                    self.add_found_shot(&h, ctx);
+                }
                 return;
             }
             let now = SystemTime::now();

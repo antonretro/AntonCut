@@ -61,6 +61,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("list_recent", "Recently opened projects, newest first.", &[]),
     ("link_library_folder", "Link an existing local folder for media search. Files stay in place.", &["path:string"]),
     ("search_library", "Footage in the linked library folders, newest first. Query matches folder and file names.", &["query?:string", "limit?:number"]),
+    ("index_footage", "Let footage search look at the library videos whose folder or file name contains `filter` (all when left out), so find_shots can search them. About 7 s per new video; videos already looked at are skipped. `folder` looks in that folder instead of the linked ones. Returns how many are ready.", &["filter?:string", "folder?:string"]),
+    ("find_shots", "Find moments in library videos by describing what is on screen (\"racing karts\", \"a dark cave\", \"a boss fight\", \"a menu screen\"), best first: path, seconds, score (0.2 weak, 0.3 strong). Only videos already looked at by index_footage; `filter` narrows by folder or file name, `folder` looks in that folder instead of the linked ones. Runs on this PC.", &["query:string", "filter?:string", "folder?:string", "limit?:number"]),
     ("import_media", "Import video, audio or image files into the project. Returns their media ids.", &["paths:array"]),
     ("list_timeline", "Every clip on the timeline with its id, position and source range.", &[]),
     ("add_avatar", "Add a built-in avatar at timeline time at. x/y are fractional frame coordinates and scale is relative to frame height. speech accepts consecutive start/end pairs in seconds relative to the avatar, so different characters can respond to different lines in a shared transcript. Eyes: Friendly, Relaxed, Creepy Stare. Expression: smile or neutral.", &["look:string", "at:number", "duration?:number", "x?:number", "y?:number", "scale?:number", "eyes?:string", "expression?:string", "flip?:boolean", "speak?:boolean", "speech?:numbers"]),
@@ -495,6 +497,8 @@ fn label(tool: &str, a: &Value, project: &Project) -> String {
         "set_sound" | "set_mix" => "Changing the sound".into(),
         "set_motion" => with("Animating", clip("clip_id")),
         "import_media" => "Importing media".into(),
+        "index_footage" => "Looking at the footage".into(),
+        "find_shots" => with("Finding shots", a["query"].as_str().unwrap_or("").to_string()),
         "transcribe" => "Listening to the voice".into(),
         "set_script" => "Writing the script".into(),
         "export" => "Exporting".into(),
@@ -1066,6 +1070,30 @@ impl Server {
                     .map(|f| json!({ "path": f.path, "size": library::size_text(f.size), "changed": library::age_text(f.modified, now) }))
                     .collect();
                 text(json!({ "folders": settings.libraries, "backdrops": settings.backdrops, "files": files }))
+            }
+            "index_footage" | "find_shots" => {
+                if !retrocut_media::clip_search::available() {
+                    return Err("Footage search needs the CLIP pack (models/clip-b32 with the text model) and Python with onnxruntime, numpy and tokenizers.".into());
+                }
+                let filter = a["filter"].as_str().unwrap_or("").to_lowercase();
+                let folders = match a["folder"].as_str() {
+                    Some(f) => vec![PathBuf::from(f)],
+                    None => Settings::load().libraries,
+                };
+                let mut files: Vec<std::path::PathBuf> =
+                    library::scan(&folders).into_iter().filter(|f| f.kind == library::Kind::Video && f.key.contains(&filter)).map(|f| f.path).collect();
+                files.extend(self.project.media.iter().filter(|m| m.has_video && !m.still && m.path.to_string_lossy().to_lowercase().contains(&filter)).map(|m| m.path.clone()));
+                files.sort();
+                files.dedup();
+                if name == "index_footage" {
+                    let ready = retrocut_media::clip_search::index(&files, |_, _| {}).ok_or("Footage search couldn't run")?;
+                    text(json!({ "videos": files.len(), "ready": ready }))
+                } else {
+                    let query = a["query"].as_str().ok_or("`query` is required")?;
+                    let limit = a["limit"].as_u64().unwrap_or(12) as usize;
+                    let hits = retrocut_media::clip_search::search(&files, query, limit).ok_or("Footage search couldn't run")?;
+                    text(json!(hits.iter().map(|h| json!({ "path": h.path, "seconds": h.secs, "score": h.score })).collect::<Vec<_>>()))
+                }
             }
             "import_media" => {
                 let paths = a["paths"].as_array().ok_or("`paths` (a list of file paths) is required")?;
