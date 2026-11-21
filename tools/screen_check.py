@@ -42,13 +42,14 @@ SCREENS = [
     ("sound", FOOTAGE + ["--timeline", "--sound", "--wait", "4"]),
     ("captions", FOOTAGE + ["--timeline", "--captions", "--wait", "3"]),
     ("ship", FOOTAGE + ["--timeline", "--ship", "--wait", "3"]),
-    ("commands", FOOTAGE + ["--timeline", "--commands", "--wait", "3"]),
+    ("commands", FOOTAGE + ["--timeline", "--commands", "--wait", "5"]),
 ]
 
 # A pixel counts as changed past this much (0-255, any channel), and a
-# screen as changed when more than this share of its pixels did.
+# screen as changed when more pixels than this did (a new small button is
+# a few hundred).
 PIXEL = 40
-SHARE = 0.004
+MAX_PIXELS = 120
 
 
 def ignored(h, w):
@@ -56,7 +57,7 @@ def ignored(h, w):
     m = np.zeros((h, w), bool)
     sx, sy = w / 1600, h / 1000
     m[int(950 * sy):, int(1200 * sx):] = True  # version, build time, opened-in-ms
-    m[int(850 * sy):int(950 * sy), int(1200 * sx):] = True  # toasts
+    m[int(760 * sy):int(950 * sy), int(1150 * sx):] = True  # toasts
     m[:int(30 * sy), int(600 * sx):int(1000 * sx)] = True  # title "Saved" / time
     return m
 
@@ -76,14 +77,17 @@ def compare(good, new, diff_out):
     a = np.asarray(Image.open(good).convert("RGB")).astype(np.int16)
     b = np.asarray(Image.open(new).convert("RGB")).astype(np.int16)
     if a.shape != b.shape:
-        return 1.0
+        return a.shape[0] * a.shape[1], None
     changed = (np.abs(a - b).max(axis=2) > PIXEL) & ~ignored(*a.shape[:2])
-    share = changed.mean()
-    if share > SHARE:
+    count = int(changed.sum())
+    box = None
+    if count > MAX_PIXELS:
         dim = (b * 0.35).astype(np.uint8)
         dim[changed] = (255, 40, 40)
         Image.fromarray(dim).save(diff_out)
-    return share
+        ys, xs = np.nonzero(changed)
+        box = (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
+    return count, box
 
 
 def main():
@@ -112,9 +116,9 @@ def main():
             shutil.copyfile(new, good)
             print(f"  kept  {name}")
             continue
-        share = compare(good, new, os.path.join(RUN, name + "-diff.png"))
-        if share > SHARE:
-            print(f"  DIFF  {name}: {share:.1%} of the screen changed (see last-run/{name}-diff.png)")
+        count, box = compare(good, new, os.path.join(RUN, name + "-diff.png"))
+        if count > MAX_PIXELS:
+            print(f"  DIFF  {name}: {count} pixels changed, within {box} (see last-run/{name}-diff.png)")
             failed.append(name)
         else:
             print(f"  ok    {name}")

@@ -64,7 +64,7 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 
 ## 3. Pro tools
 - **Motion tracking:** pick a point on a clip; a title, blur or clip follows it (as motion keyframes you can still edit).
-- **Keyframe graph:** the curve between keyframes, drag the handles for ease in/out. Plus an **Ease button**: select keyframes, press Ease, they get a nice smooth ease (Anthony, Nov 21).
+- ✅ **Keyframe ease:** the curve editor was already there (Motion › Animation: pick "Custom curve" on a keyframe and drag its two handles). New: the **Ease button** (Anthony, Nov 21): click keyframe diamonds on the timeline (Ctrl/Shift+click for more), press **Ease** on the toolbar or **E**, and they get **Smooth** (a soft start and soft landing, now the first ease preset). With none picked it smooths every keyframe on the selected clips. Also in the diamond's right-click menu, on the Motion page's keyframe sheet, and as the AI tool `ease_keyframes`.
 - **Audio per track:** EQ (low/mid/high) and a compressor on each mixer strip.
 - **Multicam:** game footage and face cam lined up by their sound; switch angle with 1/2/3 while it plays.
 - **Colour:** add what's missing next to the GPU grading (HSL qualifier on the GPU, live scopes while playing).

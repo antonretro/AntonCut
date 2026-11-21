@@ -161,6 +161,10 @@ impl App {
         if split {
             self.split();
         }
+        // E: smooth the picked keyframes (the Ease button).
+        if ctx.input(|i| !i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::E)) {
+            self.ease_keyframes();
+        }
         // B alone picks the Blade tool; B again (or Esc) puts it away.
         let (b, esc) = ctx.input(|i| (!i.modifiers.command && !i.modifiers.alt && i.key_pressed(Key::B), i.key_pressed(Key::Escape)));
         if b && self.tool != edit_tools::EditTool::Blade {

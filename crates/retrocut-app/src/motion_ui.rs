@@ -335,6 +335,17 @@ impl App {
                     }
                     changed = true;
                 }
+                let smooth = m.keys.len() > 1 && m.keys.iter().all(|k| k.ease == Ease::SMOOTH);
+                if ui
+                    .add_enabled(m.keys.len() > 1 && !smooth, egui::Button::new("Ease"))
+                    .on_hover_text(if smooth { "Already smooth" } else { "Smooth every keyframe: a soft start and a soft landing between each keyframe and the next (E on the timeline)" })
+                    .clicked()
+                {
+                    for k in m.keys.iter_mut() {
+                        k.ease = Ease::SMOOTH;
+                    }
+                    changed = true;
+                }
                 if ui.add_enabled(!m.keys.is_empty(), egui::Button::new("Clear All Keys")).clicked() {
                     m.base = m.at(local.secs());
                     m.keys.clear();

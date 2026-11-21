@@ -89,7 +89,13 @@ pub enum Ease {
 }
 
 impl Ease {
-    pub const PRESETS: [(Ease, &'static str); 5] = [
+    /// The "nice" ease the Ease button gives: a soft start and a soft
+    /// landing, stronger than plain ease in & out (an S curve like
+    /// easeInOutCubic), so a move reads as one smooth motion.
+    pub const SMOOTH: Ease = Ease::Bezier([0.65, 0.0, 0.35, 1.0]);
+
+    pub const PRESETS: [(Ease, &'static str); 6] = [
+        (Ease::SMOOTH, "Smooth"),
         (Ease::Linear, "Linear"),
         (Ease::EaseIn, "Ease in"),
         (Ease::EaseOut, "Ease out"),
@@ -98,9 +104,9 @@ impl Ease {
     ];
 
     pub fn name(self) -> &'static str {
-        match self {
-            Ease::Bezier(_) => "Custom curve",
-            e => Ease::PRESETS.iter().find(|(p, _)| *p == e).map_or("", |(_, n)| n),
+        match Ease::PRESETS.iter().find(|(p, _)| *p == self) {
+            Some((_, n)) => n,
+            None => "Custom curve",
         }
     }
 

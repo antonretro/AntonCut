@@ -1016,7 +1016,12 @@ impl App {
                                     Color32::WHITE
                                 };
                                 let size = if m.keys[k].ease == Ease::Hold { 4.0 } else { 5.0 };
-                                diamond(p, Pos2::new(x, cy), size, fill);
+                                if self.key_picked(c.id, None, at) {
+                                    diamond(p, Pos2::new(x, cy), size + 3.0, Color32::WHITE);
+                                    diamond(p, Pos2::new(x, cy), size + 1.0, accent());
+                                } else {
+                                    diamond(p, Pos2::new(x, cy), size, fill);
+                                }
                                 hits.push((Rect::from_center_size(Pos2::new(x, cy), Vec2::new(12.0, h)), Hit::Key(c.id, at, c.start, None)));
                             }
                         }
@@ -1053,7 +1058,13 @@ impl App {
                                     for key in &effect.keys {
                                         if key.at < Time::ZERO || key.at > c.len { continue; }
                                         let centre = Pos2::new(x_of(c.start+key.at),cy);
-                                        diamond(&p.with_clip_rect(bar.intersect(rows_view)),centre,4.0,accent());
+                                        let dp = p.with_clip_rect(bar.intersect(rows_view));
+                                        if self.key_picked(c.id, Some(index), key.at) {
+                                            diamond(&dp, centre, 7.0, Color32::WHITE);
+                                            diamond(&dp, centre, 5.0, accent());
+                                        } else {
+                                            diamond(&dp, centre, 4.0, accent());
+                                        }
                                         let hit = Rect::from_center_size(centre,Vec2::new(12.0,h)).intersect(bar);
                                         hits.push((hit,Hit::Key(c.id,key.at,c.start,Some(index))));
                                     }
@@ -1182,12 +1193,24 @@ impl App {
         let clicked = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.double_clicked()).filter(|p| rows_view.contains(*p));
         if let Some(pos) = clicked {
             match hit_at(pos) {
-                Some(Hit::Key(id, at, start, _)) => {
+                Some(Hit::Key(id, at, start, effect)) => {
                     out.claimed = true;
-                    self.click_clip(Some(*id), false);
-                    self.t.selected = None;
-                    self.ti.selected = None;
-                    self.seek(*start + *at);
+                    let key = retrocut_core::ease_keys::KeyRef { clip: *id, effect: *effect, at: *at };
+                    if ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                        // Ctrl or Shift+click: add it to the picked keyframes, or take it out.
+                        match self.tracks.key_sel.iter().position(|k| *k == key) {
+                            Some(i) => drop(self.tracks.key_sel.remove(i)),
+                            None => self.tracks.key_sel.push(key),
+                        }
+                        let n = self.tracks.key_sel.len();
+                        self.status = format!("{n} keyframe(s) picked. Ease (E) smooths them.");
+                    } else {
+                        self.tracks.key_sel = vec![key];
+                        self.click_clip(Some(*id), false);
+                        self.t.selected = None;
+                        self.ti.selected = None;
+                        self.seek(*start + *at);
+                    }
                 }
                 Some(Hit::Effects(id)) => {
                     out.claimed = true;
@@ -1306,6 +1329,30 @@ impl App {
         }
     }
 
+    /// Whether this keyframe is one of the picked ones.
+    fn key_picked(&self, clip: ClipId, effect: Option<usize>, at: Time) -> bool {
+        self.tracks.key_sel.iter().any(|k| k.clip == clip && k.effect == effect && (k.at - at).secs().abs() < SAME)
+    }
+
+    /// The Ease button (E): the picked keyframes, or with none picked every
+    /// keyframe on the selected clips, get the Smooth ease (a soft start
+    /// and a soft landing). One undo step.
+    pub(crate) fn ease_keyframes(&mut self) {
+        let keys = if self.tracks.key_sel.is_empty() { self.project.timeline.keys_of(&self.selection()) } else { self.tracks.key_sel.clone() };
+        if keys.is_empty() {
+            self.status = "Nothing to ease: click a keyframe diamond (Ctrl+click for more), or select a clip that has keyframes, then press Ease (E).".into();
+            return;
+        }
+        if keys.iter().any(|k| self.clip_locked(k.clip)) {
+            self.status = "Some of those keyframes are on a locked track. Unlock it on its header first.".into();
+            return;
+        }
+        let n = keys.len();
+        if let Some(changed) = self.edit("Smoothed keyframes", |t| t.ease_keys(&keys, Ease::SMOOTH)) {
+            self.status = if changed == 0 { format!("Those {n} keyframe(s) are already smooth.") } else { format!("Smoothed {changed} keyframe(s): each now eases in and out.") };
+        }
+    }
+
     /// The right-click menu on a keyframe diamond: its ease, go there, delete.
     pub(crate) fn keyframe_menu(&mut self, ui: &mut egui::Ui, id: ClipId, at: Time) -> bool {
         let Some(key) = self.project.timeline.motion(id).and_then(|m| m.keys.iter().find(|k| (k.at - at).secs().abs() < SAME)).cloned() else {
@@ -1314,6 +1361,18 @@ impl App {
         };
         let locked = self.clip_locked(id);
         let mut done = false;
+        let picked = self.tracks.key_sel.len();
+        let smooth_label = if picked > 1 { format!("Smooth the {picked} picked keyframes (E)") } else { "Smooth every keyframe on this clip (E)".to_string() };
+        if ui.add_enabled(!locked, egui::Button::new(smooth_label)).on_hover_text("A soft start and a soft landing between each keyframe and the next").clicked() {
+            if picked <= 1 {
+                self.tracks.key_sel.clear();
+                self.selected = Some(id);
+                self.tracks.multi.clear();
+            }
+            self.ease_keyframes();
+            done = true;
+        }
+        ui.separator();
         ui.label(egui::RichText::new("Ease to the next keyframe").color(DIM).small());
         for (ease, name) in Ease::PRESETS {
             if ui.add_enabled(!locked, egui::SelectableLabel::new(key.ease == ease, name)).clicked() {

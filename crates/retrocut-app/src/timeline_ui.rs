@@ -116,6 +116,12 @@ impl App {
                     let on_connected = self.selected.is_some_and(|id| self.project.timeline.connected.iter().any(|c| c.id == id));
                     if on_connected { self.toggle_link() } else { self.link_sound() }
                 }
+                if tool_text(ui, "Ease", false)
+                    .on_hover_text("Ease (E): smooth the picked keyframes (click a diamond, Ctrl+click for more), or every keyframe on the selected clips: a soft start and a soft landing")
+                    .clicked()
+                {
+                    self.ease_keyframes();
+                }
                 let cuts = self.project.timeline.clips.len() > 1;
                 if icon_btn(ui, Icon::Transition, "Add a cross dissolve (Ctrl+T) at the selected clip's ends or the cut nearest the playhead", cuts, false) {
                     self.add_default_transition();

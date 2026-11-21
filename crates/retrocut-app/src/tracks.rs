@@ -580,6 +580,9 @@ pub struct State {
     pub lanes_view: Option<Rect>,
     /// A keyframe diamond being dragged along a Motion sub-layer.
     pub key_drag: Option<crate::sublayers::KeyDrag>,
+    /// Keyframes picked on the Motion and Effects rows (click a diamond,
+    /// Ctrl or Shift+click for more), for the Ease button.
+    pub key_sel: Vec<retrocut_core::ease_keys::KeyRef>,
     /// A track name being retyped on its header: (short name, text so far).
     pub renaming: Option<(String, String)>,
     /// FCPX-style integrated audio sublayer at the bottom of video clips (default true).
@@ -616,6 +619,7 @@ impl Default for State {
             scroll_x: 0.0,
             lanes_view: None,
             key_drag: None,
+            key_sel: Vec::new(),
             renaming: None,
             integrated_audio: true,
             layer_props: None,
