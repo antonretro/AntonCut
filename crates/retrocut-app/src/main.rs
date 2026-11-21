@@ -59,6 +59,7 @@ mod user_scripts;
 mod sections;
 mod title_shadow;
 mod titles_ui;
+mod crash_recovery;
 mod timeline_marks;
 mod timeline_paint;
 mod timeline_ui;
@@ -400,6 +401,8 @@ struct App {
     splash_steps: Vec<String>,
     /// The other open projects, and the clips last copied (see `tabs.rs`).
     tabs: tabs::State,
+    /// The "where you were" note for crash recovery (`crash_recovery.rs`).
+    crash: crash_recovery::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -450,6 +453,8 @@ fn main() -> eframe::Result {
     if instances::hand_over(&instances::Registry::real(), &mut args) {
         return Ok(());
     }
+    // A crash leaves a report the next start can point at.
+    crash_recovery::install_panic_report();
     // Probing every graphics backend costs about 0.4 s at start. DirectX 12 is
     // on every Windows 10/11 PC, so use it unless the user picked another.
     #[cfg(windows)]
@@ -610,6 +615,7 @@ impl App {
             splash: Default::default(),
             splash_steps: splash_steps(),
             tabs: Default::default(),
+            crash: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
@@ -2045,6 +2051,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // A normal close: the next start shouldn't think it crashed.
+        self.clear_crash_note();
         // Never leave ffmpeg writing a half file after the window closes.
         self.x.stop_export();
         // "Don't save" was chosen in the closing question: leave the files as they are.
@@ -2091,6 +2099,7 @@ impl App {
         self.collect_proxies();
         self.poll_broll_fill();
         self.tend_render_cache();
+        self.tend_crash_note();
         self.collect_stabilization();
         self.collect_voice(ctx);
         self.voice_editor_window(ctx);

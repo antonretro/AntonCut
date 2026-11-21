@@ -57,7 +57,7 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 - **Start-up and opening:** measure, then make thumbnails and waveforms ready before they're needed.
 
 ## 2. Never loses work, never breaks
-- **Crash recovery:** after a crash, AntonCut reopens the project where you were (page, playhead, zoom, selection) and says so.
+- ✅ **Crash recovery:** after a crash (or power cut), starting AntonCut with nothing reopens its projects where you were (page, playhead, zoom, scroll) and says so; a crash also writes `crash-<time>.txt` (what went wrong, where) to `%APPDATA%RetroCutsessions`. Tested by killing a window.
 - **Screen tests on every build:** windowless shots of the main screens compared with the last good ones.
 - **One edit path** (refactor step 5): every change is one undo step.
 - 🔨 **Refactor** of the big files (docs/refactor-plan.md).

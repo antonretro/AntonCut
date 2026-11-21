@@ -78,8 +78,17 @@ impl App {
             }
             _ => self.import(args, &ctx),
         }
+        // Opened with nothing after a crash: back where it was.
+        let recovered = if plain && !home {
+            self.recover_after_crash()
+        } else {
+            // Opened with a file: that is what was asked for. An old note
+            // from a crash would only reopen the wrong thing later.
+            self.forget_crash_notes();
+            false
+        };
         // Opened with nothing: start at Home, and on first run ask the setup questions.
-        if plain || home {
+        if (plain && !recovered) || home {
             self.page = Page::Home;
             if !self.x.settings.onboarded {
                 self.h.setup = Some(0);
