@@ -402,26 +402,26 @@ impl App {
                 _ => {}
             }
         });
-        // Every shot, without exporting: black or blank moments.
+        // Every shot, without exporting: black or blank moments, and menus.
         ui.horizontal(|ui| {
             if self.h.shots.rx.is_some() {
                 ui.add(egui::ProgressBar::new(self.h.shots.progress).desired_width(200.0).text("Checking every shot…"));
             } else {
                 if ui
                     .button("Check the shots")
-                    .on_hover_text("Look at five points along every video shot for black screens, fades and blank menus. Runs in the background.")
+                    .on_hover_text("Look at five points along every video shot for black screens and fades, and at its middle for menus, results and title screens (when the menu spotter is installed). Runs in the background.")
                     .clicked()
                 {
                     acts.push(Act::CheckShots);
                 }
-                let current = self.h.shots.found.as_ref().filter(|(rev, _)| *rev == self.rev);
+                let current = self.h.shots.found.as_ref().filter(|(tl, _)| *tl == self.project.timeline);
                 match current {
                     Some((_, found)) if found.is_empty() => {
                         ui.label(egui::RichText::new("Every shot looks right.").small().color(GREEN));
                     }
                     Some((_, found)) => {
                         let slidable = found.iter().filter(|b| b.slide_to.is_some()).count();
-                        ui.label(egui::RichText::new(format!("{} with a black or blank moment", plural(found.len(), "shot"))).small().color(AMBER));
+                        ui.label(egui::RichText::new(format!("{} with a black, blank or menu moment", plural(found.len(), "shot"))).small().color(AMBER));
                         if slidable > 0
                             && ui
                                 .button(format!("Slide {} to a good moment", if slidable == 1 { "it".to_string() } else { format!("{slidable} of them") }))

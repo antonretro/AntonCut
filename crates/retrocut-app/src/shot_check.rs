@@ -35,6 +35,9 @@ pub struct BadShot {
     pub at: f64,
     /// A start in the file where the whole shot looks right, if one is near.
     pub slide_to: Option<f64>,
+    /// It shows a menu, results, title or loading screen (the menu spotter)
+    /// rather than going black.
+    pub menu: bool,
 }
 
 pub enum Msg {
@@ -46,8 +49,10 @@ pub enum Msg {
 pub struct State {
     pub rx: Option<Receiver<Msg>>,
     pub progress: f32,
-    /// What the last check found, and the timeline revision it was made at.
-    pub found: Option<(u64, Vec<BadShot>)>,
+    /// What the last check found, and the timeline it was made on (not a
+    /// revision number: background work like the render cache bumps that
+    /// without changing the edit).
+    pub found: Option<(retrocut_core::Timeline, Vec<BadShot>)>,
 }
 
 /// Points along a shot that are looked at, as shares of its length.
@@ -76,7 +81,31 @@ fn check(job: &Job) -> Option<BadShot> {
         .map(|s| job.source_in + s)
         .filter(|&u| u >= 0.5 && u + job.len <= job.media_len - 0.5)
         .find(|&u| first_blank(&job.path, u, job.len).is_none());
-    Some(BadShot { clip: job.clip, name: job.name.clone(), at: job.at + blank, slide_to })
+    Some(BadShot { clip: job.clip, name: job.name.clone(), at: job.at + blank, slide_to, menu: false })
+}
+
+/// Shots whose middle is a menu, results or title screen (when the menu
+/// spotter can run), each with a nearby start whose middle is gameplay.
+fn menu_shots(jobs: &[&Job]) -> Vec<BadShot> {
+    let mids: Vec<(&std::path::Path, f64)> = jobs.iter().map(|j| (j.path.as_path(), j.source_in + j.len * 0.5)).collect();
+    let Some(menus) = retrocut_media::menu_spot::are_menus(&mids) else { return Vec::new() };
+    let flagged: Vec<&&Job> = jobs.iter().zip(&menus).filter(|(_, m)| **m).map(|(j, _)| j).collect();
+    // Where each could slide: every step that stays in the file, asked in one go.
+    let tries: Vec<(usize, f64)> = flagged
+        .iter()
+        .enumerate()
+        .flat_map(|(i, j)| STEPS.iter().map(move |s| (i, j.source_in + s)).filter(move |(_, u)| *u >= 0.5 && u + j.len <= j.media_len - 0.5))
+        .collect();
+    let asks: Vec<(&std::path::Path, f64)> = tries.iter().map(|(i, u)| (flagged[*i].path.as_path(), u + flagged[*i].len * 0.5)).collect();
+    let ok = retrocut_media::menu_spot::are_menus(&asks).unwrap_or_default();
+    flagged
+        .iter()
+        .enumerate()
+        .map(|(i, j)| {
+            let slide_to = tries.iter().zip(&ok).find(|((k, u), menu)| *k == i && !**menu && first_blank(&j.path, *u, j.len).is_none()).map(|((_, u), _)| *u);
+            BadShot { clip: j.clip, name: j.name.clone(), at: j.at + j.len * 0.5, slide_to, menu: true }
+        })
+        .collect()
 }
 
 impl App {
@@ -151,6 +180,9 @@ impl App {
                 }
             });
             let mut found = found.into_inner().unwrap();
+            // Then menus, results and title screens among the rest.
+            let rest: Vec<&Job> = jobs.iter().filter(|j| !found.iter().any(|b: &BadShot| b.clip == j.clip)).collect();
+            found.extend(menu_shots(&rest));
             found.sort_by(|a, b| a.at.total_cmp(&b.at));
             let _ = tx.send(Msg::Done(found));
             ctx.request_repaint();
@@ -171,10 +203,10 @@ impl App {
         }
         if let Some(found) = finished {
             self.status = match found.len() {
-                0 => "Every shot looks right: no black or blank moments.".into(),
-                n => format!("{n} shot{} hit a black or blank moment; see the Check list.", if n == 1 { "" } else { "s" }),
+                0 => "Every shot looks right: no black, blank or menu moments.".into(),
+                n => format!("{n} shot{} hit a black, blank or menu moment; see the Check list.", if n == 1 { "" } else { "s" }),
             };
-            self.h.shots.found = Some((self.rev, found));
+            self.h.shots.found = Some((self.project.timeline.clone(), found));
             self.h.shots.rx = None;
         }
     }
@@ -188,7 +220,7 @@ impl App {
             return;
         }
         let n = moves.len();
-        let done = self.edit("Slid shots off black or blank moments", |t| {
+        let done = self.edit("Slid shots off black, blank or menu moments", |t| {
             for (id, to) in &moves {
                 let to = Time::from_secs(*to);
                 if let Some(c) = t.clips.iter_mut().find(|c| c.id == *id) {
@@ -210,10 +242,14 @@ impl App {
     pub(crate) fn shot_problems(&self) -> Vec<retrocut_core::review::Problem> {
         use retrocut_core::review::{Fix, Problem, Severity};
         match &self.h.shots.found {
-            Some((rev, found)) if *rev == self.rev => found
+            Some((tl, found)) if *tl == self.project.timeline => found
                 .iter()
                 .map(|b| {
-                    let mut p = Problem::new(b.at, "blank_shot", Severity::Warning, format!("{} goes black or blank here", b.name));
+                    let mut p = if b.menu {
+                        Problem::new(b.at, "menu_shot", Severity::Warning, format!("{} shows a menu, results or title screen here", b.name))
+                    } else {
+                        Problem::new(b.at, "blank_shot", Severity::Warning, format!("{} goes black or blank here", b.name))
+                    };
                     p.fix = Some(Fix {
                         text: if b.slide_to.is_some() { "\"Slide them to a good moment\" moves it a few seconds along the same video".into() } else { "double-click the clip and pick another part".into() },
                         tool: None,

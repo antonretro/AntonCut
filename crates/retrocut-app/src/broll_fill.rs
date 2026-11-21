@@ -69,6 +69,23 @@ fn pick(files: &[(PathBuf, MediaId, f64)], need: usize, on_progress: &dyn Fn(f32
         }
     }
     cands.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Menus, results and title screens look busy enough to score well: the
+    // menu spotter (when it can run) takes them out of the best ones.
+    let check = cands.len().min(need * 2 + 6);
+    let paths: Vec<(&std::path::Path, f64)> = cands[..check]
+        .iter()
+        .filter_map(|(_, m, t)| files.iter().find(|f| f.1 == *m).map(|f| (f.0.as_path(), *t)))
+        .collect();
+    if paths.len() == check {
+        if let Some(menus) = retrocut_media::menu_spot::are_menus(&paths) {
+            let mut i = 0;
+            cands.retain(|_| {
+                let keep = i >= check || !menus[i];
+                i += 1;
+                keep
+            });
+        }
+    }
     let mut chosen: Vec<(MediaId, f64)> = Vec::new();
     for (_, m, t) in cands {
         if chosen.iter().all(|(cm, ct)| *cm != m || (ct - t).abs() >= 12.0) {

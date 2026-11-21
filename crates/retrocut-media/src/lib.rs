@@ -4,6 +4,7 @@
 pub mod background;
 pub mod cache;
 pub mod listen;
+pub mod menu_spot;
 pub mod scenes;
 pub mod setup;
 pub mod thumbs;
