@@ -19,6 +19,10 @@ Where things stand on 2026-11-21:
 - First, a quick bug: slow zooms on still pictures wobble (see the top of
   docs/gpu-preview-plan.md). Fix it, then re-export the Fix a Theme Park
   trailer.
+- Then small AI models: docs/ai-models-plan.md (small ones built in,
+  bigger ones as optional packs; start with CLIP footage search, voice
+  detection, voice clean-up, beat tracking, sound events). Ask me before
+  any download.
 - Also still open: a hardening pass (play and edit my real projects hard
   to shake out rare bugs).
 - My Top 10 project: C:\Users\Anthony\Documents\Codex\2026-11-18\

@@ -78,3 +78,6 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 ## 5. Feels great
 - **Tidier menus** with the same right-click groups everywhere; shortcuts shown on hover.
 - **First-run tour:** a short guided walk through the main screen.
+
+## 6. Small AI models (Nov 21 list)
+- Plan: docs/ai-models-plan.md. Small models built in, bigger ones optional packs: CLIP footage search, voice detection, voice clean-up, beat tracking + cut to the beat, sound events, voice/music separation, slow-motion interpolation, retro upscaling, face cam cut-out, face-aware reframing, cut detection, on-screen text reading, scratch voiceover.
