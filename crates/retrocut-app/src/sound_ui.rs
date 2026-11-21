@@ -352,6 +352,7 @@ Not changed by the playback volume: this is the level the export will have (befo
                                         if s { mix.solo.push(lane) } else { mix.solo.retain(|x| *x != lane) }
                                     }
                                 });
+                                track_fx_button(ui, &mut mix, lane);
                             });
                         });
                     }
@@ -364,8 +365,8 @@ Not changed by the playback volume: this is the level the export will have (befo
                                 mix.master_db = 0.0;
                             }
                             ui.label(egui::RichText::new(db_text(mix.master_db)).small().monospace());
-                            // Same height as the other strips' Mute/Solo row.
-                            ui.add_space(ui.spacing().interact_size.y + ui.spacing().item_spacing.y);
+                            // Same height as the other strips' Mute/Solo and FX rows.
+                            ui.add_space(2.0 * (ui.spacing().interact_size.y + ui.spacing().item_spacing.y));
                         });
                     });
                 });
@@ -678,6 +679,52 @@ impl SoundPart {
         let mut d = s.clone();
         self.reset(&mut d);
         d != *s
+    }
+}
+
+/// A mixer strip's FX button: the track's EQ (low, mid, high) and
+/// compressor, with ready-made settings. Lit when the track has any.
+fn track_fx_button(ui: &mut egui::Ui, mix: &mut retrocut_core::Mix, lane: i32) {
+    let mut fx = mix.track_fx.get(&lane).copied().unwrap_or_default();
+    let on = !fx.is_flat();
+    let label = egui::RichText::new("FX").small().color(if on { accent() } else { TEXT });
+    ui.menu_button(label, |ui| {
+        ui.set_min_width(230.0);
+        ui.label(egui::RichText::new(format!("{}: EQ and compressor", lane_name(lane))).strong());
+        ui.label(egui::RichText::new("On every clip in this track, in the preview and the export.").small().color(DIM));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (name, preset, tip) in retrocut_core::sound::TrackFx::PRESETS {
+                if ui.selectable_label(fx == preset, name).on_hover_text(tip).clicked() {
+                    fx = preset;
+                }
+            }
+        });
+        ui.separator();
+        for (name, v, tip) in [("Low", &mut fx.low, "Below 120 Hz: rumble, bass"), ("Mid", &mut fx.mid, "Around 1 kHz: body, honk"), ("High", &mut fx.high, "Above 6 kHz: clarity, hiss")] {
+            ui.horizontal(|ui| {
+                ui.add_sized([36.0, 18.0], egui::Label::new(name)).on_hover_text(tip);
+                let r = ui.add(egui::Slider::new(v, -12.0..=12.0).suffix(" dB").fixed_decimals(1));
+                if r.double_clicked() {
+                    *v = 0.0;
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.add_sized([36.0, 18.0], egui::Label::new("Comp")).on_hover_text("Compressor: evens out loud and quiet parts");
+            let r = ui.add(egui::Slider::new(&mut fx.comp, 0.0..=1.0).custom_formatter(|v, _| if v <= 0.001 { "off".into() } else { format!("{:.0}%", v * 100.0) }));
+            if r.double_clicked() {
+                fx.comp = 0.0;
+            }
+        });
+        ui.label(egui::RichText::new("Double-click a slider to reset it.").small().color(DIM));
+    })
+    .response
+    .on_hover_text(if on { "This track has EQ or a compressor: click to change" } else { "EQ and compressor for this track" });
+    if fx.is_flat() {
+        mix.track_fx.remove(&lane);
+    } else {
+        mix.track_fx.insert(lane, fx);
     }
 }
 

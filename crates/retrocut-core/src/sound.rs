@@ -114,17 +114,83 @@ pub struct Mix {
     /// Gain the last loudness measurement asked for, in dB, so the preview
     /// sounds like the export. The export always measures again.
     pub measured_db: Option<f32>,
+    /// EQ and compressor by lane (see [`TrackFx`]); lanes without are flat.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_fx: BTreeMap<i32, TrackFx>,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { tracks: BTreeMap::new(), muted: Vec::new(), solo: Vec::new(), duck_db: 12.0, master_db: 0.0, loudness: Loudness::Off, measured_db: None }
+        Mix { tracks: BTreeMap::new(), muted: Vec::new(), solo: Vec::new(), duck_db: 12.0, master_db: 0.0, loudness: Loudness::Off, measured_db: None, track_fx: BTreeMap::new() }
+    }
+}
+
+/// A track's own EQ and compressor, on every clip in it (the mixer strip's
+/// FX button). Applied clip by clip, after the clip's own sound settings:
+/// on a track that plays one clip at a time (a voice, a song) that is the
+/// same as a bus; where clips overlap each is shaped on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TrackFx {
+    /// dB, -12..12: a shelf below 120 Hz, a bell at 1 kHz, a shelf above 6 kHz.
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+    /// Compressor, 0 (off) .. 1 (strong): evens out loud and quiet parts.
+    pub comp: f32,
+}
+
+impl TrackFx {
+    /// Ready-made settings, by name.
+    pub const PRESETS: [(&'static str, TrackFx, &'static str); 4] = [
+        ("Flat", TrackFx { low: 0.0, mid: 0.0, high: 0.0, comp: 0.0 }, "No EQ, no compressor"),
+        ("Voice", TrackFx { low: -4.0, mid: 1.5, high: 3.0, comp: 0.5 }, "Less rumble, clearer words, steadier level"),
+        ("Music under voice", TrackFx { low: 0.0, mid: -4.0, high: -1.0, comp: 0.25 }, "Room in the middle for the voice"),
+        ("Game sound", TrackFx { low: -2.0, mid: 0.0, high: 1.0, comp: 0.35 }, "Tames loud explosions and menus"),
+    ];
+
+    pub fn is_flat(&self) -> bool {
+        self.low.abs() < 0.05 && self.mid.abs() < 0.05 && self.high.abs() < 0.05 && self.comp <= 0.001
+    }
+
+    /// ffmpeg audio filters, or `None` when flat.
+    pub fn filter(&self) -> Option<String> {
+        let mut f = Vec::new();
+        let g = |x: f32| x.clamp(-12.0, 12.0);
+        if self.low.abs() >= 0.05 {
+            f.push(format!("bass=g={:.1}:f=120", g(self.low)));
+        }
+        if self.mid.abs() >= 0.05 {
+            f.push(format!("equalizer=f=1000:t=o:w=1.2:g={:.1}", g(self.mid)));
+        }
+        if self.high.abs() >= 0.05 {
+            f.push(format!("treble=g={:.1}:f=6000", g(self.high)));
+        }
+        if self.comp > 0.001 {
+            let c = self.comp.clamp(0.0, 1.0);
+            // Stronger = lower threshold, higher ratio; makeup brings back
+            // about half of what was taken off the loud parts.
+            let threshold_db = -10.0 - 20.0 * c;
+            let ratio = 2.0 + 4.0 * c;
+            let makeup_db = (-threshold_db * (1.0 - 1.0 / ratio) * 0.5).min(12.0);
+            f.push(format!(
+                "acompressor=threshold={:.4}:ratio={ratio:.1}:attack=8:release=200:makeup={:.3}",
+                db(threshold_db),
+                db(makeup_db).max(1.0)
+            ));
+        }
+        (!f.is_empty()).then(|| f.join(","))
     }
 }
 
 impl Mix {
     pub fn is_default(&self) -> bool {
         *self == Mix::default()
+    }
+
+    /// The track's EQ and compressor filters, if any.
+    pub fn track_filter(&self, lane: i32) -> Option<String> {
+        self.track_fx.get(&lane).and_then(TrackFx::filter)
     }
 
     /// Linear volume of a track, counting mute and solo.
@@ -266,5 +332,25 @@ mod tests {
         assert_eq!(m.track_gain(0), 1.0);
         m.muted.push(0);
         assert_eq!(m.track_gain(0), 0.0);
+    }
+
+    #[test]
+    fn track_fx_make_filters_only_when_set() {
+        assert_eq!(TrackFx::default().filter(), None);
+        let v = TrackFx::PRESETS[1].1;
+        let f = v.filter().unwrap();
+        assert!(f.contains("bass=g=-4.0") && f.contains("equalizer=f=1000") && f.contains("treble=g=3.0") && f.contains("acompressor=threshold="), "{f}");
+        let mut m = Mix::default();
+        assert_eq!(m.track_filter(-1), None);
+        m.track_fx.insert(-1, v);
+        assert_eq!(m.track_filter(-1), Some(f));
+        assert!(!m.is_default());
+    }
+
+    #[test]
+    fn an_old_project_without_track_fx_still_loads() {
+        let m: Mix = serde_json::from_str(r#"{"tracks":{},"muted":[],"solo":[],"duck_db":12.0,"master_db":0.0}"#).unwrap();
+        assert!(m.track_fx.is_empty());
+        assert!(!serde_json::to_string(&Mix::default()).unwrap().contains("track_fx"));
     }
 }

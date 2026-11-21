@@ -312,7 +312,12 @@ pub fn plan(project: &Project) -> Plan {
                 }
                 Some(parts.join(","))
             });
-        let combined_af = match (l.sound.filter(), speed_af) {
+        // The clip's own sound, then its track's EQ and compressor, then speed.
+        let clip_af = match (l.sound.filter(), tl.mix.track_filter(l.lane)) {
+            (Some(a), Some(b)) => Some(format!("{a},{b}")),
+            (a, b) => a.or(b),
+        };
+        let combined_af = match (clip_af, speed_af) {
             (Some(a), Some(b)) => Some(format!("{a},{b}")),
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
