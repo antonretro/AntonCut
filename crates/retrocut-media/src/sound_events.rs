@@ -60,8 +60,8 @@ fn labels() -> Option<&'static Vec<String>> {
 
 /// Whether the sound events model can run here (checked once).
 pub fn available() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| model_path().is_file() && labels().is_some() && crate::onnx::available())
+    // Not cached: a pack installed while AntonCut runs works straight away.
+    model_path().is_file() && dir().join("labels.txt").is_file() && crate::onnx::available()
 }
 
 /// What was heard in a stretch of a recording.

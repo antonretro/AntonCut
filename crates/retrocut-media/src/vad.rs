@@ -22,10 +22,8 @@ fn dir() -> PathBuf {
 
 /// Whether speech finding can run here (checked once).
 pub fn available() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(|| {
-        dir().join("silero_vad.onnx").is_file() && crate::onnx::available()
-    })
+    // Not cached: a pack installed while AntonCut runs works straight away.
+    dir().join("silero_vad.onnx").is_file() && crate::onnx::available()
 }
 
 type Found = HashMap<PathBuf, Arc<Vec<f32>>>;

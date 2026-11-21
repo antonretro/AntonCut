@@ -38,12 +38,13 @@ impl App {
         }
         let tab_id = egui::Id::new("prefs_active_tab");
         let mut tab: usize = ctx.data_mut(|d| *d.get_temp_mut_or_default(tab_id));
-        const TABS: [&str; 5] = [
+        const TABS: [&str; 6] = [
             "General & Saving",
             "Timeline & Presets",
             "Playback & Viewer",
             "Appearance & Buddy",
             "Shortcuts",
+            "AI packs",
         ];
 
         egui::Window::new("Preferences")
@@ -76,7 +77,8 @@ impl App {
                             1 => self.prefs_timeline_and_presets(ui),
                             2 => self.prefs_playback(ui),
                             3 => self.prefs_appearance(ui, ctx),
-                            _ => self.prefs_shortcuts(ui),
+                            4 => self.prefs_shortcuts(ui),
+                            _ => self.prefs_packs(ui),
                         });
                     });
                 });

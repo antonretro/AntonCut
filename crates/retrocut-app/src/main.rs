@@ -65,6 +65,7 @@ mod tracking_ui;
 mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
+mod packs_ui;
 mod shorts_ui;
 mod shot_search_ui;
 mod beats_ui;
@@ -423,6 +424,7 @@ struct App {
     /// Make a Short (`shorts_ui.rs`).
     shorts: shorts_ui::State,
     shots: shot_search_ui::State,
+    packs: packs_ui::State,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -643,6 +645,7 @@ impl App {
             cams: Default::default(),
             shorts: Default::default(),
             shots: Default::default(),
+            packs: Default::default(),
             inst: Default::default(),
             windowless: true,
         }
