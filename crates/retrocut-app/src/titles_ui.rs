@@ -49,6 +49,7 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
     let alpha = alpha * key.opacity;
     let letter = look.size * key.zoom * canvas.width().min(canvas.height());
     let spoken = titles::spoken_word(look, local);
+    fonts::ensure(p.ctx(), &look.font);
     let family = fonts::family(&look.font);
     // Each line laid out in full (for its place) and as far as it is shown.
     let mut left = shown;
@@ -638,7 +639,13 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
     crate::theme::prop_row(ui, "Font", true, |ui| {
         egui::ComboBox::from_id_salt("title-font").selected_text(&look.font).width(ui.available_width() - 8.0).height(300.0).show_ui(ui, |ui| {
             for f in fonts::list() {
-                let label = egui::RichText::new(f.name).family(egui::FontFamily::Name(f.family.clone().into())).size(15.0);
+                // Your own fonts are listed by name only (hundreds of files
+                // aren't loaded just to show the list).
+                let label = if fonts::is_user_font(f) {
+                    egui::RichText::new(f.name).size(15.0)
+                } else {
+                    egui::RichText::new(f.name).family(egui::FontFamily::Name(f.family.clone().into())).size(15.0)
+                };
                 if ui.selectable_label(look.font == f.name, label).clicked() {
                     look.font = f.name.to_string();
                 }

@@ -18,6 +18,9 @@ pub struct TitleFont {
     /// egui font family for the viewer.
     pub family: String,
     bytes: Vec<u8>,
+    /// A user font's file (loaded only when a title uses it); None for the
+    /// built-in ones.
+    path: Option<PathBuf>,
 }
 
 /// (name, files to look for). The first one found is used.
@@ -103,7 +106,8 @@ pub fn read_font(b: &[u8]) -> Option<(String, f32)> {
     Some((name?, scale))
 }
 
-pub fn list() -> &'static [TitleFont] {
+/// The fonts picked for titles, loaded at start (a short list).
+fn built_in() -> &'static [TitleFont] {
     static FONTS: OnceLock<Vec<TitleFont>> = OnceLock::new();
     FONTS.get_or_init(|| {
         let dirs = font_dirs();
@@ -112,10 +116,69 @@ pub fn list() -> &'static [TitleFont] {
             .filter_map(|(name, files)| {
                 let bytes = files.iter().flat_map(|f| dirs.iter().map(move |d| d.join(f))).find_map(|p| std::fs::read(p).ok())?;
                 let (ass, scale) = read_font(&bytes)?;
-                Some(TitleFont { name, ass, scale, family: format!("title:{name}"), bytes })
+                Some(TitleFont { name, ass, scale, family: format!("title:{name}"), bytes, path: None })
             })
             .collect()
     })
+}
+
+/// Every title font: the built-in ones, then every font installed "for this
+/// user only" (the usual double-click install: a game's font, a channel's
+/// font) under the full name in its file. Not the whole Windows folder,
+/// which holds hundreds.
+///
+/// User fonts are known by name from a small index saved on disk (their
+/// files are read once, and again only when they change); a font's file is
+/// loaded for the viewer only when a title uses it (see [`ensure`]).
+pub fn list() -> &'static [TitleFont] {
+    static FONTS: OnceLock<Vec<TitleFont>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut all: Vec<TitleFont> = built_in()
+            .iter()
+            .map(|f| TitleFont { name: f.name, ass: f.ass.clone(), scale: f.scale, family: f.family.clone(), bytes: Vec::new(), path: None })
+            .collect();
+        for f in user_fonts() {
+            if !all.iter().any(|k| k.ass == f.ass || k.name == f.name) {
+                all.push(f);
+            }
+        }
+        all
+    })
+}
+
+/// One indexed font file: size, modified (s), full name, line-height factor.
+type Indexed = (u64, u64, String, f32);
+
+/// The fonts in the user's own fonts folder, sorted by name, one per name.
+/// Uses and refreshes the saved index.
+fn user_fonts() -> Vec<TitleFont> {
+    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Fonts")) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let index_path = retrocut_media::cache::root_dir().join("user_fonts.json");
+    let old: std::collections::HashMap<String, Indexed> = std::fs::read_to_string(&index_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut index: std::collections::HashMap<String, Indexed> = std::collections::HashMap::new();
+    let mut out: Vec<TitleFont> = Vec::new();
+    let mut entries: Vec<std::fs::DirEntry> = rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf"))).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let file = e.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = e.metadata() else { continue };
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        let known = old.get(&file).filter(|(size, m, ..)| *size == meta.len() && *m == modified).map(|(_, _, n, s)| (n.clone(), *s));
+        let Some((ass, scale)) = known.or_else(|| std::fs::read(e.path()).ok().and_then(|b| read_font(&b))) else { continue };
+        index.insert(file, (meta.len(), modified, ass.clone(), scale));
+        if out.iter().any(|f| f.ass == ass) {
+            continue;
+        }
+        let name: &'static str = Box::leak(ass.clone().into_boxed_str());
+        out.push(TitleFont { name, ass, scale, family: format!("title:{name}"), bytes: Vec::new(), path: Some(e.path()) });
+    }
+    if index != old {
+        let _ = std::fs::create_dir_all(retrocut_media::cache::root_dir());
+        let _ = std::fs::write(&index_path, serde_json::to_string(&index).unwrap_or_default());
+    }
+    out.sort_by(|a, b| a.name.cmp(b.name));
+    out
 }
 
 pub fn find(name: &str) -> Option<&'static TitleFont> {
@@ -128,18 +191,64 @@ pub fn ass_info(name: &str) -> (String, f32) {
     find(name).map_or((name.to_string(), 1.362), |f| (f.ass.clone(), f.scale))
 }
 
-/// The egui family to draw a title font with (the caption font if missing).
-pub fn family(name: &str) -> eframe::egui::FontFamily {
-    match find(name) {
-        Some(f) => eframe::egui::FontFamily::Name(f.family.clone().into()),
-        None => eframe::egui::FontFamily::Name("captions".into()),
-    }
+/// Whether a font is one of the user's own (listed by name only, so the
+/// list doesn't load hundreds of files).
+pub fn is_user_font(f: &TitleFont) -> bool {
+    f.path.is_some()
 }
 
-/// Add every title font to egui's fonts.
+/// User fonts handed to egui, and the pass they were added in: egui can
+/// draw them from the pass after.
+fn loaded() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    static L: OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
+/// The pass being drawn (see [`family`]).
+static PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Make sure the viewer can draw `name`: a user font's file is loaded the
+/// first time a title uses it. Built-in fonts are always there.
+pub fn ensure(ctx: &eframe::egui::Context, name: &str) {
+    PASS.store(ctx.cumulative_pass_nr(), std::sync::atomic::Ordering::Relaxed);
+    let Some(f) = find(name) else { return };
+    let Some(path) = &f.path else { return };
+    let mut map = loaded().lock().unwrap();
+    if map.contains_key(&f.family) {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else { return };
+    ctx.add_font(eframe::epaint::text::FontInsert::new(
+        &f.family,
+        eframe::egui::FontData::from_owned(bytes),
+        vec![eframe::epaint::text::InsertFontFamily {
+            family: eframe::egui::FontFamily::Name(f.family.clone().into()),
+            priority: eframe::epaint::text::FontPriority::Highest,
+        }],
+    ));
+    map.insert(f.family.clone(), ctx.cumulative_pass_nr());
+    ctx.request_repaint();
+}
+
+/// The egui family to draw a title font with (the caption font while it is
+/// missing, or a user font still loading).
+pub fn family(name: &str) -> eframe::egui::FontFamily {
+    let fallback = eframe::egui::FontFamily::Name("captions".into());
+    let Some(f) = find(name) else { return fallback };
+    if f.path.is_some() {
+        let pass = PASS.load(std::sync::atomic::Ordering::Relaxed);
+        if !loaded().lock().unwrap().get(&f.family).is_some_and(|added| pass > *added) {
+            return fallback;
+        }
+    }
+    eframe::egui::FontFamily::Name(f.family.clone().into())
+}
+
+/// Add the built-in title fonts to egui's fonts (user fonts come one at a
+/// time, as titles use them).
 pub fn install(fonts: &mut eframe::egui::FontDefinitions) {
     let fallback = fonts.families.get(&eframe::egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    for f in list() {
+    for f in built_in() {
         fonts.font_data.insert(f.family.clone(), Arc::new(eframe::egui::FontData::from_owned(f.bytes.clone())));
         let mut chain = vec![f.family.clone()];
         chain.extend(fallback.iter().cloned());
