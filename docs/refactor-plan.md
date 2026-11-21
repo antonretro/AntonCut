@@ -20,7 +20,8 @@ Rules:
 ## Progress
 - ✅ Nov 20: the media pool (447 lines) moved to `media_pool_ui.rs`, the top menus (302 lines) to `menus_ui.rs`. `main.rs` went from 4866 to about 4110 lines. Each step: builds, 179 app tests pass, checked on screen.
 - ✅ Nov 20: keyboard shortcuts (316 lines) to `keys_ui.rs`, top bar/page tabs/bottom bar (231) to `chrome_ui.rs`, viewer (362) to `viewer_ui.rs`. `main.rs` is now 3203 lines (from 4866).
-- Next: dev flags and the App struct out of `main.rs`; then `timeline_ui.rs`, `mcp.rs`, `timeline.rs`.
+- ✅ Nov 20: start-up, the command-line files, import, open and save (step 6) to `project_io.rs`. `main.rs` is now 2892 lines. The App struct stays in `main.rs` (moving it would open up every field).
+- Next: `timeline_ui.rs`, `mcp.rs`, `timeline.rs`.
 
 ## Steps
 
