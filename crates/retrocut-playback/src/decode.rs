@@ -676,6 +676,10 @@ pub fn segment_graph(seg: &VideoSeg, size: (u32, u32), fps: (u32, u32), first: u
             graph += &g;
             n += used;
         } else {
+            // A still picture with a slow move: drawn exactly by AntonCut
+            // (see `still_motion`) and played as a plain video overlay.
+            let exact = crate::still_motion::prepare(o, size, fps, len);
+            let o = exact.as_ref().unwrap_or(o);
             args.extend(source_input(&o.src, len, fps, size));
             graph += &overlay_chain(o, size, fps, len, n, &under, &next);
             n += 1;

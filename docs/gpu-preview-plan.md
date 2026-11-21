@@ -26,7 +26,7 @@ and gets committed when it is measured and checked.
     decodes the layer under it and the clip separately and draws both with
     egui (textured quads, so the GPU stacks them).
 
-## First: fix the wobbly zoom on stills (found Nov 21)
+## ✅ First: fix the wobbly zoom on stills (found Nov 21, fixed Nov 22)
 
 The Fix a Theme Park trailer's end card (a 1920x1080 PNG with the "Ken Burns
 zoom" motion preset) wobbles like an old PlayStation game in the export:
@@ -63,7 +63,7 @@ re-export the trailer.
     motion's piecewise formula (the trailer export went from 63 s to over
     10 min). Not usable.
   - Drawing at 8x: smooth enough, but ~500 MB a frame at 1080p.
-- **Fix to build:** draw slow motion on a *still picture* in Rust, not ffmpeg:
+- **Built Nov 22 (`retrocut-playback/src/still_motion.rs`):** measured after: 0.002-0.03 px a frame, no direction flips (perfect reference: 0.01-0.10); export 63 s -> 76 s the first time, then cached. Original note: draw slow motion on a *still picture* in Rust, not ffmpeg:
   for each frame, an exact affine resample (separable bicubic, premultiplied,
   rayon across rows) of the picture into the canvas, with the fraction of
   the position included; write the frames as a lossless intermediate

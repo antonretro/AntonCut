@@ -24,7 +24,8 @@ const MIN_SECS: f64 = 0.4;
 /// Part of every cached shot's name: raise it whenever the way shots are
 /// drawn changes (a fix in the filters), so old renderings aren't played.
 /// 2: opacity hold keyframes and overlays hidden from a segment's start.
-const RENDER_REV: u32 = 2;
+/// 3: slow moves on still pictures drawn exactly (`still_motion`).
+const RENDER_REV: u32 = 3;
 
 struct Job {
     seg: VideoSeg,

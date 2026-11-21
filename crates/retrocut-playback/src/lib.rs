@@ -19,6 +19,7 @@ mod plan;
 mod player;
 pub mod quality;
 pub mod record;
+pub mod still_motion;
 
 pub use plan::{plan, AudioSeg, Blend, Overlay, OverlayBlend, Plan, VideoSeg, VideoSource};
 pub use player::{Frame, Player, Wake};
