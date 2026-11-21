@@ -87,6 +87,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("sync_by_sound", "Multicam: line clips up by their sound. clip_ids[0] stays where it is (usually the main track clip); the others (overlay clips: a face cam, a second recording, an external mic) slide so their sound matches it. Searches 5 minutes either way of where each sits. One undo step. Returns how far each moved and how sure the match is (0..1).", &["clip_ids:numbers"]),
     ("switch_angle", "Multicam: from `at` (seconds on the timeline) show angle `angle`: 1 = the main track, 2 = the lowest overlay video clip on screen there, 3 the next ... (hold opacity keyframes on the overlay angles, nothing is cut).", &["at:number", "angle:number"]),
     ("split_screen", "Split screen: several pieces of gameplay on screen at once, each filling its part. The pieces are the main track clip (clip_id, or the main clip under it) and the video clips stacked above it on overlay rows, lowest first; missing pieces are copies of the main clip from later in its footage (new overlay rows, sound muted). layout: 2 (side by side), 2v (stacked), 3 (columns), 1+2 (one big, two small), 4 (2x2). gap: thin black lines between them (default true). One undo step.", &["clip_id:number", "layout:string", "gap?:boolean"]),
+    ("hear_moments", "Listen to a video or sound file for big moments: laughing, cheering, shouting, screaming, applause, a crowd, an explosion, a crash (Google's YAMNet, on this PC). Returns the clearest moments (seconds into the file, what, how sure 0..1) and how much of it is talk. For picking highlights and Shorts. from/to in seconds narrow it (to 0 = the end).", &["path:string", "from?:number", "to?:number"]),
     ("music_beats", "The tempo, beats and bars of a sound clip (a song), on the timeline: bpm, beat times in seconds, and the times bars start. For cutting on the beat.", &["clip_id:number"]),
     ("cut_to_beat", "Cut to the beat: move the cuts between these main track clips (in order; the last one's end stays) onto the nearest beat of the music, within half a beat, keeping each clip at least 0.4 s. music_clip_id: the song (default: the sound-only clip under them). Later clips move with it. One undo step.", &["clip_ids:numbers", "music_clip_id?:number"]),
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
@@ -498,6 +499,7 @@ fn label(tool: &str, a: &Value, project: &Project) -> String {
         "set_motion" => with("Animating", clip("clip_id")),
         "import_media" => "Importing media".into(),
         "index_footage" => "Looking at the footage".into(),
+        "hear_moments" => "Listening for big moments".into(),
         "find_shots" => with("Finding shots", a["query"].as_str().unwrap_or("").to_string()),
         "transcribe" => "Listening to the voice".into(),
         "set_script" => "Writing the script".into(),
@@ -928,6 +930,24 @@ impl Server {
                 let copies = split.copies();
                 let placed = self.edit(|t| split.apply(t))?;
                 text(json!({ "pieces": placed, "copies_made": copies, "said": format!("Split screen with {placed} pieces ({copies} copied)") }))
+            }
+            "hear_moments" => {
+                if !retrocut_media::sound_events::available() {
+                    return Err("Hearing moments needs the YAMNet model (models/yamnet) and Python with onnxruntime and numpy.".into());
+                }
+                let path = PathBuf::from(a["path"].as_str().ok_or("`path` is required")?);
+                let from = a["from"].as_f64().unwrap_or(0.0);
+                let h = retrocut_media::sound_events::listen(&path, from, a["to"].as_f64().unwrap_or(0.0)).ok_or("couldn't listen to that file")?;
+                let mut top = h.top.clone();
+                top.sort_by(|x, y| y.2.total_cmp(&x.2));
+                top.truncate(40);
+                top.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let talk = if h.speech.is_empty() { 0.0 } else { h.speech.iter().filter(|s| **s > 0.5).count() as f64 / h.speech.len() as f64 };
+                text(json!({
+                    "moments": top.iter().map(|(t, what, sure)| json!({ "seconds": ((from + t) * 100.0).round() / 100.0, "what": what, "sure": (*sure as f64 * 100.0).round() / 100.0 })).collect::<Vec<_>>(),
+                    "talk_share": (talk * 100.0).round() / 100.0,
+                    "listened_secs": (h.events.len() as f64 * h.hop as f64).round(),
+                }))
             }
             "music_beats" => {
                 let id = a["clip_id"].as_u64().ok_or("clip_id is needed")?;

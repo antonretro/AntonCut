@@ -21,7 +21,7 @@ pub(crate) struct Job {
     from: Time,
     len: Time,
     words: Option<Vec<retrocut_core::Word>>,
-    rx: Receiver<Option<f64>>,
+    rx: Receiver<(Option<f64>, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -72,12 +72,28 @@ impl App {
         let (path, from, to) = (item.path.clone(), source_in, source_in + used);
         std::thread::spawn(move || {
             let rate = retrocut_media::thumbs::WAVE_RATE as f32;
+            // Laughs, cheers, shouts and explosions count extra when the
+            // sound events model is here.
+            let heard = retrocut_media::sound_events::listen(&path, from.secs(), to.secs());
             let best = retrocut_media::thumbs::cached_waveform(&path).and_then(|levels| {
                 let a = ((from.secs() * rate as f64) as usize).min(levels.len());
                 let b = ((to.secs() * rate as f64) as usize).min(levels.len());
-                retrocut_core::shorts::best_window(&levels[a..b], rate, want.secs() as f32).map(|s| from.secs() + s)
+                let (events, hop) = heard.as_ref().map_or((&[][..], 1.0), |h| (&h.events[..], h.hop));
+                retrocut_core::shorts::best_window_with_events(&levels[a..b], rate, want.secs() as f32, events, hop).map(|s| from.secs() + s)
             });
-            let _ = tx.send(best);
+            // What it heard inside the chosen stretch, for the message.
+            let note = best.zip(heard.as_ref()).and_then(|(at, h)| {
+                let mut seen: Vec<String> = Vec::new();
+                for (t, what, _) in &h.top {
+                    let t = from.secs() + t;
+                    let what = what.split(',').next().unwrap_or(what).to_lowercase();
+                    if t >= at && t < at + want.secs() && !seen.contains(&what) {
+                        seen.push(what);
+                    }
+                }
+                (!seen.is_empty()).then(|| seen.into_iter().take(3).collect::<Vec<_>>().join(", "))
+            });
+            let _ = tx.send((best, note));
         });
         self.shorts.job = Some(Job { item, name, from: source_in, len: want, words, rx });
         self.status = "Listening for the liveliest part…".into();
@@ -85,7 +101,7 @@ impl App {
 
     /// Once a frame: when the best part is known, open the Short in a new tab.
     pub(crate) fn collect_short(&mut self) {
-        let Some(best) = self.shorts.job.as_ref().and_then(|j| j.rx.try_recv().ok()) else { return };
+        let Some((best, heard)) = self.shorts.job.as_ref().and_then(|j| j.rx.try_recv().ok()) else { return };
         let Some(job) = self.shorts.job.take() else { return };
         // No sound to go by: the start of the clip.
         let at = best.map_or(job.from, Time::from_secs);
@@ -104,6 +120,9 @@ impl App {
                     at.timecode(),
                     (at + job.len).timecode()
                 );
+                if let Some(h) = heard {
+                    self.status.push_str(&format!(" It heard: {h}."));
+                }
             }
             Err(e) => self.status = format!("Couldn't make the Short: {e}"),
         }

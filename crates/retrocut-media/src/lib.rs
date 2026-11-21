@@ -8,6 +8,7 @@ pub mod listen;
 pub mod menu_spot;
 pub mod scenes;
 pub mod setup;
+pub mod sound_events;
 pub mod thumbs;
 pub mod transcribe;
 
