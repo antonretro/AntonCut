@@ -25,6 +25,7 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
         &[
             "Footage search: on the Library page, describe a shot (\"racing karts\", \"a dark cave\", \"a menu screen\") and AntonCut finds those moments in your videos; double-click one to add it. Each video is looked at once, all on this PC.",
             "Cut to the beat: AntonCut finds a song's tempo, beats and bars. Mark the bars puts a marker on every bar, and Cut to the beat moves the selected cuts onto the nearest beat.",
+            "Layered shots (picture-in-picture, split screen, multicam) play more smoothly in the viewer, straight away.",
             "Slow zooms and pans on pictures are drawn exactly: no more shimmer or stepping, like an old game console.",
             "Make a Short now hears laughing, cheering, shouting and explosions, and picks the part with the most of them.",
             "Voice cuts get a second opinion from a speech detector, so a cut never lands on a quiet word the transcript missed.",

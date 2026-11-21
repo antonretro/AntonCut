@@ -89,6 +89,28 @@ project's heaviest shots (frames a second against the 60 needed):
 Record the table in this file before changing anything, and again after
 each phase, on the same shots.
 
+## Measured Nov 22, and why phase 1 is deferred
+
+heavy_fps on the Top 10 Rebuild project (cold where noted). The preview ran
+layered shots with 2 ffmpeg filter threads; playing ones now get
+2 + 2 per overlay, up to 6 (`decode.rs` `decode_video`; a paused frame keeps
+2; `RC_LAYER_THREADS` sets it by hand for measuring):
+
+| shot | layers | before (2 threads) | after |
+|---|---|---|---|
+| 650.5 s | 3 | 52-56 fps | 84 fps |
+| 669.8 s | 3 | 42-44 fps | 62 fps |
+| 7.9 s | 2 | 78 fps | 94 fps |
+| 32.9 s | 2 | 70 fps | 93 fps |
+
+After the change none of the top 40 layered shots runs under 60 fps. The
+2023 Imported project's 514.8 s shot: 51 fps cold (slow drive), 65-71 warm.
+This project has no blur shots.
+
+So phase 1's goal (layered shots at 60 fps from cold) is met by the thread
+change, and the GPU layer work below is **deferred** until a shot needs it.
+Phases 2 (blur) and 3 (transitions) are still open.
+
 ## Phase 1: layered shots stacked by the GPU (about 1 session)
 
 What: picture-in-picture, face cams, split screen, multicam angles, overlays

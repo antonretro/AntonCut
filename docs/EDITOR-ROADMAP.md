@@ -52,7 +52,8 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done with this editor." Already there before this list: autosave + version history, live GPU colour grading (curves, wheels, LUTs), scopes, voice noise removal, compressor, keyframe eases, hardware decoding (`-hwaccel auto`), the command search (Ctrl+K), the Learn page.
 
 ## 1. Speed you can feel
-- **GPU preview:** fades, scale/position, crops and blur drawn by the graphics card (the GPU grading path, extended), so heavy shots play live without waiting for the render cache. Plan in three phases: docs/gpu-preview-plan.md (starting Nov 22).
+- **GPU preview:** fades, scale/position, crops and blur drawn by the graphics card (the GPU grading path, extended), so heavy shots play live without waiting for the render cache. Plan in three phases: docs/gpu-preview-plan.md (starting Nov 22). Nov 22: layered shots (PiP, split screen, multicam) now play at 60+ fps from cold with more ffmpeg threads while playing, so phase 1 is deferred; blur and transitions (phases 2-3) still open.
+- ✅ **Exact slow zooms on pictures** (Nov 22): still pictures with slow motion are resampled exactly in Rust (`still_motion.rs`), no shimmer.
 - **Decode on the GPU end to end** (frames stay on the card for the preview).
 - **Start-up and opening:** measure, then make thumbnails and waveforms ready before they're needed.
 
@@ -80,4 +81,5 @@ Anthony: "if you can do these steps 1, 2, 3, 4, 5, then I think we'll be done wi
 - **First-run tour:** a short guided walk through the main screen.
 
 ## 6. Small AI models (Nov 21 list)
+- ✅ Nov 22: **beat tracking + Cut to the beat** (`beats.rs`, Mark the bars, AI tools `music_beats` / `cut_to_beat`); **CLIP footage search** (Library page "Describe a shot", AI tools `index_footage` / `find_shots`); **YAMNet sound events** in Make a Short (AI tool `hear_moments`); **Silero VAD** in Take Picker, Tighten pauses and the Voice Editor. Still open: DeepFilterNet (needs its DSP ported), moving the models to the `ort` crate and a Packs list in Preferences.
 - Plan: docs/ai-models-plan.md. Small models built in, bigger ones optional packs: CLIP footage search, voice detection, voice clean-up, beat tracking + cut to the beat, sound events, voice/music separation, slow-motion interpolation, retro upscaling, face cam cut-out, face-aware reframing, cut detection, on-screen text reading, scratch voiceover.
