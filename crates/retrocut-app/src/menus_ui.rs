@@ -204,14 +204,7 @@ impl App {
                 self.delete_selected();
                 ui.close_menu();
             }
-            if ui.button(commands::with_keys("Add a cross dissolve", commands::Cmd::CrossDissolve)).clicked() {
-                self.add_default_transition();
-                ui.close_menu();
-            }
-            if ui.button(commands::with_keys("Add a marker", commands::Cmd::Marker)).on_hover_text("A marker is also a YouTube chapter").clicked() {
-                self.add_marker_at_playhead();
-                ui.close_menu();
-            }
+            // Markers and cross dissolves are in the Timeline menu.
             ui.separator();
             if ui.button("Add a video track").on_hover_text("One more empty row above the main track, until the project is closed").clicked() {
                 self.add_track(true);
