@@ -367,6 +367,8 @@ struct App {
     preview_quality: PreviewQuality,
     viewer_scale: ViewerScale,
     viewer_fullscreen: bool,
+    /// Show where YouTube's player controls (or the Shorts buttons) sit over the video.
+    yt_guide: bool,
     confirm_close: bool,
     /// File > Close Project asked for: shows the save prompt before going back to Home.
     confirm_close_project: bool,
@@ -614,6 +616,7 @@ impl App {
         preview_quality: PreviewQuality::Fast,
         viewer_scale: ViewerScale::Fit,
         viewer_fullscreen: false,
+        yt_guide: false,
         confirm_close: false,
         confirm_close_project: false,
         allow_close: false,

@@ -20,8 +20,19 @@ impl App {
             let fs_btn = Rect::from_min_size(Pos2::new(head.right() - 30.0, head.top() + 2.0), Vec2::new(24.0, 20.0));
             let scale_btn = Rect::from_min_size(Pos2::new(fs_btn.left() - 52.0, head.top() + 2.0), Vec2::new(48.0, 20.0));
             let qual_btn = Rect::from_min_size(Pos2::new(scale_btn.left() - 54.0, head.top() + 2.0), Vec2::new(50.0, 20.0));
+            let yt_btn = Rect::from_min_size(Pos2::new(qual_btn.left() - 44.0, head.top() + 2.0), Vec2::new(40.0, 20.0));
+            let yt_resp = ui.interact(yt_btn, ui.id().with("viewer_yt"), Sense::click());
+            p.rect_filled(yt_btn, 3.0, if self.yt_guide { accent().linear_multiply(0.22) } else if yt_resp.hovered() { theme::HOVER } else { BG2 });
+            p.rect_stroke(yt_btn, 3.0, Stroke::new(1.0_f32, if self.yt_guide { accent() } else { LINE }), StrokeKind::Inside);
+            p.text(yt_btn.center(), Align2::CENTER_CENTER, "▶ YT", FontId::proportional(10.0), TEXT);
+            if yt_resp
+                .on_hover_text("Show where YouTube's play bar and buttons sit over your video (the Shorts buttons for 9:16). Only in the viewer; never exported.")
+                .clicked()
+            {
+                self.yt_guide = !self.yt_guide;
+            }
             p.text(
-                Pos2::new(qual_btn.left() - 10.0, head.center().y),
+                Pos2::new(yt_btn.left() - 10.0, head.center().y),
                 Align2::RIGHT_CENTER,
                 format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound" }),
                 FontId::proportional(11.0),
@@ -148,6 +159,11 @@ impl App {
             }
         }
         self.paint_avatars(&p, canvas);
+        if self.yt_guide {
+            if let Some(pic) = self.lk.picture {
+                paint_youtube_guide(&p, pic, self.playhead.secs() / self.project.timeline.duration().secs().max(0.001));
+            }
+        }
         self.mo.canvas = Some(canvas);
         match self.page {
             Page::Look => self.mask_on_canvas(ui),
@@ -368,4 +384,93 @@ impl App {
             }
         }
     }
+}
+
+/// YouTube's player over the picture, to see what it covers: the play bar
+/// and controls along the bottom of a 16:9 video, or the Shorts buttons on
+/// the right and the caption at the bottom of a 9:16 one. Proportions from
+/// YouTube's own players. Viewer only; never exported.
+fn paint_youtube_guide(p: &egui::Painter, r: Rect, played: f64) {
+    let w = r.width();
+    let h = r.height();
+    let white = |a: u8| Color32::from_rgba_unmultiplied(255, 255, 255, a);
+    let shade = |a: u8| Color32::from_rgba_unmultiplied(0, 0, 0, a);
+    let red = Color32::from_rgb(255, 0, 51);
+    let safe_line = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 0, 140));
+    let label = |at: Pos2, t: &str, align: Align2, size: f32| {
+        p.text(at + Vec2::new(1.0, 1.0), align, t, FontId::proportional(size), shade(170));
+        p.text(at, align, t, FontId::proportional(size), white(235));
+    };
+    let played = played.clamp(0.0, 1.0) as f32;
+    if h > w {
+        // Shorts: buttons down the right, channel and caption at the bottom.
+        let u = w / 100.0;
+        let fade_h = h * 0.28;
+        for i in 0..14 {
+            let t = i as f32 / 14.0;
+            let band = Rect::from_min_max(
+                Pos2::new(r.left(), r.bottom() - fade_h + fade_h * t),
+                Pos2::new(r.right(), r.bottom() - fade_h + fade_h * (t + 1.0 / 14.0)),
+            );
+            p.rect_filled(band, 0.0, shade((t * 150.0) as u8));
+        }
+        let x = r.right() - u * 9.0;
+        for (i, n) in ["Like", "Dislike", "Comments", "Share", "Remix"].iter().enumerate() {
+            let c = Pos2::new(x, r.bottom() - h * 0.45 + i as f32 * u * 15.5);
+            p.circle_filled(c, u * 5.2, shade(110));
+            p.circle_stroke(c, u * 5.2, Stroke::new(1.0, white(150)));
+            label(c + Vec2::new(0.0, u * 7.6), n, Align2::CENTER_CENTER, (u * 2.6).max(8.0));
+        }
+        let left = r.left() + u * 4.0;
+        p.circle_filled(Pos2::new(left + u * 3.5, r.bottom() - h * 0.12), u * 3.5, white(200));
+        label(Pos2::new(left + u * 9.0, r.bottom() - h * 0.12), "@yourchannel   Subscribe", Align2::LEFT_CENTER, (u * 3.2).max(9.0));
+        label(Pos2::new(left, r.bottom() - h * 0.075), "Your Short's caption goes here...", Align2::LEFT_CENTER, (u * 3.0).max(9.0));
+        let bar = Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 3.0), Vec2::new(w, 3.0));
+        p.rect_filled(bar, 0.0, white(70));
+        p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(w * played, 3.0)), 0.0, red);
+        let safe = Rect::from_min_max(Pos2::new(r.left() + u * 4.0, r.top() + h * 0.12), Pos2::new(r.right() - u * 18.0, r.bottom() - h * 0.22));
+        p.rect_stroke(safe, 4.0, safe_line, egui::StrokeKind::Inside);
+        label(safe.left_top() + Vec2::new(4.0, 4.0), "safe area", Align2::LEFT_TOP, 9.5);
+        return;
+    }
+    // A 16:9 player: on a 720 px tall player the controls are 48 px tall
+    // and the red bar sits just above them.
+    let u = h / 720.0;
+    let grad_h = h * 0.25;
+    for i in 0..16 {
+        let t = i as f32 / 16.0;
+        let band = Rect::from_min_max(
+            Pos2::new(r.left(), r.bottom() - grad_h + grad_h * t),
+            Pos2::new(r.right(), r.bottom() - grad_h + grad_h * (t + 1.0 / 16.0)),
+        );
+        p.rect_filled(band, 0.0, shade((t * t * 170.0) as u8));
+    }
+    let top_h = h * 0.14;
+    for i in 0..10 {
+        let t = i as f32 / 10.0;
+        let band = Rect::from_min_max(Pos2::new(r.left(), r.top() + top_h * t), Pos2::new(r.right(), r.top() + top_h * (t + 0.1)));
+        p.rect_filled(band, 0.0, shade(((1.0 - t) * 110.0) as u8));
+    }
+    label(Pos2::new(r.left() + 24.0 * u, r.top() + 30.0 * u), "Your video title", Align2::LEFT_CENTER, (20.0 * u).max(9.0));
+    let pad = 12.0 * u;
+    let controls_h = 48.0 * u;
+    let bar_y = r.bottom() - controls_h - 4.0 * u;
+    let track = Rect::from_min_max(Pos2::new(r.left() + pad, bar_y - 2.0 * u), Pos2::new(r.right() - pad, bar_y + 2.0 * u));
+    p.rect_filled(track, 0.0, white(80));
+    let x = track.left() + track.width() * played;
+    p.rect_filled(Rect::from_min_max(track.min, Pos2::new(x, track.bottom())), 0.0, red);
+    p.circle_filled(Pos2::new(x, track.center().y), (6.5 * u).max(3.0), red);
+    let cy = r.bottom() - controls_h * 0.5;
+    let s = (15.0 * u).max(9.0);
+    label(Pos2::new(r.left() + 24.0 * u, cy), "▶   ⏭   🔊   0:00 / 10:00", Align2::LEFT_CENTER, s);
+    label(Pos2::new(r.right() - 24.0 * u, cy), "CC   ⚙   ▭   ⛶", Align2::RIGHT_CENTER, s);
+    // The channel's branding watermark: bottom right, just above the play bar.
+    let side = 56.0 * u;
+    let mark = Rect::from_min_size(Pos2::new(r.right() - 16.0 * u - side, bar_y - 16.0 * u - side), Vec2::splat(side));
+    p.rect_filled(mark, 3.0, white(45));
+    p.rect_stroke(mark, 3.0, Stroke::new(1.0, white(190)), egui::StrokeKind::Inside);
+    label(mark.center(), "watermark", Align2::CENTER_CENTER, (11.0 * u).max(8.0));
+    let safe = Rect::from_min_max(Pos2::new(r.left() + w * 0.06, r.top() + h * 0.18), Pos2::new(r.right() - w * 0.06, r.bottom() - h * 0.2));
+    p.rect_stroke(safe, 4.0, safe_line, egui::StrokeKind::Inside);
+    label(safe.left_top() + Vec2::new(4.0, 4.0), "safe area (end screens, cards)", Align2::LEFT_TOP, 9.5);
 }
