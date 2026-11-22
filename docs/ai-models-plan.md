@@ -44,7 +44,7 @@ with a real clip, and an AI tool so Claude can use it too.
 
 All models run inside AntonCut through ONNX Runtime (`ort` crate,
 `load-dynamic`): `retrocut-media/src/onnx.rs`. `onnxruntime.dll` (1.31, MIT)
-is loaded from beside AntonCut.exe, else `<cache root>untime\` (copied
+is loaded from beside AntonCut.exe, else `<cache root>\runtime\` (copied
 there from a Python onnxruntime install when one exists). The CLIP tokenizer,
 YAMNet's log-mel, Silero's batching and DeepFilterNet's DSP are Rust; each
 was checked against the Python version (same token ids, same menu odds, same
