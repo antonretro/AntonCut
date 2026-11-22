@@ -839,8 +839,9 @@ impl App {
         let ids: Vec<ClipId> = self.project.timeline.connected.iter().filter(|c| shown_lane(c.lane, self.has_picture(c.media)) == lane).map(|c| c.id).collect();
         if ids.is_empty() {
             let layout = self.track_layout();
-            let (outermost, extra) = if lane > 0 { (lane == layout.above, &mut self.tracks.extra_video) } else { (-lane == layout.below, &mut self.tracks.extra_audio) };
-            let removed_row = outermost && *extra > 0;
+            let extra = if lane > 0 { &mut self.tracks.extra_video } else { &mut self.tracks.extra_audio };
+            let in_range = if lane > 0 { lane <= layout.above } else { -lane <= layout.below };
+            let removed_row = in_range && *extra > 0;
             if removed_row {
                 *extra -= 1;
             }
@@ -853,7 +854,103 @@ impl App {
             if self.selected.is_some_and(|s| ids.contains(&s)) {
                 self.selected = None;
             }
+            self.tracks.multi.retain(|id| !ids.contains(id));
             self.status = delete_track_status(&name, count, false);
+        }
+    }
+
+    /// Delete a background track (`BG1`, `BG2`, ...): every clip on it goes in
+    /// one undo step, and empty added background rows collapse.
+    pub(crate) fn delete_bg_track(&mut self, row: i32) {
+        if row < 1 {
+            return;
+        }
+        let lane = retrocut_core::timeline::bg_lane(row);
+        let name = Track::Bg(row).short_name();
+        let ids: Vec<ClipId> = self.project.timeline.connected.iter().filter(|c| c.lane == lane).map(|c| c.id).collect();
+        let collapse_empty_bg = |this: &mut Self| {
+            if this.tracks.extra_bg > 0 {
+                this.tracks.extra_bg -= 1;
+            }
+            let any_bg = this.project.timeline.connected.iter().any(|c| retrocut_core::timeline::bg_row(c.lane).is_some());
+            if !any_bg && this.tracks.extra_bg == 0 {
+                this.tracks.show_bg = false;
+            }
+        };
+        if ids.is_empty() {
+            let before = self.track_layout().bg;
+            collapse_empty_bg(self);
+            let after = self.track_layout().bg;
+            self.status = delete_track_status(&name, 0, after < before);
+            return;
+        }
+        let count = ids.len();
+        let done = self.edit("Deleted background track", |t| ids.iter().try_for_each(|id| t.remove_connected(*id).map(|_| ())));
+        if done.is_some() {
+            if self.selected.is_some_and(|s| ids.contains(&s)) {
+                self.selected = None;
+            }
+            self.tracks.multi.retain(|id| !ids.contains(id));
+            collapse_empty_bg(self);
+            self.status = delete_track_status(&name, count, false);
+        }
+    }
+
+    /// Delete a title layer (`T1`, `T2`, ...): every title on that row goes in
+    /// one undo step, higher explicit lanes shift down, and empty extra layers
+    /// collapse.
+    pub(crate) fn delete_title_layer(&mut self, row: i32) {
+        if row < 1 {
+            return;
+        }
+        let (rows, placed) = self.title_lane_layout();
+        let name = Track::Title(row).short_name();
+        let target = (row - 1) as usize;
+        let ids: Vec<retrocut_core::TitleId> = placed.into_iter().filter_map(|(id, lane)| (lane == target).then_some(id)).collect();
+        if ids.is_empty() {
+            let has_above = self.project.timeline.titles.iter().any(|t| t.lane.is_some_and(|l| l > row as usize));
+            if has_above {
+                self.edit("Removed title layer", |t| {
+                    for ti in &mut t.titles {
+                        if let Some(l) = &mut ti.lane {
+                            if *l > row as usize {
+                                *l -= 1;
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            if rows > 1 {
+                self.tracks.extra_title = (rows as i32 - 2).max(0).min(self.tracks.extra_title.saturating_sub(1));
+            }
+            let (after_rows, _) = self.title_lane_layout();
+            self.status = delete_title_layer_status(&name, 0, after_rows < rows);
+            return;
+        }
+        let count = ids.len();
+        let done = self.edit("Deleted title layer", |t| {
+            for &id in &ids {
+                t.remove_title(id)?;
+            }
+            for ti in &mut t.titles {
+                if let Some(l) = &mut ti.lane {
+                    if *l > row as usize {
+                        *l -= 1;
+                    }
+                }
+            }
+            Ok(())
+        });
+        if done.is_some() {
+            if self.ti.selected.is_some_and(|s| ids.contains(&s)) {
+                self.ti.selected = None;
+            }
+            self.tracks.multi.retain(|id| !ids.contains(id));
+            if rows > 1 {
+                self.tracks.extra_title = (rows as i32 - 2).max(0).min(self.tracks.extra_title.saturating_sub(1));
+            }
+            self.status = delete_title_layer_status(&name, count, false);
         }
     }
 
@@ -1637,6 +1734,15 @@ fn delete_track_status(name: &str, clips: usize, removed_row: bool) -> String {
     }
 }
 
+fn delete_title_layer_status(name: &str, titles: usize, removed_row: bool) -> String {
+    match (titles, removed_row) {
+        (0, true) => format!("Removed the empty title layer {name}."),
+        (0, false) => format!("{name} has no titles, so there is nothing to delete."),
+        (1, _) => format!("Deleted {name} and its 1 title. Ctrl+Z brings it back."),
+        (n, _) => format!("Deleted {name} and its {n} titles. Ctrl+Z brings them back."),
+    }
+}
+
 /// The row backgrounds behind the clips. The storyline's picture row is a
 /// little lighter so the main track stands out; sub-layer rows are shorter
 /// and darker, so they read as part of the track above them.
@@ -2260,6 +2366,52 @@ mod tests {
         assert_eq!(delete_track_status("A2", 1, false), "Deleted A2 and its 1 clip. Ctrl+Z brings it back.");
         assert_eq!(delete_track_status("A3", 0, true), "Removed the empty track A3.");
         assert_eq!(delete_track_status("V2", 0, false), "V2 has no clips, so there is nothing to delete.");
+        assert_eq!(delete_title_layer_status("T2", 2, false), "Deleted T2 and its 2 titles. Ctrl+Z brings them back.");
+        assert_eq!(delete_title_layer_status("T2", 0, true), "Removed the empty title layer T2.");
+        assert_eq!(delete_title_layer_status("T1", 0, false), "T1 has no titles, so there is nothing to delete.");
+    }
+
+    #[test]
+    fn deleting_bg_and_title_tracks_removes_clips_and_collapses_empty_rows() {
+        crate::settings::read_only();
+        let ctx = eframe::egui::Context::default();
+        let mut app = crate::App::new(&ctx);
+        let m = app.project.add_media(retrocut_core::MediaItem {
+            id: 0,
+            path: std::path::PathBuf::from("a.mp4"),
+            name: "a.mp4".into(),
+            duration: Time::from_secs(10.0),
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_video: true,
+            has_audio: false,
+            vfr: false,
+            still: false,
+            codec: "h264".into(),
+        });
+        let anchor = app.project.timeline.append(m, "a", Time::ZERO, Time::from_secs(10.0), Time::from_secs(10.0)).unwrap();
+        let bg = app.project.timeline.connect(anchor, Time::ZERO, m, "bg", Time::ZERO, Time::from_secs(4.0), retrocut_core::timeline::bg_lane(1)).unwrap();
+        app.selected = Some(bg);
+        assert!(app.track_layout().bg >= MIN_BG_ROWS);
+        app.delete_bg_track(1);
+        assert!(app.project.timeline.connected.is_empty());
+        assert_eq!(app.selected, None);
+        assert_eq!(app.track_layout().bg, 0);
+
+        app.add_title_layer();
+        assert_eq!(app.title_lane_layout().0, 2);
+        app.delete_title_layer(2);
+        assert_eq!(app.title_lane_layout().0, 1);
+
+        let t1 = app.project.timeline.add_title(Time::ZERO, Time::from_secs(2.0), "One", retrocut_core::titles::TitleLook::default()).unwrap();
+        let t2 = app.project.timeline.add_title(Time::ZERO, Time::from_secs(2.0), "Two", retrocut_core::titles::TitleLook::default()).unwrap();
+        app.project.timeline.update_title(t2, |t| t.lane = Some(2)).unwrap();
+        app.ti.selected = Some(t2);
+        app.delete_title_layer(2);
+        assert_eq!(app.project.timeline.titles.len(), 1);
+        assert_eq!(app.project.timeline.titles[0].id, t1);
+        assert_eq!(app.ti.selected, None);
     }
 
     #[test]

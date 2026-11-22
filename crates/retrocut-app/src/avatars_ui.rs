@@ -22,7 +22,7 @@ struct Builder {
 
 #[derive(Default)]
 pub(crate) struct State {
-    selected: Option<(u64, ClipId)>,
+    pub(crate) selected: Option<(u64, ClipId)>,
     track: Option<(u64, renderer::Track)>,
     textures: HashMap<Sprite, egui::TextureHandle>,
     library: Option<Result<Vec<Preset>, String>>,
@@ -181,6 +181,36 @@ impl App {
             self.av.selected = Some((self.epoch, id));
             self.av.placement = None;
         }
+    }
+
+    pub(crate) fn delete_selected_avatar(&mut self) -> bool {
+        let Some((epoch, id)) = self.av.selected else {
+            return false;
+        };
+        if epoch != self.epoch {
+            self.av.selected = None;
+            return false;
+        }
+        self.remove_avatar_clip(id)
+    }
+
+    fn remove_avatar_clip(&mut self, id: ClipId) -> bool {
+        if !self.project.timeline.avatars.iter().any(|c| c.id == id) {
+            self.av.selected = None;
+            return false;
+        }
+        let done = self.edit("Removed avatar", |timeline| {
+            timeline.avatars.retain(|clip| clip.id != id);
+            Ok(())
+        });
+        if done.is_some() {
+            if self.av.selected.is_some_and(|(_, s)| s == id) {
+                self.av.selected = None;
+            }
+            self.av.placement = None;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn avatar_section(&mut self, ui: &mut egui::Ui) {
@@ -678,16 +708,36 @@ impl App {
             FontId::proportional(11.0),
             TEXT,
         );
-        if ui
+        let resp = ui
             .interact(row, ui.id().with(("avatar-header", lane)), Sense::click())
-            .on_hover_text("Open avatar controls")
-            .clicked()
-        {
+            .on_hover_text("Click to open avatar controls; right-click for track options");
+        if resp.clicked() {
             self.el_browsing = true;
             self.scripts_browsing = false;
             (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.presets.browsing, self.c.browsing) =
                 (false, false, false, false, false, false);
         }
+        resp.context_menu(|ui| {
+            if ui.button(format!("Delete all avatars on AV{}", lane + 1)).clicked() {
+                let ids: Vec<ClipId> = self.avatar_lanes()
+                    .get(lane)
+                    .map(|clips| clips.iter().map(|(_, c)| c.id).collect())
+                    .unwrap_or_default();
+                if !ids.is_empty() {
+                    let done = self.edit("Removed avatar track", |timeline| {
+                        timeline.avatars.retain(|clip| !ids.contains(&clip.id));
+                        Ok(())
+                    });
+                    if done.is_some() {
+                        if self.av.selected.is_some_and(|(_, s)| ids.contains(&s)) {
+                            self.av.selected = None;
+                        }
+                        self.av.placement = None;
+                    }
+                }
+                ui.close_menu();
+            }
+        });
     }
 
     pub(crate) fn avatar_lanes(&self) -> Vec<Vec<(Time, AvatarClip)>> {
@@ -785,6 +835,10 @@ impl App {
                 );
             if response.clicked() || response.drag_started() {
                 self.av.selected = Some((self.epoch, clip.id));
+                self.selected = None;
+                self.tracks.multi.clear();
+                self.ti.selected = None;
+                self.t.selected = None;
                 self.el_browsing = true;
                 self.scripts_browsing = false;
                 (self.t.browsing, self.ti.browsing, self.bg.browsing, self.fx.browsing, self.presets.browsing, self.c.browsing) =
@@ -793,6 +847,12 @@ impl App {
                     self.seek((*start).max(Time::ZERO));
                 }
             }
+            response.context_menu(|ui| {
+                if ui.button("Delete avatar").clicked() {
+                    self.remove_avatar_clip(clip.id);
+                    ui.close_menu();
+                }
+            });
             if response.drag_stopped() {
                 ui.ctx().data_mut(|data| data.remove::<f32>(offset_id));
                 let at = (*start + Time::from_secs((offset / pps) as f64)).max(Time::ZERO);
@@ -832,5 +892,33 @@ mod tests {
         assert_eq!(updated.len(), 1);
         assert_eq!(updated[0].name, preset.name);
         assert_eq!(updated[0].design, preset.design);
+    }
+
+    #[test]
+    fn deleting_selected_avatar_removes_clip_and_clears_selection() {
+        crate::settings::read_only();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx);
+        let m = app.project.add_media(retrocut_core::MediaItem {
+            id: 0,
+            path: PathBuf::from("a.mp4"),
+            name: "a.mp4".into(),
+            duration: Time::from_secs(10.0),
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_video: true,
+            has_audio: false,
+            vfr: false,
+            still: false,
+            codec: "h264".into(),
+        });
+        app.project.timeline.append(m, "a", Time::ZERO, Time::from_secs(10.0), Time::from_secs(10.0)).unwrap();
+        let id = app.project.timeline.add_avatar(Time::from_secs(1.0), Look::Anton).unwrap();
+        app.av.selected = Some((app.epoch, id));
+        assert!(app.delete_selected_avatar());
+        assert!(app.project.timeline.avatars.is_empty());
+        assert!(app.av.selected.is_none());
+        assert!(!app.delete_selected_avatar());
     }
 }

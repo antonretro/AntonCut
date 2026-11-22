@@ -293,6 +293,8 @@ impl App {
                     }
                     let row_rect = Rect::from_min_size(Pos2::new(trow.left(), top), Vec2::new(HEAD, row_height));
                     let track = tracks::Track::Title(lane as i32 + 1);
+                    let head = ui.interact(row_rect, ui.id().with(("title-track-header", lane)), Sense::click());
+                    head.context_menu(|ui| self.track_menu(ui, track));
                     let parts = sublayers::header_parts(row_rect, sublayers::toggles_for(track));
                     self.title_lane_badge(ui, &hp, parts.badge, lane);
                     let colour = if self.track_hidden(track) { DIM } else { TEXT };
@@ -1312,6 +1314,7 @@ impl App {
                                         }
                                         self.t.selected = None;
                                         self.ti.selected = None;
+                                        self.av.selected = None;
                                     }
                                 }
                             } else if let Some(&(id, _, orig_start, duration)) = from.and_then(|pos| a1_detach_rects.iter().find(|r| r.1.contains(pos))) {
@@ -1336,6 +1339,7 @@ impl App {
                                 }
                                 self.t.selected = None;
                                 self.ti.selected = None;
+                                self.av.selected = None;
                             } else if let Some(&(id, _, row)) = from.and_then(|pos| sound_rects.iter().find(|r| r.1.contains(pos))) {
                                 if let Some(c) = self.project.timeline.connected.iter().find(|c| c.id == id) {
                                     if let Some(orig_start) = self.project.timeline.connected_start(c) {
@@ -1360,6 +1364,7 @@ impl App {
                                         }
                                         self.t.selected = None;
                                         self.ti.selected = None;
+                                        self.av.selected = None;
                                     }
                                 }
                             } else if let Some(&(id, _)) = from.and_then(|pos| story_rects.iter().find(|r| r.1.contains(pos))) {
@@ -1383,6 +1388,7 @@ impl App {
                                     }
                                     self.t.selected = None;
                                     self.ti.selected = None;
+                                    self.av.selected = None;
                                 }
                             } else if let Some(pos) = from.filter(|_| self.tool == edit_tools::EditTool::Select) {
                                 // Dragging in empty space inside the track rows starts a marquee / box selection.
@@ -2021,6 +2027,7 @@ impl App {
                     } else if let Some(id) = transition_hit.filter(|_| right.is_none()) {
                         self.t.selected = Some(id);
                         self.ti.selected = None;
+                        self.av.selected = None;
                         self.selected = None;
                         if resp.double_clicked() {
                             self.t.props_open = true;
@@ -2078,6 +2085,7 @@ impl App {
                                 }
                                 self.t.selected = None;
                                 self.ti.selected = None;
+                                self.av.selected = None;
                             }
                             // Double-click a clip: pick which part of its footage it uses.
                             if resp.double_clicked() {

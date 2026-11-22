@@ -20,7 +20,7 @@ pub(crate) struct ShadowLines<'a> {
 
 #[derive(Clone, Default)]
 struct Cache {
-    built: HashMap<u64, (TextureHandle, Rect, u64)>,
+    built: HashMap<u64, (TextureHandle, Rect, u64, u64)>,
     uses: u64,
 }
 
@@ -29,7 +29,47 @@ struct Cache {
 /// in points (with zoom, without the animation's scale), for the offset.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(p: &egui::Painter, look: &TitleLook, base: &ShadowLines, base_letter: f32, block_min: Pos2, k: f32, letter: f32, alpha: f32) {
-    let Some((tex, rect)) = mask(p.ctx(), look, base, base_letter) else { return };
+    let ppp = p.ctx().pixels_per_point();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "glyphs".hash(&mut h);
+    for (g, at) in &base.lines {
+        g.text().hash(&mut h);
+        (at.x.to_bits(), at.y.to_bits()).hash(&mut h);
+    }
+    (look.font.as_str(), base_letter.to_bits(), look.outline_size.to_bits(), look.shadow_blur.to_bits(), ppp.to_bits()).hash(&mut h);
+    let Some((tex, rect)) = cached_mask(p.ctx(), h.finish(), || build(p.ctx(), look, base, base_letter, ppp)) else { return };
+    paint_mask(p, look, &tex, rect, block_min, k, letter, alpha);
+}
+
+/// Draws the drop shadow under a boxed title whose unscaled line boxes sit at
+/// `rects` relative to `block_min`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_boxed(p: &egui::Painter, look: &TitleLook, rects: &[Rect], base_letter: f32, block_min: Pos2, k: f32, letter: f32, alpha: f32) {
+    let radius = base_letter * look.outline_size.max(0.0) * 0.4;
+    draw_rounded(p, look, rects, radius, base_letter, block_min, k, letter, alpha);
+}
+
+/// Draws the drop shadow under one or more rounded rectangles whose unscaled
+/// geometry sits at `rects` relative to `block_min` with corner `radius`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_rounded(p: &egui::Painter, look: &TitleLook, rects: &[Rect], radius: f32, base_letter: f32, block_min: Pos2, k: f32, letter: f32, alpha: f32) {
+    if rects.is_empty() {
+        return;
+    }
+    let ppp = p.ctx().pixels_per_point();
+    let blur_pts = blur_size(look, base_letter);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "rounded".hash(&mut h);
+    for r in rects {
+        (r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()).hash(&mut h);
+    }
+    (radius.to_bits(), blur_pts.to_bits(), ppp.to_bits()).hash(&mut h);
+    let Some((tex, rect)) = cached_mask(p.ctx(), h.finish(), || build_boxed(rects, radius, blur_pts, ppp)) else { return };
+    paint_mask(p, look, &tex, rect, block_min, k, letter, alpha);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_mask(p: &egui::Painter, look: &TitleLook, tex: &TextureHandle, rect: Rect, block_min: Pos2, k: f32, letter: f32, alpha: f32) {
     let (sx, sy) = look.shadow_offset();
     let at = block_min + Vec2::new(sx, sy) * letter;
     let r = Rect::from_min_size(at + rect.min.to_vec2() * k, rect.size() * k);
@@ -39,36 +79,29 @@ pub(crate) fn draw(p: &egui::Painter, look: &TitleLook, base: &ShadowLines, base
     p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
 }
 
-/// The shadow's texture and where it sits from the block's top left, in
-/// points at the size it was built.
-fn mask(ctx: &egui::Context, look: &TitleLook, base: &ShadowLines, letter: f32) -> Option<(TextureHandle, Rect)> {
-    let ppp = ctx.pixels_per_point();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for (g, at) in &base.lines {
-        g.text().hash(&mut h);
-        (at.x.to_bits(), at.y.to_bits()).hash(&mut h);
-    }
-    (look.font.as_str(), letter.to_bits(), look.outline_size.to_bits(), look.shadow_blur.to_bits(), ppp.to_bits()).hash(&mut h);
-    let key = h.finish();
+/// Fetches a cached shadow mask or builds and caches it under `key`.
+fn cached_mask(ctx: &egui::Context, key: u64, make: impl FnOnce() -> Option<(ColorImage, Rect)>) -> Option<(TextureHandle, Rect)> {
     let id = egui::Id::new("title-shadow-masks");
+    let frame = ctx.cumulative_pass_nr();
     let mut cache: Cache = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_default();
     cache.uses += 1;
     let uses = cache.uses;
     let found = cache.built.get_mut(&key).map(|e| {
         e.2 = uses;
+        e.3 = frame;
         (e.0.clone(), e.1)
     });
     let out = match found {
         Some(f) => Some(f),
         None => {
-            let built = build(ctx, look, base, letter, ppp);
-            if let Some((img, rect)) = built {
+            if let Some((img, rect)) = make() {
                 let tex = ctx.load_texture(format!("title-shadow-{key:x}"), img, TextureOptions::LINEAR);
-                cache.built.insert(key, (tex.clone(), rect, uses));
-                // Keep a handful; the oldest go (their textures are freed).
-                while cache.built.len() > 24 {
-                    let old = cache.built.iter().min_by_key(|e| e.1 .2).map(|e| *e.0);
-                    old.map(|o| cache.built.remove(&o));
+                cache.built.insert(key, (tex.clone(), rect, uses, frame));
+                // Keep enough for the Titles preset grid; never evict masks used this frame.
+                while cache.built.len() > 128 {
+                    let old = cache.built.iter().filter(|e| e.1 .3 != frame).min_by_key(|e| e.1 .2).map(|e| *e.0);
+                    let Some(o) = old else { break };
+                    cache.built.remove(&o);
                 }
                 Some((tex, rect))
             } else {
@@ -78,6 +111,14 @@ fn mask(ctx: &egui::Context, look: &TitleLook, base: &ShadowLines, letter: f32) 
     };
     ctx.data_mut(|d| d.insert_temp(id, cache));
     out
+}
+
+fn mask_image(m: &[f32], w: usize, h: usize) -> ColorImage {
+    let pixels = m.iter().map(|a| {
+        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color32::from_rgba_premultiplied(a, a, a, a)
+    });
+    ColorImage { size: [w, h], pixels: pixels.collect() }
 }
 
 /// The softness as a blur size in the same units as `letter`. Kept to the
@@ -138,13 +179,55 @@ fn build(ctx: &egui::Context, look: &TitleLook, base: &ShadowLines, letter: f32,
     if sigma > 0.3 {
         gaussian(&mut m, w, h, sigma);
     }
-    let pixels = m.iter().map(|a| {
-        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Color32::from_rgba_premultiplied(a, a, a, a)
-    });
-    let img = ColorImage { size: [w, h], pixels: pixels.collect() };
     let off = margin as f32 / ppp;
-    Some((img, Rect::from_min_size(Pos2::new(-off, -off), Vec2::new(w as f32 / ppp, h as f32 / ppp))))
+    Some((mask_image(&m, w, h), Rect::from_min_size(Pos2::new(-off, -off), Vec2::new(w as f32 / ppp, h as f32 / ppp))))
+}
+
+/// Builds a soft rounded-box shadow mask covering the union of `rects`.
+fn build_boxed(rects: &[Rect], radius: f32, blur_pts: f32, ppp: f32) -> Option<(ColorImage, Rect)> {
+    if rects.is_empty() {
+        return None;
+    }
+    let mut bounds = rects[0];
+    for r in &rects[1..] {
+        bounds = bounds.union(*r);
+    }
+    let sigma = blur_pts * ppp / 256f32.ln().sqrt();
+    let margin = (3.0 * sigma + 2.0).ceil() as usize;
+    let w = (bounds.width() * ppp).ceil() as usize + 2 * margin;
+    let h = (bounds.height() * ppp).ceil() as usize + 2 * margin;
+    if w < 1 || h < 1 || w > 8192 || h > 8192 {
+        return None;
+    }
+    let origin = bounds.min - Vec2::splat(margin as f32 / ppp);
+    let mut m = vec![0f32; w * h];
+    for r in rects {
+        let cr = radius.clamp(0.0, r.width().min(r.height()) * 0.5);
+        let c = r.center();
+        let half = r.size() * 0.5;
+        let inner_x = (half.x - cr).max(0.0);
+        let inner_y = (half.y - cr).max(0.0);
+        let x0 = ((r.min.x - origin.x) * ppp).floor().max(0.0) as usize;
+        let x1 = (((r.max.x - origin.x) * ppp).ceil() as usize + 1).min(w);
+        let y0 = ((r.min.y - origin.y) * ppp).floor().max(0.0) as usize;
+        let y1 = (((r.max.y - origin.y) * ppp).ceil() as usize + 1).min(h);
+        for py in y0..y1 {
+            let y = origin.y + (py as f32 + 0.5) / ppp;
+            let qy = (y - c.y).abs() - inner_y;
+            for px in x0..x1 {
+                let x = origin.x + (px as f32 + 0.5) / ppp;
+                let qx = (x - c.x).abs() - inner_x;
+                let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - cr;
+                let cov = (0.5 - dist * ppp).clamp(0.0, 1.0);
+                let idx = py * w + px;
+                m[idx] = m[idx].max(cov);
+            }
+        }
+    }
+    if sigma > 0.3 {
+        gaussian(&mut m, w, h, sigma);
+    }
+    Some((mask_image(&m, w, h), Rect::from_min_size(origin, Vec2::new(w as f32 / ppp, h as f32 / ppp))))
 }
 
 /// Grows the shape by `r` pixels (as the outline does), using the distance
@@ -293,5 +376,15 @@ mod tests {
         let straight = m[30 * w + 30 + 6];
         let diag = m[(30 + 4) * w + 30 + 4];
         assert!((straight - diag).abs() < straight * 0.5, "{straight} {diag}");
+    }
+
+    #[test]
+    fn boxed_shadow_builds_soft_mask_over_the_box() {
+        let box_rect = Rect::from_min_size(Pos2::new(-6.0, -6.0), Vec2::new(60.0, 24.0));
+        let (img, out_rect) = build_boxed(&[box_rect], 2.4, 4.0, 1.0).expect("shadow mask");
+        assert!(out_rect.min.x < box_rect.min.x && out_rect.max.x > box_rect.max.x);
+        let center = (img.size[1] / 2) * img.size[0] + (img.size[0] / 2);
+        assert!(img.pixels[center].a() > 230, "opaque inside box");
+        assert_eq!(img.pixels[0].a(), 0, "transparent outside blur margin");
     }
 }

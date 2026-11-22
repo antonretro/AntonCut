@@ -72,8 +72,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("add_transition", "Put a transition on a cut: the cut after `after_clip_id`, or the cut nearest time `at`. kind defaults to \"fade\" (cross dissolve), duration to 1 s. It is centred on the cut; the timeline keeps its length. audio=false leaves the sound as a hard cut.", &["after_clip_id?:number", "at?:number", "kind?:string", "duration?:number", "audio?:boolean"]),
     ("remove_transition", "Remove a transition (ids are in list_timeline).", &["transition_id:number"]),
     ("list_title_presets", "Ready-made title looks (basic, big, lower third, Top 10 number, boxed, chapter card, subscribe, retro pixel, typewriter) and the fonts installed for titles.", &[]),
-    ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line. lane is the title layer row (1 = T1, 2 = T2...; default packs automatically).", &["text:string", "at:number", "duration?:number", "preset?:string", "lane?:number"]),
-    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, typewriter. colour and outline are #RRGGBB. size is a % of the frame's shorter side. lane moves it to title layer T1, T2... (1, 2...).", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "impact?:string", "impact_travel?:number", "impact_secs?:number", "impact_bounce?:number", "duration?:number", "at?:number", "lane?:number"]),
+    ("add_title", "Add a title at timeline time `at` (it rides along with the clip there). preset is one of list_title_presets; text uses \\n for a smaller second line. lane is the title layer row (1 = T1, 2 = T2...; default packs automatically). badge sets the card's left badge text (e.g. \"#10\", \"HM\").", &["text:string", "at:number", "duration?:number", "preset?:string", "lane?:number", "badge?:string", "card?:boolean", "badge_colour?:string", "card_colour?:string", "sub_colour?:string"]),
+    ("edit_title", "Change a title. place: top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right. animation: none, fade, pop, slide up, slide left, typewriter. colour, outline, badge_colour, card_colour and sub_colour are #RRGGBB. size is a % of the frame's shorter side. lane moves it to title layer T1, T2... (1, 2...). card=true turns on rounded lower-third card styling; badge sets its left badge text.", &["title_id:number", "text?:string", "preset?:string", "font?:string", "size?:number", "colour?:string", "outline?:string", "boxed?:boolean", "card?:boolean", "badge?:string", "badge_colour?:string", "card_colour?:string", "sub_colour?:string", "place?:string", "x?:number", "y?:number", "anchor?:number", "shadow?:boolean", "animation?:string", "anim_secs?:number", "impact?:string", "impact_travel?:number", "impact_secs?:number", "impact_bounce?:number", "duration?:number", "at?:number", "lane?:number"]),
     ("remove_title", "Delete a title.", &["title_id:number"]),
     ("set_look", "Colour grade and retro look of one or more video clips (storyline or connected); the viewer and export both show it. Only the values given change. Pass clip_id, clip_ids (array), or all=true. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
@@ -1421,7 +1421,8 @@ impl Server {
             }
             "add_title" => {
                 let preset = a["preset"].as_str().unwrap_or("basic");
-                let (_, look) = retrocut_core::titles::preset(preset).ok_or("unknown preset (see list_title_presets)")?;
+                let (_, mut look) = retrocut_core::titles::preset(preset).ok_or("unknown preset (see list_title_presets)")?;
+                apply_card_title_args(a, &mut look)?;
                 let (body, at) = (string(a, "text")?, Time::from_secs(num(a, "at")?));
                 let len = Time::from_secs(a["duration"].as_f64().unwrap_or(retrocut_core::titles::DEFAULT_SECS));
                 let lane = a["lane"].as_u64().map(|n| (n as usize).max(1));
@@ -1443,13 +1444,7 @@ impl Server {
             }
             "edit_title" => {
                 let tid = id(a, "title_id")?;
-                let hex = |key: &str| -> Result<Option<[u8; 3]>, String> {
-                    let Some(v) = a[key].as_str() else { return Ok(None) };
-                    let v = v.trim_start_matches('#');
-                    let n = u32::from_str_radix(v, 16).map_err(|_| format!("`{key}` must look like #FFE14A"))?;
-                    Ok(Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
-                };
-                let (fill, outline) = (hex("colour")?, hex("outline")?);
+                let (fill, outline) = (hex_rgb_arg(a, "colour")?, hex_rgb_arg(a, "outline")?);
                 let preset = match a["preset"].as_str() {
                     Some(p) => Some(retrocut_core::titles::preset(p).ok_or("unknown preset")?.1),
                     None => None,
@@ -1478,6 +1473,8 @@ impl Server {
                     None => None,
                     Some(n) => Some(retrocut_core::Anim::ALL.into_iter().find(|x| x.name().eq_ignore_ascii_case(n)).ok_or("animation is none, fade, pop, slide up or typewriter")?),
                 };
+                let mut check_card = retrocut_core::titles::TitleLook::default();
+                apply_card_title_args(a, &mut check_card)?;
                 self.edit(|t| {
                     t.update_title(tid, |x| {
                         if let Some(p) = preset {
@@ -1500,7 +1497,11 @@ impl Server {
                         }
                         if let Some(b) = a["boxed"].as_bool() {
                             x.look.boxed = b;
+                            if b {
+                                x.look.card = None;
+                            }
                         }
+                        let _ = apply_card_title_args(a, &mut x.look);
                         if let Some((anchor, pos)) = place {
                             (x.look.anchor, x.look.pos) = (anchor, pos);
                         }
@@ -2359,6 +2360,48 @@ pub(crate) fn run_tool_on(project: &mut Project, name: &str, args: &Value) -> Re
     *project = std::mem::take(&mut server.project);
     let v = result?;
     Ok(v[0]["text"].as_str().map_or_else(|| v.to_string(), str::to_string))
+}
+
+fn hex_rgb_arg(a: &Value, key: &str) -> Result<Option<[u8; 3]>, String> {
+    let Some(v) = a[key].as_str() else { return Ok(None) };
+    let v = v.trim_start_matches('#');
+    let n = u32::from_str_radix(v, 16).map_err(|_| format!("`{key}` must look like #FFE14A"))?;
+    Ok(Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]))
+}
+
+fn apply_card_title_args(a: &Value, look: &mut retrocut_core::titles::TitleLook) -> Result<(), String> {
+    let badge_c = hex_rgb_arg(a, "badge_colour")?;
+    let card_c = hex_rgb_arg(a, "card_colour")?;
+    let sub_c = hex_rgb_arg(a, "sub_colour")?;
+    let has_card_arg = a["badge"].as_str().is_some() || badge_c.is_some() || card_c.is_some() || sub_c.is_some();
+    if let Some(enabled) = a["card"].as_bool() {
+        if enabled {
+            look.card.get_or_insert_with(retrocut_core::titles::CardStyle::default);
+            look.boxed = false;
+            look.outline_size = 0.0;
+        } else if !has_card_arg {
+            look.card = None;
+        }
+    } else if has_card_arg {
+        look.card.get_or_insert_with(retrocut_core::titles::CardStyle::default);
+        look.boxed = false;
+        look.outline_size = 0.0;
+    }
+    if let Some(card) = &mut look.card {
+        if let Some(b) = a["badge"].as_str() {
+            card.badge = b.to_string();
+        }
+        if let Some(c) = badge_c {
+            card.badge_colour = c;
+        }
+        if let Some(c) = card_c {
+            card.card_colour = c;
+        }
+        if let Some(c) = sub_c {
+            card.sub_colour = c;
+        }
+    }
+    Ok(())
 }
 
 fn base64(bytes: &[u8]) -> String {

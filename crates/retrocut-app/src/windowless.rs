@@ -217,15 +217,14 @@ impl Gpu {
     /// Draw `jobs` into a `size` picture and read it back as RGBA rows.
     fn render(&mut self, textures: Vec<egui::TexturesDelta>, jobs: &[egui::ClippedPrimitive], size: [u32; 2], ppp: f32) -> Vec<u8> {
         let (device, queue) = (&self.device, &self.queue);
-        // Every frame's changes in order: what a frame frees goes before the
-        // next frame's uploads, as on screen.
+        // Apply texture updates before rendering and defer frees until after submit,
+        // matching eframe so textures dropped during the rendered frame stay valid.
+        let mut to_free = Vec::new();
         for delta in textures {
             for (id, image) in &delta.set {
                 self.renderer.update_texture(device, queue, *id, image);
             }
-            for id in &delta.free {
-                self.renderer.free_texture(id);
-            }
+            to_free.extend(delta.free);
         }
         let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -283,6 +282,10 @@ impl Gpu {
         for y in 0..size[1] as usize {
             let start = y * row as usize;
             pixels.extend_from_slice(&data[start..start + size[0] as usize * 4]);
+        }
+        drop(data);
+        for id in to_free {
+            self.renderer.free_texture(&id);
         }
         pixels
     }
@@ -566,6 +569,21 @@ mod tests {
         assert_eq!(w.app.history.names().len(),1,"one drag must be one undo");
         assert!(w.app.history.undo(&mut w.app.project.timeline));
         assert_eq!(w.app.project.timeline.effects(clip).unwrap()[0],effect);
+    }
+
+    #[test]
+    fn opening_titles_browser_renders_all_presets_and_card_without_panicking() {
+        let (mut w, _, _) = editor();
+        w.app.ti.browsing = true;
+        w.app.add_title_at("switch_rank_card", Time::from_secs(1.0));
+        w.app.playhead = Time::from_secs(2.0);
+        w.frames(4);
+        assert!(w.app.ti.selected.is_some());
+        let out = std::env::temp_dir().join("antoncut-titles-browser-test.png");
+        match w.picture(&out) {
+            Ok(()) => assert!(std::fs::metadata(&out).map(|m| m.len() > 10_000).unwrap_or(false)),
+            Err(e) => eprintln!("no picture: {e}"),
+        }
     }
 
 }

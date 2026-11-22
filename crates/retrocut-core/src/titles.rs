@@ -101,6 +101,52 @@ pub fn animated_text(text: &str, anim: Anim, local: f64, anim_secs: f32) -> Stri
     text.to_string()
 }
 
+/// Rounded lower-third / badge card styling for a [`TitleLook`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardStyle {
+    /// Text inside the left accent badge (e.g. `"#10"`, `"HM"`). Empty draws a slim accent bar.
+    pub badge: String,
+    /// Left badge fill RGB.
+    pub badge_colour: [u8; 3],
+    /// Badge text RGB.
+    pub badge_text: [u8; 3],
+    /// Font used for the badge label.
+    pub badge_font: String,
+    /// Font used for line 2+ subtitle text.
+    pub sub_font: String,
+    /// Subtitle text RGB.
+    pub sub_colour: [u8; 3],
+    /// Card body fill RGB.
+    pub card_colour: [u8; 3],
+    /// Card body fill opacity (0..1).
+    pub card_opacity: f32,
+    /// Subtle hairline border RGB.
+    pub border_colour: [u8; 3],
+    /// Hairline border opacity (0..1).
+    pub border_opacity: f32,
+    /// Corner radius as a fraction of the main letter size.
+    pub radius: f32,
+}
+
+impl Default for CardStyle {
+    fn default() -> Self {
+        CardStyle {
+            badge: "#10".into(),
+            badge_colour: [230, 0, 18],
+            badge_text: [255, 255, 255],
+            badge_font: "LEMON MILK Bold Italic".into(),
+            sub_font: "Open Sans ExtraBold".into(),
+            sub_colour: [200, 210, 228],
+            card_colour: [18, 20, 28],
+            card_opacity: 0.93,
+            border_colour: [255, 255, 255],
+            border_opacity: 0.18,
+            radius: 0.45,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TitleLook {
@@ -154,6 +200,9 @@ pub struct TitleLook {
     /// shown and changed (see [`impact_keys`]). `None` for other keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<Impact>,
+    /// Rounded lower-third card styling (`None` for plain/boxed text titles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardStyle>,
 }
 
 /// Settings of an impact entrance: where it comes from, how far, how long
@@ -312,6 +361,7 @@ impl Default for TitleLook {
             word_starts: Vec::new(),
             keys: Vec::new(),
             impact: None,
+            card: None,
         }
     }
 }
@@ -340,7 +390,65 @@ pub struct Title {
 pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
     let base = TitleLook::default();
     let accent = [255, 122, 26];
+    let switch_card = TitleLook {
+        font: "LEMON MILK Bold".into(),
+        size: 0.044,
+        sub_size: 0.57,
+        fill: [255, 255, 255],
+        outline: [18, 20, 28],
+        outline_size: 0.0,
+        shadow: true,
+        shadow_size: 2.8,
+        shadow_dark: 0.65,
+        shadow_colour: [0, 0, 0],
+        shadow_angle: 60.0,
+        shadow_blur: 0.14,
+        boxed: false,
+        pos: [0.05, 0.90],
+        anchor: 1,
+        anim: Anim::SlideLeft,
+        fade_out: true,
+        anim_secs: 0.35,
+        card: Some(CardStyle::default()),
+        ..base.clone()
+    };
     vec![
+        (
+            "switch_rank_card",
+            "Switch Rank Card",
+            "METROID DREAD\nNintendo / MercurySteam · 2021",
+            switch_card.clone(),
+        ),
+        (
+            "hm_rank_card",
+            "Honorable Mention Card",
+            "METROID PRIME REMASTERED\nNintendo / Retro Studios · 2023",
+            TitleLook {
+                card: Some(CardStyle {
+                    badge: "HM".into(),
+                    badge_colour: [42, 114, 224],
+                    ..CardStyle::default()
+                }),
+                ..switch_card.clone()
+            },
+        ),
+        (
+            "clean_pill_card",
+            "Clean Lower Third",
+            "SUPER MARIO ODYSSEY\nNintendo · 2017",
+            TitleLook {
+                card: Some(CardStyle {
+                    badge: String::new(),
+                    badge_colour: accent,
+                    card_colour: [22, 24, 34],
+                    card_opacity: 0.90,
+                    border_opacity: 0.20,
+                    radius: 0.50,
+                    ..CardStyle::default()
+                }),
+                ..switch_card
+            },
+        ),
         (
             "top10_must_have",
             "Top 10 Must Have",
@@ -365,7 +473,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "top10_switch_corner",
             "Switch Top 10 Lower",
             "#10  SUPER MARIO ODYSSEY\nNintendo Switch · 2017",
-            TitleLook { font: "LEMON MILK Bold Italic".into(), size: 0.062, sub_size: 0.55, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.28, boxed: true, shadow: false, pos: [0.06, 0.86], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.35, ..base.clone() },
+            TitleLook { font: "LEMON MILK Bold Italic".into(), size: 0.062, sub_size: 0.55, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.28, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.06, 0.86], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.35, ..base.clone() },
         ),
         (
             "lemon_milk_hero",
@@ -390,7 +498,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "lower",
             "Lower Third",
             "Anton Retro\nRetro gaming & decomps",
-            TitleLook { size: 0.055, sub_size: 0.62, outline: accent, outline_size: 0.28, boxed: true, shadow: false, pos: [0.06, 0.86], anchor: 1, anim: Anim::SlideUp, ..base.clone() },
+            TitleLook { size: 0.055, sub_size: 0.62, outline: accent, outline_size: 0.28, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.06, 0.86], anchor: 1, anim: Anim::SlideUp, ..base.clone() },
         ),
         (
             "number",
@@ -402,7 +510,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "boxed",
             "Boxed",
             "Step 1: Back up your SD card",
-            TitleLook { size: 0.06, fill: [0, 0, 0], outline: [255, 255, 255], outline_size: 0.3, boxed: true, shadow: false, pos: [0.5, 0.12], anchor: 8, ..base.clone() },
+            TitleLook { size: 0.06, fill: [0, 0, 0], outline: [255, 255, 255], outline_size: 0.3, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.5, 0.12], anchor: 8, ..base.clone() },
         ),
         (
             "chapter",
@@ -414,7 +522,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "subscribe",
             "Subscribe",
             "SUBSCRIBE",
-            TitleLook { font: "Poppins Black".into(), size: 0.06, outline: [230, 33, 23], outline_size: 0.35, boxed: true, shadow: false, pos: [0.5, 0.85], anchor: 2, anim: Anim::Pop, ..base.clone() },
+            TitleLook { font: "Poppins Black".into(), size: 0.06, outline: [230, 33, 23], outline_size: 0.35, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.5, 0.85], anchor: 2, anim: Anim::Pop, ..base.clone() },
         ),
         (
             "retro",
@@ -432,13 +540,13 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "switch_banner",
             "Nintendo Banner",
             "Super Mario 64\nNintendo 64 · 1996",
-            TitleLook { font: "Poppins Black".into(), size: 0.056, sub_size: 0.58, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.30, boxed: true, shadow: false, pos: [0.06, 0.12], anchor: 7, anim: Anim::SlideLeft, anim_secs: 0.4, ..base.clone() },
+            TitleLook { font: "Poppins Black".into(), size: 0.056, sub_size: 0.58, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.30, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.06, 0.12], anchor: 7, anim: Anim::SlideLeft, anim_secs: 0.4, ..base.clone() },
         ),
         (
             "source_card",
             "Source Citation",
             "Source: GitHub / decomp",
-            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.038, fill: [240, 240, 245], outline: [24, 26, 36], outline_size: 0.28, boxed: true, shadow: false, pos: [0.94, 0.08], anchor: 9, anim: Anim::Fade, anim_secs: 0.35, ..base.clone() },
+            TitleLook { font: "Open Sans ExtraBold".into(), size: 0.038, fill: [240, 240, 245], outline: [24, 26, 36], outline_size: 0.28, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.94, 0.08], anchor: 9, anim: Anim::Fade, anim_secs: 0.35, ..base.clone() },
         ),
         (
             "vs_badge",
@@ -450,7 +558,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "alert_stamp",
             "Alert Stamp",
             "PATCHED",
-            TitleLook { font: "Poppins Black".into(), size: 0.12, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.26, boxed: true, shadow: false, pos: [0.5, 0.5], anchor: 5, anim: Anim::ZoomSlam, anim_secs: 0.28, ..base.clone() },
+            TitleLook { font: "Poppins Black".into(), size: 0.12, fill: [255, 255, 255], outline: [230, 0, 18], outline_size: 0.26, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.5, 0.5], anchor: 5, anim: Anim::ZoomSlam, anim_secs: 0.28, ..base.clone() },
         ),
         (
             "boss_intro",
@@ -468,7 +576,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "breaking_news",
             "Breaking News",
             "BREAKING NEWS\nUpdate just dropped",
-            TitleLook { font: "Poppins Black".into(), size: 0.058, sub_size: 0.62, fill: [255, 255, 255], outline: [200, 16, 24], outline_size: 0.34, boxed: true, shadow: false, pos: [0.06, 0.88], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.3, ..base.clone() },
+            TitleLook { font: "Poppins Black".into(), size: 0.058, sub_size: 0.62, fill: [255, 255, 255], outline: [200, 16, 24], outline_size: 0.34, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.06, 0.88], anchor: 1, anim: Anim::SlideLeft, anim_secs: 0.3, ..base.clone() },
         ),
         (
             "vhs_timestamp",
@@ -510,13 +618,13 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "like_bell",
             "Like & Bell",
             "LIKE + SUBSCRIBE",
-            TitleLook { font: "Poppins Black".into(), size: 0.052, fill: [18, 18, 22], outline: [255, 214, 48], outline_size: 0.34, boxed: true, shadow: false, pos: [0.5, 0.87], anchor: 2, anim: Anim::Bounce, anim_secs: 0.45, ..base.clone() },
+            TitleLook { font: "Poppins Black".into(), size: 0.052, fill: [18, 18, 22], outline: [255, 214, 48], outline_size: 0.34, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.5, 0.87], anchor: 2, anim: Anim::Bounce, anim_secs: 0.45, ..base.clone() },
         ),
         (
             "spoiler_warn",
             "Spoiler Warning",
             "SPOILER WARNING\nSkip ahead if you haven't played",
-            TitleLook { font: "LEMON MILK Bold".into(), size: 0.064, sub_size: 0.52, fill: [255, 225, 74], outline: [180, 18, 24], outline_size: 0.28, boxed: true, shadow: false, pos: [0.5, 0.16], anchor: 8, anim: Anim::ZoomSlam, anim_secs: 0.3, ..base.clone() },
+            TitleLook { font: "LEMON MILK Bold".into(), size: 0.064, sub_size: 0.52, fill: [255, 225, 74], outline: [180, 18, 24], outline_size: 0.28, boxed: true, shadow: true, shadow_blur: 0.08, shadow_dark: 0.45, pos: [0.5, 0.16], anchor: 8, anim: Anim::ZoomSlam, anim_secs: 0.3, ..base.clone() },
         ),
         (
             "minimal_credit",
@@ -719,6 +827,213 @@ fn ass_body(t: &Title, fs: f32, from_ms: i64, len_ms: i64) -> String {
     body
 }
 
+/// One ASS `\\p1` rounded rectangle path from `(0, 0)` to `(w, h)` with per-corner radii.
+fn ass_rounded_rect(w: f32, h: f32, rtl: f32, rtr: f32, rbr: f32, rbl: f32) -> String {
+    const K: f32 = 0.55228475;
+    let wi = w.round().max(1.0) as i32;
+    let hi = h.round().max(1.0) as i32;
+    let half = (wi.min(hi) as f32) * 0.5;
+    let c = |r: f32| {
+        let clamped = r.clamp(0.0, half);
+        let ri = clamped.round() as i32;
+        let ctrl = (clamped * (1.0 - K)).round() as i32;
+        (ri, ctrl)
+    };
+    let (tl, ctl) = c(rtl.min(wi as f32));
+    let (tr, ctr) = c(rtr.min(wi as f32));
+    let (br, cbr) = c(rbr.min(wi as f32));
+    let (bl, cbl) = c(rbl.min(wi as f32));
+    let mut s = format!("m {tl} 0 l {} 0", wi - tr);
+    if tr > 0 {
+        s += &format!(" b {} 0 {wi} {ctr} {wi} {tr}", wi - ctr);
+    }
+    s += &format!(" l {wi} {}", hi - br);
+    if br > 0 {
+        s += &format!(" b {wi} {} {} {hi} {} {hi}", hi - cbr, wi - cbr, wi - br);
+    }
+    s += &format!(" l {bl} {hi}");
+    if bl > 0 {
+        s += &format!(" b {cbl} {hi} 0 {} 0 {}", hi - cbl, hi - bl);
+    }
+    s += &format!(" l 0 {tl}");
+    if tl > 0 {
+        s += &format!(" b 0 {ctl} {ctl} 0 {tl} 0");
+    }
+    s
+}
+
+/// Weighted width estimate for ASS vector card sizing so long titles never clip.
+fn ass_est_text_width(s: &str, px: f32, wide: bool) -> f32 {
+    let base = if wide { 0.72 } else { 0.56 };
+    let ems: f32 = s
+        .chars()
+        .map(|ch| match ch {
+            'W' | 'M' | '@' => base * 1.30,
+            'Q' | 'G' | 'O' | 'D' | 'C' | 'H' | 'N' | 'R' | 'U' | 'B' | 'A' | 'K' => base * 1.05,
+            'I' | 'i' | 'l' | '1' | '!' | '|' | '.' | ',' | ':' | ';' | '\'' | '·' => base * 0.42,
+            ' ' | '-' | '/' | '+' => base * 0.50,
+            _ => base,
+        })
+        .sum();
+    ems * px * 1.02
+}
+
+/// Formats ASS `\fn` + italic flag so DirectWrite finds `"* Italic"` subfamilies.
+fn ass_font_tag(ass_name: &str) -> String {
+    if let Some(base) = ass_name.strip_suffix(" Italic") {
+        format!("\\fn{base}\\i1")
+    } else {
+        format!("\\fn{ass_name}\\i0")
+    }
+}
+
+/// Emits the layered vector card ASS events for a title with [`CardStyle`].
+fn ass_card_events(start: Time, t: &Title, card: &CardStyle, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> String {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let short = w.min(h);
+    let l = &t.look;
+    let letter = l.size * short;
+    let sub_px = letter * l.sub_size;
+    let badge_px = letter * 1.22;
+    let (title_font, title_scale) = font(&l.font);
+    let (sub_font, sub_scale) = font(&card.sub_font);
+    let (badge_font, badge_scale) = font(&card.badge_font);
+    let (title_fs, sub_fs, badge_fs) = (letter * title_scale, sub_px * sub_scale, badge_px * badge_scale);
+
+    let mut lines_iter = t.text.split('\n');
+    let title_line = lines_iter.next().unwrap_or("");
+    let sub_lines: Vec<&str> = lines_iter.collect();
+
+    let pad_x = letter * 0.72;
+    let pad_y = letter * 0.44;
+    let line_gap = letter * 0.22;
+    let title_w = ass_est_text_width(title_line, letter, true);
+    let sub_w = sub_lines.iter().map(|s| ass_est_text_width(s, sub_px, false)).fold(0.0, f32::max);
+    let text_w = title_w.max(sub_w).max(letter * 2.0);
+    let text_block_h = letter + if sub_lines.is_empty() { 0.0 } else { (sub_lines.len() as f32) * (sub_px + line_gap) };
+    let card_h = (letter * 2.95).max(text_block_h + pad_y * 2.0);
+    let badge_trim = card.badge.trim();
+    let has_badge = !badge_trim.is_empty();
+    let badge_w = if has_badge {
+        (card_h * 1.05).max(ass_est_text_width(badge_trim, badge_px, true) + letter * 0.9)
+    } else {
+        (letter * 0.30).max(4.0)
+    };
+    let card_w = badge_w + pad_x + text_w + pad_x;
+    let r = (letter * card.radius.max(0.0)).min(card_h * 0.5).min(card_w * 0.5);
+    let full_path = ass_rounded_rect(card_w, card_h, r, r, r, r);
+    let br = r.min(badge_w * 0.98);
+    let badge_path = ass_rounded_rect(badge_w, card_h, br, 0.0, 0.0, br);
+
+    let a_num = l.anchor.clamp(1, 9);
+    let (col, row) = ((a_num - 1) % 3, (a_num - 1) / 3);
+    let card_xy = |pos: [f32; 2]| {
+        let ax = pos[0] * w;
+        let ay = pos[1] * h;
+        (ax - card_w * [0.0, 0.5, 1.0][col as usize], ay - card_h * [1.0, 0.5, 0.0][row as usize])
+    };
+    let (raw_sx, raw_sy) = l.shadow_offset();
+    let (raw_sx, raw_sy) = (raw_sx * letter, raw_sy * letter);
+    let blur = l.shadow_blur.clamp(0.0, SHADOW_BLUR_MAX) * letter;
+    let (a, b) = (start.secs(), (start + t.duration).secs());
+    let ms = (l.anim_secs.max(0.0) * 1000.0).round() as i64;
+    let in_ms = if l.anim == Anim::None { 0 } else { ms };
+    let out_ms = if l.fade_out { 300.min((t.duration.secs() * 1000.0 / 3.0) as i64) } else { 0 };
+
+    let mut text_body = format!("{{{}\\fs{title_fs:.1}\\1c{}\\bord0\\shad0}}{}", ass_font_tag(&title_font), colour(l.fill), clean(title_line));
+    for sub in &sub_lines {
+        text_body += &format!("\\N{{{}\\fs{sub_fs:.1}\\1c{}}}{}", ass_font_tag(&sub_font), colour(card.sub_colour), clean(sub));
+    }
+
+    let mut out = String::new();
+    let emit_layers = |out: &mut String, t0: f64, t1: f64, place: &dyn Fn(f32, f32) -> String, fade_tag: &str, op0: f32, op1: Option<(i64, f32)>| {
+        let (ts, te) = (ass_time(t0), ass_time(t1));
+        let step = |base: f32, tag: &str| {
+            let mut s = format!("{tag}{}", alpha(base * op0));
+            if let Some((len, o1)) = op1 {
+                if (o1 - op0).abs() > 0.002 {
+                    s += &format!("\\t(0,{len},{tag}{})", alpha(base * o1));
+                }
+            }
+            s
+        };
+        if l.shadow {
+            let p = place(raw_sx, raw_sy);
+            let a1 = step(l.shadow_dark, "\\1a");
+            out.push_str(&format!(
+                "Dialogue: 0,{ts},{te},Title,,0,0,0,,{{\\an7{p}{fade_tag}\\1c{}{a1}\\bord0\\shad0\\blur{blur:.1}\\p1}}{full_path}{{\\p0}}\n",
+                colour(l.shadow_colour)
+            ));
+        }
+        let p = place(0.0, 0.0);
+        let card_a = step(card.card_opacity, "\\1a");
+        out.push_str(&format!(
+            "Dialogue: 1,{ts},{te},Title,,0,0,0,,{{\\an7{p}{fade_tag}\\1c{}{card_a}\\bord0\\shad0\\p1}}{full_path}{{\\p0}}\n",
+            colour(card.card_colour)
+        ));
+        let badge_a = step(1.0, "\\1a");
+        out.push_str(&format!(
+            "Dialogue: 2,{ts},{te},Title,,0,0,0,,{{\\an7{p}{fade_tag}\\1c{}{badge_a}\\bord0\\shad0\\p1}}{badge_path}{{\\p0}}\n",
+            colour(card.badge_colour)
+        ));
+        if card.border_opacity > 0.005 {
+            let bord_a = step(card.border_opacity, "\\3a");
+            out.push_str(&format!(
+                "Dialogue: 3,{ts},{te},Title,,0,0,0,,{{\\an7{p}{fade_tag}\\1a&HFF&\\3c{}{bord_a}\\bord1.5\\shad0\\p1}}{full_path}{{\\p0}}\n",
+                colour(card.border_colour)
+            ));
+        }
+        if has_badge {
+            let bp = place(badge_w * 0.5, card_h * 0.5);
+            let txt_a = step(1.0, "\\1a");
+            out.push_str(&format!(
+                "Dialogue: 4,{ts},{te},Title,,0,0,0,,{{\\an5{bp}{fade_tag}{}\\fs{badge_fs:.1}\\1c{}{txt_a}\\bord0\\shad0}}{}\n",
+                ass_font_tag(&badge_font),
+                colour(card.badge_text),
+                clean(badge_trim)
+            ));
+        }
+        let tp = place(badge_w + pad_x, card_h * 0.5);
+        let main_a = step(1.0, "\\1a");
+        out.push_str(&format!(
+            "Dialogue: 4,{ts},{te},Title,,0,0,0,,{{\\an4{tp}{fade_tag}{main_a}}}{text_body}\n"
+        ));
+    };
+
+    if l.keys.is_empty() {
+        let (x0, y0) = card_xy(l.pos);
+        let place = |dx: f32, dy: f32| {
+            let (px, py) = (x0 + dx, y0 + dy);
+            match l.anim {
+                Anim::SlideLeft => format!("\\move({:.1},{py:.1},{px:.1},{py:.1},0,{ms})", px - letter * 2.5),
+                Anim::SlideUp => format!("\\move({px:.1},{:.1},{px:.1},{py:.1},0,{ms})", py + letter * 1.2),
+                Anim::SlideDown => format!("\\move({px:.1},{:.1},{px:.1},{py:.1},0,{ms})", py - letter * 1.2),
+                _ => format!("\\pos({px:.1},{py:.1})"),
+            }
+        };
+        let fad = format!("\\fad({in_ms},{out_ms})");
+        emit_layers(&mut out, a, b, &place, &fad, 1.0, None);
+        return out;
+    }
+
+    let dur = t.duration.secs() as f32;
+    let mut cuts: Vec<f32> = std::iter::once(0.0).chain(l.keys.iter().map(|k| k.at.clamp(0.0, dur))).chain(std::iter::once(dur)).collect();
+    cuts.sort_by(f32::total_cmp);
+    cuts.dedup_by(|p, q| (*p - *q).abs() < 0.005);
+    for seg in cuts.windows(2) {
+        let (s0, s1) = (seg[0] as f64, seg[1] as f64);
+        let len = ((s1 - s0) * 1000.0).round() as i64;
+        if len <= 0 {
+            continue;
+        }
+        let (k0, k1) = (key_state(l, s0), key_state(l, s1));
+        let ((x0, y0), (x1, y1)) = (card_xy(k0.place(l.pos)), card_xy(k1.place(l.pos)));
+        let place = |dx: f32, dy: f32| format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", x0 + dx, y0 + dy, x1 + dx, y1 + dy);
+        emit_layers(&mut out, a + s0, a + s1, &place, "", k0.opacity, Some((len, k1.opacity)));
+    }
+    out
+}
+
 /// One ASS event per title, in timeline time. `font(name)` gives the name
 /// the font file uses and its line height / letter size, so the export
 /// matches the viewer.
@@ -732,6 +1047,10 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
     let mut out = String::new();
     for (start, t) in titles {
         let l = &t.look;
+        if let Some(card) = &l.card {
+            out += &ass_card_events(*start, t, card, size, font);
+            continue;
+        }
         let letter = l.size * short;
         let (font_name, scale) = font(&l.font);
         let fs = letter * scale;
@@ -741,27 +1060,41 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let out_ms = if l.fade_out { 300.min((t.duration.secs() * 1000.0 / 3.0) as i64) } else { 0 };
         let pad = letter * l.outline_size;
         let (sx, sy) = l.shadow_offset();
-        let (sx, sy) = (sx * letter, sy * letter);
-        // The shadow is its own event under the title, drawn with the
-        // renderer's shadow of letters that are all but see-through. That
-        // shadow is the letters and outline as one shape, blurred as a whole
-        // and faded as a whole: its colour stays, opacity only fades it. (The
-        // letters themselves in the shadow colour would blur only the outline,
-        // and where letter and outline overlap a faded shadow shows twice.)
+        let (raw_sx, raw_sy) = (sx * letter, sy * letter);
+        // The shadow is its own event under the title. On unboxed text it uses
+        // the renderer's shadow of letters that are all but see-through. On
+        // boxed titles (BorderStyle=3) a shifted copy of the box with hidden
+        // text (\1a&HFF&) avoids the libass quirk where \3a&HFE& hides the box
+        // shadow.
         // The renderer draws no shadow at no distance, so it keeps a hair's.
-        let soft = l.shadow && !l.boxed;
-        let (sx, sy) = if sx.abs() < 0.01 && sy.abs() < 0.01 { (0.01, 0.0) } else { (sx, sy) };
+        let soft = l.shadow;
+        let (sx, sy) = if raw_sx.abs() < 0.01 && raw_sy.abs() < 0.01 { (0.01, 0.0) } else { (raw_sx, raw_sy) };
         let head = format!("\\an{}\\fn{}\\fs{:.1}", l.anchor.clamp(1, 9), font_name, fs);
         let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\shad0", colour(l.fill), colour(l.outline), pad);
         let hidden = "&HFE&";
-        let shadow_base = format!(
-            "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\xshad{sx:.2}\\yshad{sy:.2}\\blur{1:.1}\\1a{hidden}\\3a{hidden}\\4c{0}\\4a{2}",
-            colour(l.shadow_colour),
-            l.shadow_blur.clamp(0.0, SHADOW_BLUR_MAX) * letter,
-            alpha(l.shadow_dark)
-        );
+        let blur = l.shadow_blur.clamp(0.0, SHADOW_BLUR_MAX) * letter;
+        let shadow_base = if l.boxed {
+            format!(
+                "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\shad0\\blur{blur:.1}\\1a&HFF&\\3a{1}",
+                colour(l.shadow_colour),
+                alpha(l.shadow_dark)
+            )
+        } else {
+            format!(
+                "{head}\\c{0}\\3c{0}\\bord{pad:.1}\\xshad{sx:.2}\\yshad{sy:.2}\\blur{blur:.1}\\1a{hidden}\\3a{hidden}\\4c{0}\\4a{1}",
+                colour(l.shadow_colour),
+                alpha(l.shadow_dark)
+            )
+        };
         let plain = Title { look: TitleLook { highlight: None, ..l.clone() }, ..(*t).clone() };
-        let shadow_body = |from: i64, len: i64| ass_body(&plain, fs, from, len).replace("\\alpha&H00&", &format!("\\1a{hidden}\\3a{hidden}\\4a{}", alpha(l.shadow_dark)));
+        let shadow_body = |from: i64, len: i64| {
+            let tag = if l.boxed {
+                format!("\\1a&HFF&\\3a{}", alpha(l.shadow_dark))
+            } else {
+                format!("\\1a{hidden}\\3a{hidden}\\4a{}", alpha(l.shadow_dark))
+            };
+            ass_body(&plain, fs, from, len).replace("\\alpha&H00&", &tag)
+        };
         let style = if l.boxed { "TitleBox" } else { "Title" };
         if l.keys.is_empty() {
             let place = |x: f32, y: f32| match l.anim {
@@ -771,7 +1104,8 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 _ => format!("\\pos({x:.0},{y:.0})"),
             };
             let mut tags = base + &place(x, y);
-            let mut stags = shadow_base.clone() + &place(x, y);
+            let (s_ox, s_oy) = if l.boxed { (raw_sx, raw_sy) } else { (0.0, 0.0) };
+            let mut stags = shadow_base.clone() + &place(x + s_ox, y + s_oy);
             let before = tags.len();
             match l.anim {
                 Anim::Fade | Anim::SlideUp | Anim::SlideDown | Anim::SlideLeft => tags += &format!("\\fad({ms},{out_ms})"),
@@ -799,7 +1133,7 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
             let len = ((b - a) * 1000.0).round() as i64;
             if soft {
                 stags += &tags[before..];
-                out += &format!("Dialogue: 0,{},{},Title,,0,0,0,,{{{stags}}}{}\n", ass_time(a), ass_time(b), shadow_body(0, len));
+                out += &format!("Dialogue: 0,{},{},{style},,0,0,0,,{{{stags}}}{}\n", ass_time(a), ass_time(b), shadow_body(0, len));
             }
             let body = ass_body(t, fs, 0, len);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a), ass_time(b));
@@ -826,14 +1160,27 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 tags += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, fade(k1.opacity));
             }
             if soft {
-                let sfade = |o: f32| format!("\\4a{}", alpha(o * l.shadow_dark));
+                let sfade = |o: f32| {
+                    if l.boxed {
+                        format!("\\1a&HFF&\\3a{}", alpha(o * l.shadow_dark))
+                    } else {
+                        format!("\\4a{}", alpha(o * l.shadow_dark))
+                    }
+                };
+                let (s_ox, s_oy) = if l.boxed { (raw_sx, raw_sy) } else { (0.0, 0.0) };
                 let mut st = shadow_base.clone();
-                st += &format!("\\move({:.1},{:.1},{:.1},{:.1},0,{len})", p0[0] * w, p0[1] * h, p1[0] * w, p1[1] * h);
+                st += &format!(
+                    "\\move({:.1},{:.1},{:.1},{:.1},0,{len})",
+                    p0[0] * w + s_ox,
+                    p0[1] * h + s_oy,
+                    p1[0] * w + s_ox,
+                    p1[1] * h + s_oy
+                );
                 st += &format!("\\fscx{0:.1}\\fscy{0:.1}{1}", k0.zoom * 100.0, sfade(k0.opacity));
                 if k1.zoom != k0.zoom || k1.opacity != k0.opacity {
                     st += &format!("\\t(0,{len},\\fscx{0:.1}\\fscy{0:.1}{1})", k1.zoom * 100.0, sfade(k1.opacity));
                 }
-                out += &format!("Dialogue: 0,{},{},Title,,0,0,0,,{{{st}}}{}\n", ass_time(a + s0), ass_time(a + s1), shadow_body((s0 * 1000.0).round() as i64, len));
+                out += &format!("Dialogue: 0,{},{},{style},,0,0,0,,{{{st}}}{}\n", ass_time(a + s0), ass_time(a + s1), shadow_body((s0 * 1000.0).round() as i64, len));
             }
             let body = ass_body(t, fs, (s0 * 1000.0).round() as i64, len);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a + s0), ass_time(a + s1));
@@ -969,11 +1316,46 @@ mod tests {
         let title = t.title(id).unwrap();
         let ev = ass_events(&[(s(2.0), title)], (1920, 1080), &|n| (n.to_string(), 1.5));
         // Lower third: bottom-left anchor, slides up, on a box, second line smaller.
-        assert!(ev.starts_with("Dialogue: 1,0:00:02.00,0:00:05.00,TitleBox,"), "{ev}");
+        assert!(ev.contains("Dialogue: 1,0:00:02.00,0:00:05.00,TitleBox,"), "{ev}");
         assert!(ev.contains("\\an1"));
         assert!(ev.contains("\\move(115,1000,115,929,0,400)"), "{ev}");
         assert!(ev.contains("\\fs89.1"), "{ev}"); // 5.5% of 1080, times 1.5
         assert!(ev.contains("Anton\\N{\\fs55.2}Retro (gaming)"), "{ev}");
+    }
+
+    #[test]
+    fn boxed_title_shadow_draws_under_the_box() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(10.0), s(10.0)).unwrap();
+        let look = TitleLook {
+            boxed: true,
+            shadow: true,
+            shadow_colour: [10, 20, 30],
+            shadow_dark: 0.5,
+            shadow_size: 1.0,
+            shadow_blur: 0.08,
+            shadow_angle: 0.0,
+            pos: [0.5, 0.5],
+            anim: Anim::None,
+            fade_out: false,
+            ..TitleLook::default()
+        };
+        let id = t.add_title(s(1.0), s(2.0), "BOXED", look.clone()).unwrap();
+        let ev = ass_events(&[(s(1.0), t.title(id).unwrap())], (1000, 1000), &|n| (n.to_string(), 1.0));
+        let lines: Vec<&str> = ev.lines().collect();
+        assert_eq!(lines.len(), 2, "{ev}");
+        assert!(lines[0].starts_with("Dialogue: 0,0:00:01.00,0:00:03.00,TitleBox,"), "{ev}");
+        assert!(lines[0].contains("\\1a&HFF&\\3a&H80&"), "{ev}");
+        assert!(lines[0].contains("\\3c&H1E140A&"), "{ev}");
+        assert!(lines[0].contains("\\blur"), "{ev}");
+        assert!(!lines[0].contains("\\pos(500,500)"), "shadow should shift right: {ev}");
+        assert!(lines[1].starts_with("Dialogue: 1,0:00:01.00,0:00:03.00,TitleBox,"), "{ev}");
+        assert!(lines[1].contains("\\pos(500,500)"), "{ev}");
+
+        let no_shadow = TitleLook { shadow: false, ..look };
+        let id2 = t.add_title(s(4.0), s(2.0), "FLAT", no_shadow).unwrap();
+        let ev2 = ass_events(&[(s(4.0), t.title(id2).unwrap())], (1000, 1000), &|n| (n.to_string(), 1.0));
+        assert!(!ev2.contains("Dialogue: 0,"), "{ev2}");
     }
 
     #[test]
@@ -1081,5 +1463,38 @@ mod tests {
         assert!(t.trim_title_start(id, s(-1.0)).is_err());
         assert!(t.trim_title_end(id, s(-6.95)).is_err());
         assert!(t.trim_title_start(id, s(6.95)).is_err());
+    }
+
+    #[test]
+    fn switch_rank_card_exports_vector_layers_and_badge() {
+        let mut tl = Timeline::default();
+        tl.append(1, "clip", s(0.0), s(10.0), s(10.0)).unwrap();
+        let (text, look) = preset("switch_rank_card").unwrap();
+        let id = tl.add_title(s(1.0), s(5.0), text, look).unwrap();
+        let ev = ass_events(&[(s(1.0), tl.title(id).unwrap())], (1920, 1080), &|n| (n.to_string(), 1.2));
+        assert!(ev.lines().any(|l| l.starts_with("Dialogue: 0,") && l.contains("\\p1") && l.contains("\\blur")), "{ev}");
+        assert!(ev.lines().any(|l| l.starts_with("Dialogue: 1,") && l.contains("\\p1")), "{ev}");
+        assert!(ev.lines().any(|l| l.starts_with("Dialogue: 2,") && l.contains("\\p1") && l.contains("&H1200E6&")), "{ev}");
+        assert!(ev.lines().any(|l| l.starts_with("Dialogue: 3,") && l.contains("\\1a&HFF&")), "{ev}");
+        assert!(ev.lines().any(|l| l.starts_with("Dialogue: 4,") && l.contains("#10") && l.contains("\\i1")), "{ev}");
+        assert!(
+            ev.lines().any(|l| l.starts_with("Dialogue: 4,") && l.contains("METROID DREAD") && l.contains("Nintendo / MercurySteam · 2021")),
+            "{ev}"
+        );
+    }
+
+    #[test]
+    fn card_style_round_trips_and_defaults_to_none_for_plain_titles() {
+        let (_, look) = preset("switch_rank_card").unwrap();
+        let json = serde_json::to_string(&look).unwrap();
+        let back: TitleLook = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, look);
+
+        let plain = TitleLook::default();
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("\"card\""), "{plain_json}");
+        let old_json = r##"{"font":"Open Sans ExtraBold","size":0.09}"##;
+        let parsed: TitleLook = serde_json::from_str(old_json).unwrap();
+        assert_eq!(parsed.card, None);
     }
 }

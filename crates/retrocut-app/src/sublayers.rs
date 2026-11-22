@@ -806,6 +806,7 @@ impl App {
         let Some(track) = self.tracks.layer_props else { return };
         let short = track.short_name();
         let mut open = true;
+        let mut deleted = false;
         egui::Window::new(format!("Layer Properties · {short}"))
             .id(egui::Id::new("layer-props-win"))
             .open(&mut open)
@@ -874,14 +875,26 @@ impl App {
                         self.dirty = true;
                     }
                 });
+                if matches!(track, Track::Connected(_) | Track::Bg(_) | Track::Title(_)) {
+                    ui.separator();
+                    if ui.button("Delete this track").on_hover_text("Removes everything on it. Ctrl+Z brings it back.").clicked() {
+                        match track {
+                            Track::Connected(lane) => self.delete_track(lane),
+                            Track::Bg(row) => self.delete_bg_track(row),
+                            Track::Title(row) => self.delete_title_layer(row),
+                            Track::V1 | Track::A1 => {}
+                        }
+                        deleted = true;
+                    }
+                }
             });
-        if !open {
+        if !open || deleted {
             self.tracks.layer_props = None;
         }
     }
 
     /// The right-click menu on a track header.
-    fn track_menu(&mut self, ui: &mut egui::Ui, track: Track) {
+    pub(crate) fn track_menu(&mut self, ui: &mut egui::Ui, track: Track) {
         let short = track.short_name();
         if ui.button("Layer properties…").clicked() {
             self.tracks.layer_props = Some(track);
@@ -905,10 +918,15 @@ impl App {
                 ui.close_menu();
             }
         }
-        if let Track::Connected(lane) = track {
+        if matches!(track, Track::Connected(_) | Track::Bg(_) | Track::Title(_)) {
             ui.separator();
-            if ui.button("Delete this track").on_hover_text("Removes every clip on it. Ctrl+Z brings them back.").clicked() {
-                self.delete_track(lane);
+            if ui.button("Delete this track").on_hover_text("Removes everything on it. Ctrl+Z brings it back.").clicked() {
+                match track {
+                    Track::Connected(lane) => self.delete_track(lane),
+                    Track::Bg(row) => self.delete_bg_track(row),
+                    Track::Title(row) => self.delete_title_layer(row),
+                    Track::V1 | Track::A1 => {}
+                }
                 ui.close_menu();
             }
         }

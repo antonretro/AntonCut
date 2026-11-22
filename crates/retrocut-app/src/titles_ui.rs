@@ -3,8 +3,8 @@
 //! where the selected one can be dragged into place.
 
 use crate::{fonts, App, accent, DIM, TEXT};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use retrocut_core::titles::{self, anim_state, Anim, TitleLook, DEFAULT_SECS};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use retrocut_core::titles::{self, anim_state, Anim, CardStyle, TitleLook, DEFAULT_SECS};
 use retrocut_core::{Time, Timeline, TitleId};
 
 pub const CLIP_TITLE: Color32 = Color32::from_rgb(196, 84, 140);
@@ -42,12 +42,17 @@ const PLACES: [(u8, f32, f32); 9] = [
 /// Lays out and draws one title over `canvas`. Returns the text block's
 /// rectangle. `local` is seconds since the title started.
 pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, local: f64, duration: f64) -> Rect {
+    if let Some(card) = &look.card {
+        return draw_card_title(p, canvas, text, look, card, local, duration);
+    }
     let letters = text.chars().filter(|c| *c != '\n').count();
     let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
+    let anim_p = (local / look.anim_secs.max(0.001) as f64).clamp(0.0, 1.0) as f32;
     // Keyframed zoom / fade / move (Resolve transitions on the title's edges).
     let key = titles::key_state(look, local);
     let alpha = alpha * key.opacity;
     let letter = look.size * key.zoom * canvas.width().min(canvas.height());
+    let slide_x = if look.anim == Anim::SlideLeft { -2.5 * letter * (1.0 - anim_p) } else { 0.0 };
     let spoken = titles::spoken_word(look, local);
     fonts::ensure(p.ctx(), &look.font);
     let family = fonts::family(&look.font);
@@ -69,16 +74,17 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
     let a = look.anchor.clamp(1, 9);
     let (col, row) = ((a - 1) % 3, (a - 1) / 3); // col 0 left; row 0 bottom
     let place = key.place(look.pos);
-    let at = canvas.min + Vec2::new(place[0] * canvas.width(), place[1] * canvas.height() - lift * letter);
+    let at = canvas.min + Vec2::new(place[0] * canvas.width() + slide_x, place[1] * canvas.height() - lift * letter);
     let x0 = at.x - w * [0.0, 0.5, 1.0][col as usize];
     let y0 = at.y - h * [1.0, 0.5, 0.0][row as usize];
     let block = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(w, h));
     let p = p.with_clip_rect(canvas);
     let pad = letter * look.outline_size;
-    if look.shadow && !look.boxed && shown > 0 {
+    if look.shadow && shown > 0 {
         // The shadow is built at the title's own size (no zoom or animation)
         // so it is made once, then scaled with the text.
         let base_letter = look.size * canvas.width().min(canvas.height());
+        let align_frac = [0.0, 0.5, 1.0][col as usize];
         let mut left = shown;
         let mut laid = Vec::new();
         for (i, line) in text.split('\n').enumerate() {
@@ -90,13 +96,26 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
         }
         let bw = laid.iter().map(|l| l.0.x).fold(0.0, f32::max);
         let mut by = 0.0;
-        let mut lines = Vec::new();
-        for (full, seen) in &laid {
-            lines.push((seen, Vec2::new((bw - full.x) * [0.0, 0.5, 1.0][col as usize], by)));
-            by += full.y;
+        if look.boxed {
+            let base_pad = base_letter * look.outline_size;
+            let mut box_rects = Vec::new();
+            for (full, seen) in &laid {
+                let x = (bw - full.x) * align_frac;
+                if seen.size().x > 0.0 {
+                    box_rects.push(Rect::from_min_size(Pos2::new(x, by), *full).expand(base_pad));
+                }
+                by += full.y;
+            }
+            crate::title_shadow::draw_boxed(&p, look, &box_rects, base_letter, block.min, key.zoom * scale, letter, alpha);
+        } else {
+            let mut slines = Vec::new();
+            for (full, seen) in &laid {
+                slines.push((seen, Vec2::new((bw - full.x) * align_frac, by)));
+                by += full.y;
+            }
+            let base = crate::title_shadow::ShadowLines { lines: slines, block: Vec2::new(bw, by) };
+            crate::title_shadow::draw(&p, look, &base, base_letter, block.min, key.zoom * scale, letter, alpha);
         }
-        let base = crate::title_shadow::ShadowLines { lines, block: Vec2::new(bw, by) };
-        crate::title_shadow::draw(&p, look, &base, base_letter, block.min, key.zoom * scale, letter, alpha);
     }
     let mut y = y0;
     let mut words_before = 0;
@@ -130,6 +149,100 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
         y += full.size().y;
     }
     block
+}
+
+/// Renders a live rounded lower-third / badge card title in the viewer and
+/// returns its outer card rectangle for selection and dragging.
+fn draw_card_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, card: &CardStyle, local: f64, duration: f64) -> Rect {
+    let letters = text.chars().filter(|c| *c != '\n').count();
+    let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
+    let anim_p = (local / look.anim_secs.max(0.001) as f64).clamp(0.0, 1.0) as f32;
+    let key = titles::key_state(look, local);
+    let alpha = alpha * key.opacity;
+    let base_letter = look.size * canvas.width().min(canvas.height());
+    let letter = base_letter * key.zoom * scale;
+    let slide_x = if look.anim == Anim::SlideLeft { -2.5 * letter * (1.0 - anim_p) } else { 0.0 };
+
+    fonts::ensure(p.ctx(), &look.font);
+    fonts::ensure(p.ctx(), &card.sub_font);
+    fonts::ensure(p.ctx(), &card.badge_font);
+    let title_family = fonts::family(&look.font);
+    let sub_family = fonts::family(&card.sub_font);
+    let badge_family = fonts::family(&card.badge_font);
+
+    let mut left = shown;
+    let mut lines = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        let (sz, fam) = if i == 0 { (letter, &title_family) } else { (letter * look.sub_size, &sub_family) };
+        let font = FontId::new(sz.max(1.0), fam.clone());
+        let full = p.layout_no_wrap(line.to_string(), font.clone(), Color32::WHITE);
+        let n = line.chars().count().min(left);
+        left -= n;
+        let seen = p.layout_no_wrap(line.chars().take(n).collect(), font, Color32::WHITE);
+        lines.push((full, seen));
+    }
+
+    let pad_x = letter * 0.72;
+    let pad_y = letter * 0.44;
+    let line_gap = letter * 0.22;
+    let text_w = lines.iter().map(|l| l.0.size().x).fold(0.0, f32::max).max(letter * 2.0);
+    let text_block_h: f32 = lines.iter().map(|l| l.0.size().y).sum::<f32>() + (lines.len().saturating_sub(1) as f32) * line_gap;
+    let card_h = (letter * 2.95).max(text_block_h + pad_y * 2.0);
+
+    let badge_trim = card.badge.trim();
+    let has_badge = !badge_trim.is_empty();
+    let badge_galley = has_badge.then(|| p.layout_no_wrap(badge_trim.to_string(), FontId::new((letter * 1.22).max(1.0), badge_family), Color32::WHITE));
+    let badge_w = if let Some(bg) = &badge_galley {
+        (card_h * 1.05).max(bg.size().x + letter * 0.9)
+    } else {
+        (letter * 0.30).max(4.0)
+    };
+    let card_w = badge_w + pad_x + text_w + pad_x;
+    let r = (letter * card.radius.max(0.0)).min(card_h * 0.5).min(card_w * 0.5);
+
+    let a = look.anchor.clamp(1, 9);
+    let (col, row) = ((a - 1) % 3, (a - 1) / 3);
+    let place = key.place(look.pos);
+    let at = canvas.min + Vec2::new(place[0] * canvas.width() + slide_x, place[1] * canvas.height() - lift * letter);
+    let x0 = at.x - card_w * [0.0, 0.5, 1.0][col as usize];
+    let y0 = at.y - card_h * [1.0, 0.5, 0.0][row as usize];
+    let card_rect = Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(card_w, card_h));
+    let p = p.with_clip_rect(canvas);
+
+    if look.shadow && alpha > 0.001 {
+        let k = (key.zoom * scale).max(0.01);
+        let unscaled = Rect::from_min_size(Pos2::ZERO, card_rect.size() / k);
+        crate::title_shadow::draw_rounded(&p, look, &[unscaled], r / k, base_letter, card_rect.min, k, base_letter * key.zoom, alpha);
+    }
+
+    p.rect_filled(card_rect, r, rgb(card.card_colour, alpha * card.card_opacity));
+    let badge_rect = Rect::from_min_size(card_rect.min, Vec2::new(badge_w, card_h));
+    let ru = r.min(badge_w * 0.98).round().clamp(0.0, 255.0) as u8;
+    p.rect_filled(badge_rect, CornerRadius { nw: ru, sw: ru, ne: 0, se: 0 }, rgb(card.badge_colour, alpha));
+    if card.border_opacity > 0.005 {
+        p.rect_stroke(card_rect, r, Stroke::new((letter * 0.04).clamp(1.0, 2.5), rgb(card.border_colour, alpha * card.border_opacity)), StrokeKind::Inside);
+    }
+    if let Some(bg) = badge_galley {
+        let bpos = badge_rect.center() - bg.size() * 0.5;
+        p.galley_with_override_text_color(bpos, bg, rgb(card.badge_text, alpha));
+    }
+
+    let mut ty = card_rect.center().y - text_block_h * 0.5;
+    let tx = card_rect.left() + badge_w + pad_x;
+    for (i, (full, seen)) in lines.iter().enumerate() {
+        let col_rgb = if i == 0 { look.fill } else { card.sub_colour };
+        if seen.size().x > 0.0 {
+            p.galley_with_override_text_color(Pos2::new(tx, ty), seen.clone(), rgb(col_rgb, alpha));
+        }
+        ty += full.size().y + line_gap;
+    }
+    card_rect
+}
+
+fn short_preview_line(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
 }
 
 impl App {
@@ -188,17 +301,17 @@ impl App {
     pub(crate) fn titles_browser(&mut self, ui: &mut egui::Ui) {
         let width = ui.available_width();
         let mut add: Option<&'static str> = None;
-        let mut make_banner: Option<bool> = None;
+        let mut make_card = false;
         if self.ti.rank_badge.is_empty() && self.ti.banner_title.is_empty() && self.ti.banner_sub.is_empty() {
             self.ti.rank_badge = "#10".into();
             self.ti.banner_title = "METROID DREAD".into();
-            self.ti.banner_sub = "Nintendo Switch · 2021".into();
+            self.ti.banner_sub = "Nintendo / MercurySteam · 2021".into();
         }
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_max_width(width - 16.0);
             egui::Frame::new().fill(crate::BG2).stroke(Stroke::new(1.0_f32, crate::LINE)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                 ui.set_width((width - 34.0).max(120.0));
-                ui.label(egui::RichText::new("Switch Lower-Third Banner Preset").color(TEXT).strong().size(12.5));
+                ui.label(egui::RichText::new("Switch Lower-Third Card (Live Title)").color(TEXT).strong().size(12.5));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Rank").color(DIM).small());
@@ -208,20 +321,15 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Subtitle").color(DIM).small());
-                    ui.add(egui::TextEdit::singleline(&mut self.ti.banner_sub).desired_width((ui.available_width() - 8.0).max(60.0)).hint_text("Nintendo Switch · 2021"));
+                    ui.add(egui::TextEdit::singleline(&mut self.ti.banner_sub).desired_width((ui.available_width() - 8.0).max(60.0)).hint_text("Nintendo / Studio · 2021"));
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("+ Add Banner at Playhead").color(Color32::WHITE)).fill(accent()).corner_radius(4.0)).clicked() {
-                        make_banner = Some(false);
-                    }
-                    if ui.button("★ Save to Presets").on_hover_text("Also saves this banner into Effects → Presets").clicked() {
-                        make_banner = Some(true);
-                    }
-                });
+                if ui.add(egui::Button::new(egui::RichText::new("+ Add Live Card at Playhead").color(Color32::WHITE)).fill(accent()).corner_radius(4.0)).clicked() {
+                    make_card = true;
+                }
             });
             ui.add_space(8.0);
-            ui.add(egui::Label::new(egui::RichText::new("Drag a title onto the timeline, or double-click to add it at the playhead. Then type your text on the right.").color(DIM).small()).wrap());
+            ui.add(egui::Label::new(egui::RichText::new("Drag a title onto the timeline, or double-click to add it at the playhead. Then edit every card, colour and shadow property on the right.").color(DIM).small()).wrap());
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
@@ -237,12 +345,24 @@ impl App {
                                 let p = ui.painter();
                                 let thumb = Rect::from_min_size(rect.min, Vec2::new(130.0, 73.0));
                                 p.rect_filled(thumb, 4.0, Color32::from_rgb(34, 38, 52));
-                                // The look itself, at rest, enlarged so it reads on a small tile.
-                                let longest = text.split('\n').map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
-                                // Pixel fonts are about twice as wide per letter as normal ones.
-                                let fit = if look.font.contains("Press Start") { 1.5 } else { 2.6 };
-                                let big = TitleLook { size: (look.size * 2.6).min(0.32).min(fit / longest), ..look.clone() };
-                                draw_title(p, thumb.shrink(1.0), text, &big, 30.0, 60.0);
+                                if look.card.is_some() {
+                                    let mut parts = text.split('\n');
+                                    let l1 = short_preview_line(parts.next().unwrap_or(""), 12);
+                                    let l2 = parts.next().map(|s| short_preview_line(s, 17));
+                                    let preview = match l2 {
+                                        Some(s) => format!("{l1}\n{s}"),
+                                        None => l1,
+                                    };
+                                    let big = TitleLook { anchor: 5, pos: [0.5, 0.5], size: 0.115, anim: Anim::None, ..look.clone() };
+                                    draw_title(p, thumb.shrink(1.0), &preview, &big, 30.0, 60.0);
+                                } else {
+                                    // The look itself, at rest, enlarged so it reads on a small tile.
+                                    let longest = text.split('\n').map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
+                                    // Pixel fonts are about twice as wide per letter as normal ones.
+                                    let fit = if look.font.contains("Press Start") { 1.5 } else { 2.6 };
+                                    let big = TitleLook { size: (look.size * 2.6).min(0.32).min(fit / longest), ..look.clone() };
+                                    draw_title(p, thumb.shrink(1.0), text, &big, 30.0, 60.0);
+                                }
                                 let edge = if resp.hovered() { Stroke::new(1.5_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(70)) };
                                 p.rect_stroke(thumb, 4.0, edge, StrokeKind::Inside);
                                 p.text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
@@ -261,71 +381,36 @@ impl App {
         if let Some(id) = add {
             self.add_title_at(id, self.playhead);
         }
-        if let Some(save_preset) = make_banner {
-            self.create_switch_banner_overlay(save_preset);
+        if make_card {
+            self.add_switch_card_at_playhead();
         }
     }
 
-    pub(crate) fn create_switch_banner_overlay(&mut self, save_as_preset: bool) {
-        let f = self.project.format();
-        let (w, h) = (f.width.max(64), f.height.max(64));
+    pub(crate) fn add_switch_card_at_playhead(&mut self) {
+        if self.project.timeline.clips.is_empty() {
+            self.status = "Put a clip on the timeline first; titles sit on top of it.".into();
+            return;
+        }
+        let Some((_, mut look)) = titles::preset("switch_rank_card") else { return };
         let rank = self.ti.rank_badge.trim().to_string();
-        let title = self.ti.banner_title.trim().to_string();
-        let subtitle = self.ti.banner_sub.trim().to_string();
-        let label_name = if rank.is_empty() { title.clone() } else { format!("{rank} {title}") };
-        let safe: String = label_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-        let base_dir = self.path.as_ref().and_then(|p| p.parent().map(|d| d.join("graphics"))).unwrap_or_else(|| crate::settings::Settings::file().with_file_name("graphics"));
-        let _ = std::fs::create_dir_all(&base_dir);
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let out_png = base_dir.join(format!("{safe}_{stamp}.png"));
-        let args = serde_json::json!({
-            "style": "switch_banner",
-            "rank": rank,
-            "title": title,
-            "subtitle": subtitle,
-        });
-        let py_script = crate::mcp::build_graphic_python(&args, &out_png, (w, h));
-        let py_file = std::env::temp_dir().join(format!("antoncut_banner_{}.py", std::process::id()));
-        if std::fs::write(&py_file, py_script).is_err() {
-            self.status = "Couldn't write banner generator script.".into();
-            return;
+        let title_raw = self.ti.banner_title.trim();
+        let title = if title_raw.is_empty() { "METROID DREAD" } else { title_raw };
+        let sub = self.ti.banner_sub.trim();
+        let body = if sub.is_empty() { title.to_string() } else { format!("{title}\n{sub}") };
+        if let Some(card) = &mut look.card {
+            card.badge = rank;
         }
-        let ok = retrocut_media::command("python").arg("-I").arg(&py_file).status().is_ok_and(|s| s.success());
-        let _ = std::fs::remove_file(&py_file);
-        if !ok || !out_png.is_file() {
-            self.status = "Couldn't render banner PNG with Python/Pillow.".into();
-            return;
-        }
-        let Ok(mut item) = crate::media_item(out_png) else {
-            self.status = "Couldn't import generated banner PNG.".into();
-            return;
-        };
-        item.name = label_name.clone();
-        let media_id = self.project.add_media(item);
-        self.queue_assets(media_id);
         let at = self.playhead;
-        let dur = Time::from_secs(4.0);
-        let span = self.project.timeline.span_at(at).or_else(|| self.project.timeline.spans().last().copied());
-        if let Some(span) = span {
-            let cid = self.edit(&format!("Added banner \"{label_name}\""), |t| {
-                let id = t.connect(span.id, (at - span.start).max(Time::ZERO), media_id, &label_name, Time::ZERO, dur, 2)?;
-                if let Some(m) = t.motion_mut(id) {
-                    if let Some(pm) = retrocut_core::motion::Motion::preset("Slide in from left", dur) {
-                        *m = pm;
-                    }
-                }
-                Ok(id)
-            });
-            if let Some(cid) = cid {
-                self.selected = Some(cid);
-                if save_as_preset {
-                    self.save_clip_as_preset_direct(cid, &label_name);
-                } else {
-                    self.status = format!("Added \"{label_name}\" banner at playhead.");
-                }
-            }
-        } else if save_as_preset {
-            self.status = "Put a clip on the timeline first to place and save the banner.".into();
+        if let Some(id) = self.edit(&format!("Added card \"{title}\""), |t| {
+            let id = t.add_title(at, Time::from_secs(5.0), &body, look)?;
+            t.update_title(id, |x| x.lane = Some(1))?;
+            Ok(id)
+        }) {
+            self.ti.selected = Some(id);
+            self.ti.focus_text = false;
+            self.selected = None;
+            self.t.selected = None;
+            self.av.selected = None;
         }
     }
 
@@ -448,6 +533,7 @@ impl App {
         self.ti.selected = Some(id);
         self.selected = None;
         self.t.selected = None;
+        self.av.selected = None;
         if double {
             self.ti.focus_text = true;
         }
@@ -544,7 +630,12 @@ impl App {
     /// The words and how long the title stays up.
     fn title_text(&mut self, ui: &mut egui::Ui, id: TitleId, title: &retrocut_core::Title) {
         let mut text = title.text.clone();
-        let edit = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY).hint_text("Type your title. Enter makes a smaller second line."));
+        let hint = if title.look.card.is_some() {
+            "Line 1: card title. Enter for Line 2: subtitle (e.g. Nintendo · 2021)."
+        } else {
+            "Type your title. Enter makes a smaller second line."
+        };
+        let edit = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).desired_width(f32::INFINITY).hint_text(hint));
         if std::mem::take(&mut self.ti.focus_text) {
             edit.request_focus();
         }
@@ -608,6 +699,8 @@ impl TitlePart {
             TitlePart::Style => {
                 (l.font, l.size, l.sub_size) = (d.font, d.size, d.sub_size);
                 (l.fill, l.outline, l.outline_size, l.shadow, l.boxed) = (d.fill, d.outline, d.outline_size, d.shadow, d.boxed);
+                (l.shadow_size, l.shadow_dark, l.shadow_colour, l.shadow_angle, l.shadow_blur) = (d.shadow_size, d.shadow_dark, d.shadow_colour, d.shadow_angle, d.shadow_blur);
+                l.card = d.card;
             }
             TitlePart::Position => (l.pos, l.anchor) = (d.pos, d.anchor),
             TitlePart::Animation => (l.anim, l.anim_secs, l.fade_out) = (d.anim, d.anim_secs, d.fade_out),
@@ -626,32 +719,80 @@ impl TitlePart {
     }
 }
 
-fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
-    crate::theme::prop_row(ui, "Look", true, |ui| {
-        egui::ComboBox::from_id_salt("title-preset").selected_text("Apply a look…").width(ui.available_width() - 8.0).show_ui(ui, |ui| {
-            for (_, name, _, preset) in titles::presets() {
-                if ui.selectable_label(false, name).clicked() {
-                    *look = preset;
-                }
-            }
-        });
-    });
-    crate::theme::prop_row(ui, "Font", true, |ui| {
-        egui::ComboBox::from_id_salt("title-font").selected_text(&look.font).width(ui.available_width() - 8.0).height(300.0).show_ui(ui, |ui| {
+fn font_picker_row(ui: &mut egui::Ui, label: &str, salt: &str, selected: &mut String) {
+    crate::theme::prop_row(ui, label, true, |ui| {
+        egui::ComboBox::from_id_salt(salt).selected_text(selected.as_str()).width(ui.available_width() - 8.0).height(300.0).show_ui(ui, |ui| {
             for f in fonts::list() {
                 // Your own fonts are listed by name only (hundreds of files
                 // aren't loaded just to show the list).
-                let label = if fonts::is_user_font(f) {
+                let text = if fonts::is_user_font(f) {
                     egui::RichText::new(f.name).size(15.0)
                 } else {
                     egui::RichText::new(f.name).family(egui::FontFamily::Name(f.family.clone().into())).size(15.0)
                 };
-                if ui.selectable_label(look.font == f.name, label).clicked() {
-                    look.font = f.name.to_string();
+                if ui.selectable_label(*selected == f.name, text).clicked() {
+                    *selected = f.name.to_string();
                 }
             }
         });
     });
+}
+
+fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
+    let all_presets = titles::presets();
+    let current_idx = all_presets.iter().position(|(_, _, _, p)| p == look);
+    let current_name = current_idx.map(|i| all_presets[i].1).unwrap_or("Custom");
+    let list_id = ui.make_persistent_id("title-looks-open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
+    crate::theme::prop_row(ui, "Look", true, |ui| {
+        let n = all_presets.len();
+        if ui.small_button("◀").on_hover_text("Previous look").clicked() && n > 0 {
+            let prev = current_idx.map(|i| (i + n - 1) % n).unwrap_or(n - 1);
+            *look = all_presets[prev].3.clone();
+        }
+        if ui.small_button("▶").on_hover_text("Next look").clicked() && n > 0 {
+            let next = current_idx.map(|i| (i + 1) % n).unwrap_or(0);
+            *look = all_presets[next].3.clone();
+        }
+        let arrow = if open { "▴" } else { "▾" };
+        let btn_w = (ui.available_width() - 4.0).max(60.0);
+        if ui.add_sized([btn_w, 20.0], egui::Button::new(format!("{current_name} {arrow}")))
+            .on_hover_text("Open look list (stays open so you can try looks live)")
+            .clicked()
+        {
+            open = !open;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(list_id, open));
+    if open {
+        egui::Frame::new()
+            .fill(crate::BG2)
+            .stroke(Stroke::new(1.0_f32, crate::LINE))
+            .corner_radius(4.0)
+            .inner_margin(4.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("title-looks-scroll").max_height(180.0).show(ui, |ui| {
+                    for (idx, (_, name, _, preset)) in all_presets.iter().enumerate() {
+                        let active = current_idx == Some(idx);
+                        ui.horizontal(|ui| {
+                            let swatch = if let Some(c) = &preset.card {
+                                c.badge_colour
+                            } else if preset.boxed {
+                                preset.outline
+                            } else {
+                                preset.fill
+                            };
+                            let (sr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().rect_filled(sr, 2.0, Color32::from_rgb(swatch[0], swatch[1], swatch[2]));
+                            if ui.selectable_label(active, *name).clicked() {
+                                *look = preset.clone();
+                            }
+                        });
+                    }
+                });
+            });
+    }
+    font_picker_row(ui, "Font", "title-font", &mut look.font);
     crate::theme::prop_row(ui, "Size", true, |ui| {
         let mut pct = look.size * 100.0;
         if ui.add(egui::Slider::new(&mut pct, 2.0..=30.0).suffix(" %").max_decimals(1)).changed() {
@@ -663,11 +804,54 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
     }
     crate::theme::prop_row(ui, "Colours", true, |ui| {
         ui.color_edit_button_srgb(&mut look.fill).on_hover_text("Text");
-        ui.color_edit_button_srgb(&mut look.outline).on_hover_text(if look.boxed { "Box" } else { "Outline" });
-        ui.checkbox(&mut look.boxed, "Box");
+        if look.card.is_none() {
+            ui.color_edit_button_srgb(&mut look.outline).on_hover_text(if look.boxed { "Box" } else { "Border" });
+            if !look.boxed {
+                let mut border = look.outline_size > 0.001;
+                if ui.checkbox(&mut border, "Border").changed() {
+                    look.outline_size = if border { 0.08 } else { 0.0 };
+                }
+            }
+        }
+        if ui.checkbox(&mut look.boxed, "Box").changed() && look.boxed {
+            look.card = None;
+        }
+        let mut has_card = look.card.is_some();
+        if ui.checkbox(&mut has_card, "Card").changed() {
+            if has_card {
+                look.card = Some(CardStyle::default());
+                look.boxed = false;
+                look.outline_size = 0.0;
+            } else {
+                look.card = None;
+            }
+        }
         ui.checkbox(&mut look.shadow, "Shadow");
     });
-    if look.shadow && !look.boxed {
+    if let Some(card) = &mut look.card {
+        crate::theme::prop_row(ui, "Badge", true, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut card.badge).desired_width(58.0).hint_text("#10 / HM"));
+            ui.color_edit_button_srgb(&mut card.badge_colour).on_hover_text("Badge fill colour");
+            ui.color_edit_button_srgb(&mut card.badge_text).on_hover_text("Badge text colour");
+        });
+        font_picker_row(ui, "Badge font", "title-badge-font", &mut card.badge_font);
+        font_picker_row(ui, "Subtitle font", "title-sub-font", &mut card.sub_font);
+        crate::theme::prop_row(ui, "Card", true, |ui| {
+            ui.color_edit_button_srgb(&mut card.card_colour).on_hover_text("Card background");
+            ui.color_edit_button_srgb(&mut card.sub_colour).on_hover_text("Subtitle text");
+            ui.color_edit_button_srgb(&mut card.border_colour).on_hover_text("Border colour");
+        });
+        crate::theme::prop_row(ui, "Card opacity", true, |ui| {
+            ui.add(egui::Slider::new(&mut card.card_opacity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+        });
+        crate::theme::prop_row(ui, "Border opacity", true, |ui| {
+            ui.add(egui::Slider::new(&mut card.border_opacity, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+        });
+        crate::theme::prop_row(ui, "Corners", true, |ui| {
+            ui.add(egui::Slider::new(&mut card.radius, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)))
+        });
+    }
+    if look.shadow {
         crate::theme::prop_row(ui, "Shadow colour", true, |ui| ui.color_edit_button_srgb(&mut look.shadow_colour));
         crate::theme::prop_row(ui, "Distance", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_size, 0.0..=4.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How far the shadow falls"));
         crate::theme::prop_row(ui, "Angle", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_angle, 0.0..=360.0).suffix("°").step_by(1.0)).on_hover_text("Which way it falls: 0° right, 90° down, 180° left, 270° up"));
@@ -677,8 +861,18 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
         });
         crate::theme::prop_row(ui, "Opacity", true, |ui| ui.add(egui::Slider::new(&mut look.shadow_dark, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))).on_hover_text("How strong the shadow is; its colour stays the same"));
     }
-    let name = if look.boxed { "Box padding" } else { "Outline" };
-    crate::theme::prop_row(ui, name, true, |ui| ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
+    let size_label = if look.card.is_some() {
+        None
+    } else if look.boxed {
+        Some("Box padding")
+    } else if look.outline_size > 0.001 {
+        Some("Border")
+    } else {
+        None
+    };
+    if let Some(name) = size_label {
+        crate::theme::prop_row(ui, name, true, |ui| ui.add(egui::Slider::new(&mut look.outline_size, 0.0..=0.6).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
+    }
 }
 
 fn title_position(ui: &mut egui::Ui, look: &mut TitleLook) {
@@ -756,5 +950,15 @@ mod tests {
         assert_eq!(changed, vec![TitlePart::Position]);
         TitlePart::Position.reset(&mut l);
         assert_eq!(l, TitleLook::default());
+    }
+
+    #[test]
+    fn adding_card_marks_style_changed_and_reset_clears_it() {
+        let (_, card_look) = titles::preset("switch_rank_card").unwrap();
+        assert_eq!(TitlePart::Style.differs(&card_look), Some(true));
+        let mut l = card_look;
+        TitlePart::Style.reset(&mut l);
+        assert_eq!(l.card, None);
+        assert_eq!(TitlePart::Style.differs(&l), Some(false));
     }
 }
