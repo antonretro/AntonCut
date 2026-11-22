@@ -17,14 +17,17 @@ Where things stand on 2026-11-22:
   Silero VAD in the voice tools, smoother layered-shot preview (more ffmpeg
   threads; GPU phase 1 deferred, see docs/gpu-preview-plan.md), What's new
   for 0.3.3.
+- Also done Nov 22 (later): DeepFilterNet voice clean-up (Noise removal
+  uses a cleaned copy, voice_clean.rs + clean_ui.rs); every AI model runs
+  inside AntonCut through ONNX Runtime (ort crate, onnx.rs; no Python),
+  with Preferences > AI packs; blur and transition shots measured at 107+
+  fps with editing copies, so GPU phases 2-3 are parked; a hardening pass
+  (about 1,000 random AI-tool edits and 60 windowless UI runs on a Top 10
+  copy: no crashes).
 - Still open:
-  - DeepFilterNet voice clean-up: port its DSP around the downloaded ONNX
-    models (docs/ai-models-plan.md).
-  - Move the models from Python helpers to the ort crate, plus a Packs list
-    in Preferences.
-  - GPU preview phases 2-3 (blur, transitions).
-  - A hardening pass (play and edit my real projects hard to shake out rare
-    bugs).
+  - Release 0.3.3 when I say so (ship onnxruntime.dll beside AntonCut.exe).
+  - Optional: an AI chat panel inside AntonCut using my own API key.
+  - Silero VAD for ducking music under the voice.
 - My Top 10 project: C:\Users\Anthony\Documents\Codex\2026-11-18\
   nearly-the-building-is-done-and\outputs\Top 10 Nintendo Switch Games -
   Rebuild.acproj. The Fix a Theme Park trailer project:

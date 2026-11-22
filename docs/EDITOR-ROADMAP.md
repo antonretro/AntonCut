@@ -6,7 +6,7 @@ Everything Anthony asked for on Nov 20 ("do all of the tasks you've written"), i
 - ✅ **Decode further ahead at fast cuts:** start the next few shots' decoders early (about 3 s ahead), so 1-3 s cuts don't hitch.
 - **One decoder kept open per file:** looked at Nov 20: a Top 10 cuts to a new moment every few seconds, so each cut still needs a seek; the 2-shot lookahead, chunk proxies and render cache cover it. Left for now.
 - ✅ **Render cache:** while nothing plays, shots with effects, a look, a transition or clips on top are rendered once at preview size (nearest the playhead first) and the preview plays them as they are. Tested: 22 shots in 70 s on the Top 10.
-- **Preview on the graphics card:** scaling, fades, crops and titles drawn by the GPU.
+- ✅ **Preview speed (Nov 22):** measured instead of building GPU drawing: layered shots 62-84 fps with more filter threads, blur and transition shots 107-256 fps with editing copies (docs/gpu-preview-plan.md). GPU drawing parked until a shot measures under 60 fps.
 
 ## 2. Rendering
 - ✅ **Section-by-section export:** each section rendered on its own, then joined by copying (no re-encode). Less memory, clearer progress.

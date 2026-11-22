@@ -23,6 +23,8 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.3.3",
         &[
+            "Voice clean-up: Noise removal now uses DeepFilterNet, which takes fans, hum, keyboard and game sound out from under your voice far better than before (made once in the background; the slider sets how much).",
+            "AI features run inside AntonCut, no Python needed. Preferences > AI packs lists each one with what it does, its size and where it comes from, and installs it with one click.",
             "Footage search: on the Library page, describe a shot (\"racing karts\", \"a dark cave\", \"a menu screen\") and AntonCut finds those moments in your videos; double-click one to add it. Each video is looked at once, all on this PC.",
             "Cut to the beat: AntonCut finds a song's tempo, beats and bars. Mark the bars puts a marker on every bar, and Cut to the beat moves the selected cuts onto the nearest beat.",
             "Layered shots (picture-in-picture, split screen, multicam) play more smoothly in the viewer, straight away.",

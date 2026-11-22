@@ -14,9 +14,9 @@ without any model that isn't there (like menu spotting does now).
   what it does, its size and its source, and installs it with one click
   (Anthony approves each download). Packs live in
   `%LOCALAPPDATA%\RetroCut\models\<pack>`, like the CLIP model does now.
-- One runner for all of them. Menu spotting uses Python + onnxruntime today;
-  decide on day one whether to move every model to the `ort` crate (onnxruntime
-  inside AntonCut, no Python needed) so the packs work on any PC. Prefer that.
+- One runner for all of them: ONNX Runtime inside AntonCut (the `ort`
+  crate), no Python needed, so the packs work on any PC (done Nov 22; see
+  Runner below).
 
 ## The models, in order of value
 
@@ -24,7 +24,7 @@ without any model that isn't there (like menu spotting does now).
 |---|---|---|---|---|
 | 1 ✅ | CLIP text encoder (clip-vit-base-patch32, quantized ONNX) | ~64 MB | pack (with the image model already downloaded) | **Search footage by describing it** ("coaster loop", "boss fight"); match B-roll to what each script line says; tag clips in the library. Done Nov 22: Library page "Describe a shot", AI tools `index_footage` / `find_shots` (`retrocut-media/src/clip_search.rs`); 4 videos looked at in 27 s, a search takes about 1 s |
 | 2 ✅ | Silero VAD | ~2 MB | built in | Exact speech detection. Done Nov 22 (`retrocut-media/src/vad.rs`): Take Picker, Tighten pauses and the Voice Editor never treat heard talking as silence. Still to use it for: ducking |
-| 3 | DeepFilterNet | ~10 MB | built in | Voice noise and echo removal, better than ffmpeg's afftdn. Downloaded Nov 22 (models/deepfilternet3: enc, erb_dec, df_dec ONNX); not wired yet: needs its whole DSP around the models (ERB features, deep filtering, overlap-add) ported. About one session |
+| 3 ✅ | DeepFilterNet | ~10 MB | built in | Voice noise and echo removal, better than ffmpeg's afftdn. Done Nov 22 (`retrocut-media/src/voice_clean.rs`, `retrocut-app/src/clean_ui.rs`): the DSP ported to Rust; Noise removal uses a cleaned copy. Fan noise 5.0 -> 14.0 dB voice-to-noise, game sound 10.0 -> 15.8 dB (afftdn: -3.7 dB); 16x real time |
 | 4 ✅ | Beat tracking: a DSP tracker in `retrocut-core/src/beats.rs` (onsets, tempo, Ellis dynamic programming, bars), no model needed. Checked on "Sunny Day Park" against its MIDI: 139.9 BPM (true 140), beats within ~20 ms | none | built in | Beat markers on music, and a "cut to the beat" button (the trailer's beats were worked out by hand) |
 | 5 ✅ | YAMNet (sound events) | ~15 MB | built in | Hears laughs, cheers, explosions, crashes. Done Nov 22 (`retrocut-media/src/sound_events.rs`): Make a Short counts them; AI tool `hear_moments`. 10 min of sound in about 2 s |
 | 6 | Demucs (htdemucs) | ~80 MB | pack | Separate voice from game music: remove game music under commentary, or keep only music |
@@ -40,13 +40,17 @@ Each model: check its licence allows shipping it (Apache/MIT/BSD are fine;
 note anything else and ask Anthony), measure speed on this PC, add a test
 with a real clip, and an AI tool so Claude can use it too.
 
-## Runner (decided Nov 22)
+## Runner (done Nov 22)
 
-Kept Python + onnxruntime for now: every model is a small helper script
-built into AntonCut (`retrocut-media/assets/*.py`), written next to its model
-when first used, and the feature quietly hides when Python or the model is
-missing. Moving to the `ort` crate (no Python needed) is the next step before
-these work on other PCs; the Packs list in Preferences goes with it.
+All models run inside AntonCut through ONNX Runtime (`ort` crate,
+`load-dynamic`): `retrocut-media/src/onnx.rs`. `onnxruntime.dll` (1.31, MIT)
+is loaded from beside AntonCut.exe, else `<cache root>untime\` (copied
+there from a Python onnxruntime install when one exists). The CLIP tokenizer,
+YAMNet's log-mel, Silero's batching and DeepFilterNet's DSP are Rust; each
+was checked against the Python version (same token ids, same menu odds, same
+speech stretches, same sound events). Preferences > AI packs installs each
+pack with one click (`retrocut-app/src/packs_ui.rs`). Ship `onnxruntime.dll`
+beside AntonCut.exe in a release.
 
 ## Order for tomorrow
 
