@@ -2075,13 +2075,13 @@ impl App {
                                 // A click right on the cut between two clips selects BOTH of them, so
                                 // it is clear which cut you have and it can be rolled or slid.
                                 let cut = spans_now.iter().find(|s| s.index > 0 && (pos.x - x_of(s.start)).abs() <= edge_px).map(|s| (self.project.timeline.clips[s.index - 1].id, s.id));
-                                match cut.filter(|_| !shift && storyline(&pos)) {
+                                match cut.filter(|_| !shift && !ui.input(|i| i.modifiers.command) && storyline(&pos)) {
                                     Some((left, right)) => {
                                         self.tracks.multi = vec![left, right];
                                         self.selected = Some(left);
                                         self.status = "Selected the cut between two clips: drag it to roll it, or hold Shift to ripple one side.".into();
                                     }
-                                    None => self.click_clip(hit, shift),
+                                    None => self.click_clip_with(hit, shift, ui.input(|i| i.modifiers.command)),
                                 }
                                 self.t.selected = None;
                                 self.ti.selected = None;
@@ -2155,6 +2155,13 @@ impl App {
                         let gx = x_of(Time::from_secs(at)).round() + 0.5;
                         let bottom = rows_top + layout.height();
                         p.line_segment([Pos2::new(gx, ruler.bottom()), Pos2::new(gx, bottom.max(ruler.bottom()))], Stroke::new(1.0_f32, SNAP_GUIDE));
+                        // Say what it snapped to.
+                        let kind = crate::tracks::snap_kind(&self.project.timeline, self.playhead, at);
+                        let font = FontId::proportional(10.0);
+                        let galley = p.layout_no_wrap(kind.to_string(), font, Color32::from_rgb(30, 26, 8));
+                        let tag = Rect::from_min_size(Pos2::new(gx + 4.0, ruler.bottom() + 2.0), galley.size() + Vec2::new(8.0, 2.0));
+                        p.rect_filled(tag, 3.0, SNAP_GUIDE);
+                        p.galley(tag.min + Vec2::new(4.0, 1.0), galley, Color32::from_rgb(30, 26, 8));
                     }
 
                     let geo = timeline_marks::Geo { o, pps, ruler, view, rows_view, bottom: resp.rect.max.y, snapping };

@@ -23,6 +23,13 @@ struct Toast {
     text: String,
     born: f64,
     problem: bool,
+    /// A delete or removal: the note gets an Undo button.
+    undo: bool,
+}
+
+/// Messages about taking something away get an Undo button on their note.
+pub(crate) fn can_undo(text: &str) -> bool {
+    ["Deleted", "Removed", "Ripple", "Cleared", "Closed the gap"].iter().any(|w| text.starts_with(w))
 }
 
 #[derive(Default)]
@@ -67,9 +74,10 @@ impl State {
                 last.text = status.to_string();
                 last.born = now;
                 last.problem = problem;
+                last.undo = can_undo(status);
             }
             _ => {
-                self.list.push(Toast { text: status.to_string(), born: now, problem });
+                self.list.push(Toast { text: status.to_string(), born: now, problem, undo: can_undo(status) });
                 if self.list.len() > MAX {
                     self.list.remove(0);
                 }
@@ -96,12 +104,13 @@ impl App {
         // Above the page bar along the bottom.
         let mut bottom = screen.bottom() - 58.0;
         // Newest at the bottom, nearest the status bar.
+        let mut undo_clicked = false;
         for (i, t) in self.toast.list.iter().enumerate().rev() {
             let a = opacity(now - t.born, life(t.problem));
             let edge = if t.problem { Color32::from_rgb(235, 96, 88) } else { crate::accent() };
             let area = egui::Area::new(egui::Id::new(("toast", i)))
                 .order(egui::Order::Tooltip)
-                .interactable(false)
+                .interactable(t.undo)
                 .pivot(Align2::RIGHT_BOTTOM)
                 .fixed_pos(egui::pos2(screen.right() - 14.0, bottom))
                 .show(ctx, |ui| {
@@ -118,10 +127,17 @@ impl App {
                                 let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 16.0), egui::Sense::hover());
                                 ui.painter().rect_filled(bar, 1.5, edge);
                                 ui.add(egui::Label::new(egui::RichText::new(&t.text).color(TEXT)).wrap());
+                                if t.undo && ui.button("Undo").on_hover_text("Ctrl+Z").clicked() {
+                                    undo_clicked = true;
+                                }
                             });
                         });
                 });
             bottom = area.response.rect.top() - 8.0;
+        }
+        if undo_clicked {
+            self.toast.list.retain(|t| !t.undo);
+            self.undo();
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }

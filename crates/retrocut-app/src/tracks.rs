@@ -1830,6 +1830,27 @@ pub fn snap_points(tl: &Timeline, playhead: Option<Time>, skip: Option<ClipId>) 
     out
 }
 
+/// What a snap point at `at` seconds is, for the label on the guide line.
+pub fn snap_kind(tl: &Timeline, playhead: Time, at: f64) -> &'static str {
+    let near = |t: Time| (t.secs() - at).abs() < 1e-3;
+    if near(playhead) {
+        return "Playhead";
+    }
+    if tl.markers.iter().any(|m| near(m.at)) {
+        return "Marker";
+    }
+    if tl.spans().iter().any(|s| near(s.start) || near(s.end)) {
+        return "Clip edge";
+    }
+    if tl.connected.iter().any(|c| tl.connected_start(c).is_some_and(|t| near(t) || near(t + c.duration))) {
+        return "Clip edge";
+    }
+    if tl.titles.iter().any(|t| tl.title_start(t).is_some_and(|s| near(s) || near(s + t.duration))) {
+        return "Title edge";
+    }
+    "Snap"
+}
+
 /// The sideways scroll that keeps the point `anchor_px` from the left of
 /// the view in the same place on screen when zooming from `old_pps` to
 /// `new_pps` pixels per second. `offset` is the scroll before zooming.

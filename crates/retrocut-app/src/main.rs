@@ -1489,7 +1489,7 @@ impl App {
         });
     }
 
-    fn undo(&mut self) {
+    pub(crate) fn undo(&mut self) {
         self.stop_playback();
         let name = step_name(self.history.undo_name());
         if self.history.undo(&mut self.project.timeline) {

@@ -23,6 +23,8 @@ pub struct State {
     /// Viewer drag: where the title's anchor point was when the drag began.
     drag_from: Option<[f32; 2]>,
     focus_text: bool,
+    /// Typing straight into a title on the viewer (double-click it).
+    inline: Option<TitleId>,
     pub rank_badge: String,
     pub banner_title: String,
     pub banner_sub: String,
@@ -565,6 +567,46 @@ impl App {
             let display_text = titles::animated_text(&title.text, title.look.anim, local, title.look.anim_secs);
             let block = draw_title(&p, canvas, &display_text, &title.look, local, len);
             let resp = ui.interact(block.expand(6.0), ui.id().with(("title-on-canvas", id)), Sense::click_and_drag());
+            if resp.double_clicked() {
+                self.ti.inline = Some(id);
+                picked = Some(id);
+            }
+            if self.ti.inline == Some(id) {
+                // Type over the title; Enter or a click elsewhere keeps it, Esc too (undo with Ctrl+Z).
+                let mut text = title.text.clone();
+                let rows = text.lines().count().max(1);
+                let area = egui::Area::new(ui.id().with(("title-inline", id)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(block.left_top() - Vec2::new(6.0, 6.0))
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new().fill(Color32::from_black_alpha(200)).stroke(Stroke::new(1.5_f32, accent())).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                            let edit = ui.add(
+                                egui::TextEdit::multiline(&mut text)
+                                    .desired_width(block.width().max(180.0))
+                                    .desired_rows(rows)
+                                    .font(egui::FontId::proportional(16.0)),
+                            );
+                            edit.request_focus();
+                            ui.label(egui::RichText::new("Enter to finish · Shift+Enter for a new line").small().color(DIM));
+                            edit
+                        })
+                    });
+                let _ = area.inner.inner;
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                if enter {
+                    // The newline the Enter key typed is not wanted.
+                    text = text.trim_end_matches('\n').to_string();
+                }
+                if text != title.text {
+                    self.tweak(id, |x| x.text = text.clone());
+                }
+                let clicked_away = ui.input(|i| i.pointer.any_pressed()) && !area.response.hovered() && !resp.hovered();
+                if enter || ui.input(|i| i.key_pressed(egui::Key::Escape)) || clicked_away {
+                    self.ti.inline = None;
+                    self.status = "Title text changed.".into();
+                }
+                continue;
+            }
             if self.ti.selected == Some(id) {
                 p.rect_stroke(block.expand(6.0), 3.0, Stroke::new(1.5_f32, accent()), StrokeKind::Outside);
                 if resp.drag_started() {

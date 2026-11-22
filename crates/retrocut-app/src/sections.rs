@@ -93,6 +93,61 @@ impl App {
 
     /// A click on a clip. With Shift held on the storyline it extends the selection.
     pub(crate) fn click_clip(&mut self, hit: Option<ClipId>, shift: bool) {
+        self.click_clip_with(hit, shift, false);
+    }
+
+    /// A click with modifiers: Shift selects everything from the last
+    /// clicked clip to this one (on the storyline, or along one connected
+    /// row); Ctrl adds or removes just this clip.
+    pub(crate) fn click_clip_with(&mut self, hit: Option<ClipId>, shift: bool, ctrl: bool) {
+        if ctrl && !shift {
+            if let Some(id) = hit.filter(|id| !self.clip_locked(*id)) {
+                if self.tracks.multi.is_empty() {
+                    if let Some(prev) = self.selected.filter(|p| *p != id) {
+                        self.tracks.multi.push(prev);
+                    }
+                }
+                if let Some(at) = self.tracks.multi.iter().position(|m| *m == id) {
+                    self.tracks.multi.remove(at);
+                    self.selected = self.tracks.multi.last().copied();
+                } else {
+                    self.tracks.multi.push(id);
+                    self.selected = Some(id);
+                }
+                self.s.from = self.selected;
+                let n = self.tracks.multi.len().max(1);
+                self.status = format!("{n} clip{} selected (Ctrl+click adds or removes one).", if n == 1 { "" } else { "s" });
+            }
+            return;
+        }
+        if shift {
+            if let (Some(a), Some(b)) = (self.selected, hit) {
+                let tl = &self.project.timeline;
+                let range: Vec<ClipId> = match (tl.index_of(a), tl.index_of(b)) {
+                    (Ok(i), Ok(j)) => tl.clips[i.min(j)..=i.max(j)].iter().map(|c| c.id).collect(),
+                    _ => {
+                        // Along one connected row, by time.
+                        let row = |id| tl.connected.iter().find(|c| c.id == id).and_then(|c| Some((c.lane, tl.connected_start(c)?)));
+                        match (row(a), row(b)) {
+                            (Some((la, ta)), Some((lb, tb))) if la == lb => {
+                                let (lo, hi) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+                                tl.connected.iter().filter(|c| c.lane == la && tl.connected_start(c).is_some_and(|t| t >= lo && t <= hi)).map(|c| c.id).collect()
+                            }
+                            _ => Vec::new(),
+                        }
+                    }
+                };
+                if range.len() > 2 {
+                    let mut multi = std::mem::take(&mut self.tracks.multi);
+                    for id in range {
+                        if !multi.contains(&id) && !self.clip_locked(id) {
+                            multi.push(id);
+                        }
+                    }
+                    self.tracks.multi = multi;
+                }
+            }
+        }
         // Clips on a locked track can't be selected, so nothing can move,
         // trim or delete them by way of the selection.
         let hit = match hit {

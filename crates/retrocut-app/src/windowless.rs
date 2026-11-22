@@ -126,6 +126,17 @@ impl Windowless {
         self.frame();
     }
 
+    /// Two quick clicks in the same frame run: a double-click.
+    pub fn double_click(&mut self, pos: Pos2) {
+        self.hover(pos);
+        for _ in 0..2 {
+            self.button(PointerButton::Primary, true);
+            self.button(PointerButton::Primary, false);
+        }
+        self.frame();
+        self.frame();
+    }
+
     pub fn right_click(&mut self, pos: Pos2) {
         self.hover(pos);
         self.button(PointerButton::Secondary, true);
@@ -334,7 +345,7 @@ pub(crate) fn run_cli(args: Vec<String>) -> i32 {
                     size = v;
                 }
             }
-            "--wait" | "--seek" | "--click" | "--right-click" | "--hover" | "--drag" | "--key" | "--shot" => {
+            "--wait" | "--seek" | "--click" | "--double-click" | "--right-click" | "--hover" | "--drag" | "--key" | "--shot" => {
                 let v = it.next().unwrap_or_default();
                 steps.push((a, v));
             }
@@ -361,6 +372,7 @@ pub(crate) fn run_cli(args: Vec<String>) -> i32 {
                 w.wait(1.5);
             }
             "--click" => w.click(at(0)),
+            "--double-click" => w.double_click(at(0)),
             "--right-click" => w.right_click(at(0)),
             "--hover" => w.hover(at(0)),
             "--drag" => w.drag(at(0), at(2)),
