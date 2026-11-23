@@ -52,3 +52,16 @@ pub fn prop_row<R>(ui: &mut egui::Ui, label: &str, on: bool, add: impl FnOnce(&m
 pub fn section_header(ui: &mut egui::Ui, id: egui::Id, title: &str, openness: f32, differs: Option<bool>) -> (bool, bool) {
     anton_ui::theme::section_header(ui, id, title, openness, differs, |ui, slot| crate::icon_at(ui, slot.rect, slot.id, crate::Icon::Undo, slot.tip, slot.enabled, false))
 }
+
+/// A menu entry whose text may end in a shortcut after three spaces
+/// ("Delete   Del"): the shortcut is drawn right-aligned and dimmed, the way
+/// desktop menus show it.
+pub(crate) fn menu_button(text: impl Into<String>) -> egui::Button<'static> {
+    let text: String = text.into();
+    match text.rsplit_once("   ") {
+        Some((label, keys)) if !keys.trim().is_empty() && keys.len() <= 18 => {
+            egui::Button::new(label.trim_end().to_string()).shortcut_text(keys.trim().to_string())
+        }
+        _ => egui::Button::new(text),
+    }
+}

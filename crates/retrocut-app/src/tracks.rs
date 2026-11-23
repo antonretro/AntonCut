@@ -577,6 +577,9 @@ pub struct State {
     /// How far the lanes are scrolled sideways, in pixels, and where they
     /// were on screen last frame: zooming keeps a point in place with these.
     pub scroll_x: f32,
+    /// Smooth zoom: the zoom being eased towards, and the point (pixels from
+    /// the left of the lanes) kept still while it happens.
+    pub zoom_goal: Option<(f32, f32)>,
     pub lanes_view: Option<Rect>,
     /// A keyframe diamond being dragged along a Motion sub-layer.
     pub key_drag: Option<crate::sublayers::KeyDrag>,
@@ -617,6 +620,7 @@ impl Default for State {
             box_select: None,
             multi: Vec::new(),
             scroll_x: 0.0,
+            zoom_goal: None,
             lanes_view: None,
             key_drag: None,
             key_sel: Vec::new(),
@@ -1252,12 +1256,12 @@ impl App {
                 }
                 ui.separator();
                 let over = self.project.timeline.span_of(id).is_ok_and(|s| s.start < self.playhead && self.playhead < s.end);
-                let split = ui.add_enabled(over, egui::Button::new("Split at playhead   Ctrl+B")).on_disabled_hover_text("Put the playhead over this clip first");
+                let split = ui.add_enabled(over, crate::theme::menu_button("Split at playhead   Ctrl+B")).on_disabled_hover_text("Put the playhead over this clip first");
                 if split.clicked() {
                     self.split();
                     done = true;
                 }
-                if ui.button("Freeze frame (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                if ui.add(crate::theme::menu_button("Freeze frame (2s)   F")).on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
@@ -1287,7 +1291,7 @@ impl App {
                         }
                     });
                 }
-                if ui.button("Delete   Del").clicked() {
+                if ui.add(crate::theme::menu_button("Delete   Del")).clicked() {
                     self.delete_selected();
                     done = true;
                 }
@@ -1345,11 +1349,11 @@ impl App {
                         Some(a) => format!("Paste Attributes (from \"{}\")   Ctrl+Alt+V", a.from_name),
                         None => "Paste Attributes   Ctrl+Alt+V".into(),
                     };
-                    if ui.button("Copy Clip & Attributes   Ctrl+C").clicked() {
+                    if ui.add(crate::theme::menu_button("Copy Clip & Attributes   Ctrl+C")).clicked() {
                         self.copy_clips(ui.ctx());
                         done = true;
                     }
-                    if ui.button("Copy Attributes Only   Ctrl+Alt+C").clicked() {
+                    if ui.add(crate::theme::menu_button("Copy Attributes Only   Ctrl+Alt+C")).clicked() {
                         self.copy_attributes(id);
                         done = true;
                     }
@@ -1378,7 +1382,7 @@ impl App {
                         self.group_selection();
                         done = true;
                     }
-                    if ui.button("Group into Compound Clip   Alt+G").clicked() {
+                    if ui.add(crate::theme::menu_button("Group into Compound Clip   Alt+G")).clicked() {
                         self.compound_selection();
                         done = true;
                     }
@@ -1454,13 +1458,13 @@ impl App {
                     })
                     .unwrap_or(false);
                 if ui
-                    .add_enabled(can_split, egui::Button::new("Split at playhead   Ctrl+B"))
+                    .add_enabled(can_split, crate::theme::menu_button("Split at playhead   Ctrl+B"))
                     .clicked()
                 {
                     self.split_clip_or_playhead(Some(id), self.playhead);
                     done = true;
                 }
-                if ui.button("Freeze frame (2s)   F").on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
+                if ui.add(crate::theme::menu_button("Freeze frame (2s)   F")).on_hover_text("Inserts a 2-second freeze-frame hold of the current frame").clicked() {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
@@ -1490,7 +1494,7 @@ impl App {
                         }
                     });
                 }
-                if ui.button("Delete   Del").clicked() {
+                if ui.add(crate::theme::menu_button("Delete   Del")).clicked() {
                     self.delete_selected();
                     done = true;
                 }
@@ -1504,11 +1508,11 @@ impl App {
                         Some(a) => format!("Paste Attributes (from \"{}\")   Ctrl+Alt+V", a.from_name),
                         None => "Paste Attributes   Ctrl+Alt+V".into(),
                     };
-                    if ui.button("Copy Clip & Attributes   Ctrl+C").clicked() {
+                    if ui.add(crate::theme::menu_button("Copy Clip & Attributes   Ctrl+C")).clicked() {
                         self.copy_clips(ui.ctx());
                         done = true;
                     }
-                    if ui.button("Copy Attributes Only   Ctrl+Alt+C").clicked() {
+                    if ui.add(crate::theme::menu_button("Copy Attributes Only   Ctrl+Alt+C")).clicked() {
                         self.copy_attributes(id);
                         done = true;
                     }
@@ -1648,7 +1652,7 @@ impl App {
             MenuTarget::Keyframe(id, at) => done = self.keyframe_menu(ui, id, at),
             MenuTarget::EffectKeyframe(id, index, at) => done = self.effect_keyframe_menu(ui,id,index,at),
             MenuTarget::Transition(id) => {
-                if ui.button("Remove   Del").clicked() {
+                if ui.add(crate::theme::menu_button("Remove   Del")).clicked() {
                     self.t.selected = Some(id);
                     self.delete_selected_transition();
                     done = true;

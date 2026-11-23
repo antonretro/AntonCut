@@ -386,7 +386,7 @@ impl App {
                         // One menu for copying a clip's settings and saving them as a
                         // preset; a quick Paste only shows once something is copied.
                         ui.menu_button("···", |ui| {
-                            if ui.button("Copy settings (motion, colour, effects, sound)   Ctrl+Alt+C").clicked() {
+                            if ui.add(crate::theme::menu_button("Copy settings (motion, colour, effects, sound)   Ctrl+Alt+C")).clicked() {
                                 self.copy_attributes(id);
                                 ui.close_menu();
                             }

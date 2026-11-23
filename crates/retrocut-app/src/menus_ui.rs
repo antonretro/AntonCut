@@ -30,7 +30,7 @@ impl App {
                 self.cut_selection_to_beat();
                 ui.close_menu();
             }
-            if ui.button("Freeze frame at the playhead   F").clicked() {
+            if ui.add(crate::theme::menu_button("Freeze frame at the playhead   F")).clicked() {
                 self.freeze_frame_at_playhead(2.0);
                 ui.close_menu();
             }
@@ -41,27 +41,27 @@ impl App {
                 self.insert_gap_at_playhead(0.5);
                 ui.close_menu();
             }
-            if ui.button("Insert gap / blank silence (1s)   Alt+W")
+            if ui.add(crate::theme::menu_button("Insert gap / blank silence (1s)   Alt+W"))
                 .on_hover_text("Inserts 1s of black video and silence at the playhead, pushing later clips down")
                 .clicked()
             {
                 self.insert_gap_at_playhead(1.0);
                 ui.close_menu();
             }
-            if ui.button("Add marker   M").clicked() {
+            if ui.add(crate::theme::menu_button("Add marker   M")).clicked() {
                 self.add_marker_at_playhead();
                 ui.close_menu();
             }
-            if ui.button(commands::with_keys("Add a cross dissolve", commands::Cmd::CrossDissolve)).clicked() {
+            if ui.add(crate::theme::menu_button(commands::with_keys("Add a cross dissolve", commands::Cmd::CrossDissolve))).clicked() {
                 self.add_default_transition();
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Group into a section   G").clicked() {
+            if ui.add(crate::theme::menu_button("Group into a section   G")).clicked() {
                 self.group_selection();
                 ui.close_menu();
             }
-            if ui.button("Compound clip   Alt+G").clicked() {
+            if ui.add(crate::theme::menu_button("Compound clip   Alt+G")).clicked() {
                 self.compound_selection();
                 ui.close_menu();
             }
@@ -81,11 +81,11 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("Move the clip earlier   Alt+←").clicked() {
+            if ui.add(crate::theme::menu_button("Move the clip earlier   Alt+←")).clicked() {
                 self.nudge(-1);
                 ui.close_menu();
             }
-            if ui.button("Move the clip later   Alt+→").clicked() {
+            if ui.add(crate::theme::menu_button("Move the clip later   Alt+→")).clicked() {
                 self.nudge(1);
                 ui.close_menu();
             }
@@ -107,7 +107,7 @@ impl App {
                 self.status = "New project: pick a format on the left.".into();
                 ui.close_menu();
             }
-            if ui.button(commands::with_keys("Open…", commands::Cmd::Open)).clicked() {
+            if ui.add(crate::theme::menu_button(commands::with_keys("Open…", commands::Cmd::Open))).clicked() {
                 ui.close_menu();
                 self.open_dialog();
             }
@@ -131,11 +131,11 @@ impl App {
                 self.confirm_close_project = true;
                 ui.close_menu();
             }
-            if ui.button(commands::with_keys("Save", commands::Cmd::Save)).clicked() {
+            if ui.add(crate::theme::menu_button(commands::with_keys("Save", commands::Cmd::Save))).clicked() {
                 ui.close_menu();
                 self.save(false);
             }
-            if ui.button(commands::with_keys("Save as…", commands::Cmd::SaveAs)).clicked() {
+            if ui.add(crate::theme::menu_button(commands::with_keys("Save as…", commands::Cmd::SaveAs))).clicked() {
                 ui.close_menu();
                 self.save(true);
             }
@@ -168,12 +168,12 @@ impl App {
         });
         ui.menu_button("Edit", |ui| {
             let undo_tip = format!("Takes back: {}", step_name(self.history.undo_name()));
-            if ui.add_enabled(self.history.can_undo(), egui::Button::new(commands::with_keys("Undo", commands::Cmd::Undo))).on_hover_text(undo_tip).clicked() {
+            if ui.add_enabled(self.history.can_undo(), crate::theme::menu_button(commands::with_keys("Undo", commands::Cmd::Undo))).on_hover_text(undo_tip).clicked() {
                 self.undo();
                 ui.close_menu();
             }
             let redo_tip = format!("Puts back: {}", step_name(self.history.redo_name()));
-            if ui.add_enabled(self.history.can_redo(), egui::Button::new(commands::with_keys("Redo", commands::Cmd::Redo))).on_hover_text(redo_tip).clicked() {
+            if ui.add_enabled(self.history.can_redo(), crate::theme::menu_button(commands::with_keys("Redo", commands::Cmd::Redo))).on_hover_text(redo_tip).clicked() {
                 self.redo();
                 ui.close_menu();
             }
@@ -182,15 +182,15 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy clip   Ctrl+C")).on_hover_text("Copy the selected clips, to paste here or in another open project").clicked() {
+            if ui.add_enabled(self.selected.is_some(), crate::theme::menu_button("Copy clip   Ctrl+C")).on_hover_text("Copy the selected clips, to paste here or in another open project").clicked() {
                 self.copy_clips(ui.ctx());
                 ui.close_menu();
             }
-            if ui.add_enabled(self.tabs.board.is_some(), egui::Button::new("Paste clip   Ctrl+V")).on_hover_text("Paste at the playhead on a free row. Nothing under it is changed").clicked() {
+            if ui.add_enabled(self.tabs.board.is_some(), crate::theme::menu_button("Paste clip   Ctrl+V")).on_hover_text("Paste at the playhead on a free row. Nothing under it is changed").clicked() {
                 self.paste_last_copy();
                 ui.close_menu();
             }
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy Attributes   Ctrl+Alt+C")).on_hover_text("Copy Motion, Colour Look, Effects and Sound from the selected clip").clicked() {
+            if ui.add_enabled(self.selected.is_some(), crate::theme::menu_button("Copy Attributes   Ctrl+Alt+C")).on_hover_text("Copy Motion, Colour Look, Effects and Sound from the selected clip").clicked() {
                 if let Some(id) = self.selected {
                     self.copy_attributes(id);
                 }
@@ -204,7 +204,7 @@ impl App {
                 self.paste_attributes(self.selected);
                 ui.close_menu();
             }
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new(commands::with_keys("Delete the selected clip", commands::Cmd::Delete))).clicked() {
+            if ui.add_enabled(self.selected.is_some(), crate::theme::menu_button(commands::with_keys("Delete the selected clip", commands::Cmd::Delete))).clicked() {
                 self.delete_selected();
                 ui.close_menu();
             }
@@ -248,7 +248,7 @@ impl App {
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button(commands::with_keys("Preferences…", commands::Cmd::Preferences)).clicked() {
+            if ui.add(crate::theme::menu_button(commands::with_keys("Preferences…", commands::Cmd::Preferences))).clicked() {
                 self.h.prefs = true;
                 ui.close_menu();
             }

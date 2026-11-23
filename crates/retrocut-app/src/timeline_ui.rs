@@ -38,8 +38,10 @@ impl App {
     /// is out of view.
     pub(crate) fn zoom_timeline(&mut self, factor: f32, anchor: Option<f32>) {
         let old = self.px_per_sec;
-        let new = (old * factor).clamp(MIN_PPS, MAX_PPS);
-        if !factor.is_finite() || (new - old).abs() < 1e-4 {
+        // Zooming again mid-way builds on where it is heading.
+        let from = self.tracks.zoom_goal.map_or(old, |g| g.0);
+        let new = (from * factor).clamp(MIN_PPS, MAX_PPS);
+        if !factor.is_finite() || (new - from).abs() < 1e-4 {
             return;
         }
         let offset = self.tracks.scroll_x;
@@ -48,6 +50,24 @@ impl App {
             let playhead = self.playhead.secs() as f32 * old - offset;
             if (0.0..=width).contains(&playhead) { playhead } else { width * 0.5 }
         });
+        self.tracks.zoom_goal = Some((new, anchor));
+    }
+
+    /// Once a frame: ease the zoom a step towards its goal (about 0.15 s),
+    /// keeping the anchor point still.
+    fn ease_zoom(&mut self, ctx: &egui::Context) {
+        let Some((goal, anchor)) = self.tracks.zoom_goal else { return };
+        let old = self.px_per_sec;
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
+        let k = 1.0 - (-dt * 22.0).exp();
+        let mut new = (old.ln() + (goal.ln() - old.ln()) * k).exp();
+        if (new / goal - 1.0).abs() < 0.004 {
+            new = goal;
+            self.tracks.zoom_goal = None;
+        } else {
+            ctx.request_repaint();
+        }
+        let offset = self.s.scroll_to.unwrap_or(self.tracks.scroll_x);
         self.px_per_sec = new;
         self.s.scroll_to = Some(tracks::zoom_offset(offset, anchor, old, new));
     }
@@ -241,6 +261,7 @@ impl App {
         #[allow(non_snake_case)]
         let BANDS: f32 = RULER + SECT + TITLES + avatar_height;
 
+        self.ease_zoom(ui.ctx());
         // Ctrl + mouse wheel over the lanes zooms around the pointer. Done
         // before anything is drawn so this frame already uses the new zoom.
         if let Some(lanes) = self.tracks.lanes_view {
@@ -838,7 +859,13 @@ impl App {
                             if show {
                                 let picture = track == tracks::Track::V1;
                                 let fill = self.track_fill(track, fill);
-                                let rect = lane_rect(track, s.start, s.end);
+                                // Clips glide to a new place (a ripple, an undo) instead
+                                // of jumping; while dragging they follow the pointer exactly.
+                                let glide_secs = if self.tracks.story_drag.is_some() || self.player.is_playing() { 0.0 } else { 0.14 };
+                                let ctx = ui.ctx();
+                                let ga = ctx.animate_value_with_time(egui::Id::new(("glide-a", c.id)), s.start.secs() as f32, glide_secs);
+                                let gb = ctx.animate_value_with_time(egui::Id::new(("glide-b", c.id)), s.end.secs() as f32, glide_secs);
+                                let rect = lane_rect(track, Time::from_secs(ga as f64), Time::from_secs(gb as f64));
                                 story_rects.push((c.id, rect));
                                 if !picture && video && !is_gap {
                                     a1_detach_rects.push((c.id, rect, s.start, c.duration));
@@ -2257,13 +2284,10 @@ impl App {
                     ));
 
                     if self.project.timeline.clips.is_empty() {
-                        p.with_clip_rect(rows_view).text(
-                            Pos2::new(o.x + 16.0, v1_top + tracks::Track::V1.height() * 0.5),
-                            Align2::LEFT_CENTER,
-                            "Double-click a clip in the media pool to start the timeline.",
-                            FontId::proportional(12.5),
-                            Color32::from_gray(105),
-                        );
+                        let at = Pos2::new(view.center().x, v1_top + tracks::Track::V1.height() * 0.5);
+                        let pv = p.with_clip_rect(rows_view);
+                        pv.text(at - Vec2::new(0.0, 9.0), Align2::CENTER_CENTER, "Drag videos, pictures or music here from the Media pool", FontId::proportional(14.0), Color32::from_gray(150));
+                        pv.text(at + Vec2::new(0.0, 11.0), Align2::CENTER_CENTER, "or double-click one there  ·  Ctrl+K finds any command", FontId::proportional(11.5), Color32::from_gray(105));
                     }
                 });
             });
