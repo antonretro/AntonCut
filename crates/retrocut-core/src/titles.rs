@@ -421,7 +421,7 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
         card: Some(CardStyle::default()),
         ..base.clone()
     };
-    vec![
+    let mut v = vec![
         (
             "switch_rank_card",
             "Switch Rank Card",
@@ -642,7 +642,9 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "Edited in AntonCut",
             TitleLook { font: "Open Sans ExtraBold".into(), size: 0.04, fill: [220, 226, 238], outline: [0, 0, 0], outline_size: 0.07, shadow: true, pos: [0.05, 0.92], anchor: 1, anim: Anim::Fade, anim_secs: 0.5, ..base },
         ),
-    ]
+    ];
+    v.extend(resolve_presets());
+    v
 }
 
 pub fn preset(id: &str) -> Option<(&'static str, TitleLook)> {
@@ -660,6 +662,239 @@ pub fn preset_companions(id: &str) -> Vec<(&'static str, TitleLook)> {
         }
         _ => Vec::new(),
     }
+}
+
+// ---- Titles from DaVinci Resolve's Titles list ------------------------------
+//
+// Each is an ordinary preset: a look plus an animation (and, for the ones
+// that move, keyframes), so every part of it stays editable afterwards.
+
+/// Keyframes from `from` to the title's resting place over `secs`, easing
+/// out (fast start, gentle landing), sampled finely enough to look smooth.
+pub fn ease_in_keys(from: TitleKey, secs: f32) -> Vec<TitleKey> {
+    let secs = secs.max(0.05);
+    let steps = ((secs * 40.0).ceil() as usize).max(6);
+    (0..=steps)
+        .map(|i| {
+            let x = i as f32 / steps as f32;
+            let e = 1.0 - (1.0 - x).powi(3);
+            let l = |a: f32, b: f32| a + (b - a) * e;
+            TitleKey {
+                at: secs * x,
+                zoom: l(from.zoom, 1.0),
+                opacity: l(from.opacity, 1.0),
+                shift: [l(from.shift[0], 0.0), l(from.shift[1], 0.0)],
+            }
+        })
+        .collect()
+}
+
+/// A slow push in (or out) over `secs`, for moody titles.
+pub fn drift_keys(zoom_to: f32, secs: f32) -> Vec<TitleKey> {
+    vec![TitleKey { at: 0.0, zoom: 1.0, opacity: 0.0, shift: [0.0, 0.0] }, TitleKey { at: 0.6, zoom: 1.0 + (zoom_to - 1.0) * 0.6 / secs, opacity: 1.0, shift: [0.0, 0.0] }, TitleKey { at: secs, zoom: zoom_to, opacity: 1.0, shift: [0.0, 0.0] }]
+}
+
+/// Small random jumps for the first `secs`, then still.
+pub fn jitter_keys(secs: f32) -> Vec<TitleKey> {
+    let n = (secs * 20.0).ceil() as usize;
+    let mut keys: Vec<TitleKey> = (0..n)
+        .map(|i| {
+            let r = |k: f32| (((i as f32 + k) * 12.9898).sin() * 43758.547).fract().abs() - 0.5;
+            let calm = 1.0 - i as f32 / n as f32;
+            TitleKey { at: i as f32 / 20.0, zoom: 1.0, opacity: if i == 0 { 0.0 } else { 1.0 }, shift: [r(1.0) * 0.03 * calm, r(7.0) * 0.03 * calm] }
+        })
+        .collect();
+    keys.push(TitleKey { at: secs, ..TitleKey::default() });
+    keys
+}
+
+/// Credits that roll up from below the frame to above it over `secs`.
+pub fn scroll_keys(secs: f32) -> Vec<TitleKey> {
+    vec![TitleKey { at: 0.0, shift: [0.0, 0.75], ..TitleKey::default() }, TitleKey { at: secs, shift: [0.0, -0.75], ..TitleKey::default() }]
+}
+
+/// Resolve's titles as AntonCut presets: (id, Resolve's name, example text, look).
+pub fn resolve_presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
+    let base = TitleLook::default();
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const BLACK: [u8; 3] = [0, 0, 0];
+    let centre = ([0.5, 0.5], 5u8);
+    let lower_left = ([0.06, 0.86], 1u8);
+    let lower_mid = ([0.5, 0.88], 2u8);
+    let lower_right = ([0.94, 0.86], 3u8);
+    let top = ([0.5, 0.12], 8u8);
+    // A look from the parts most titles differ in.
+    let look = |font: &str, size: f32, fill: [u8; 3], outline: [u8; 3], ow: f32, boxed: bool, anim: Anim, secs: f32, at: ([f32; 2], u8)| TitleLook {
+        font: font.into(),
+        size,
+        fill,
+        outline,
+        outline_size: ow,
+        boxed,
+        anim,
+        anim_secs: secs,
+        pos: at.0,
+        anchor: at.1,
+        shadow_blur: if boxed { 0.08 } else { base.shadow_blur },
+        shadow_dark: if boxed { 0.45 } else { base.shadow_dark },
+        ..base.clone()
+    };
+    let with_keys = |l: TitleLook, keys: Vec<TitleKey>| TitleLook { anim: Anim::None, keys, ..l };
+    let from = |dx: f32, dy: f32, zoom: f32| TitleKey { at: 0.0, zoom, opacity: 0.0, shift: [dx, dy] };
+    let os = "Open Sans ExtraBold";
+    let osc = "Open Sans SemiCondensed ExtraBold";
+    let pop = "Poppins Black";
+    let lemon = "LEMON MILK Bold";
+    let lemon_i = "LEMON MILK Bold Italic";
+    let pixel = "Press Start 2P";
+    let lt = |fill: [u8; 3], box_c: [u8; 3], anim: Anim, at: ([f32; 2], u8)| TitleLook { sub_size: 0.62, ..look(os, 0.052, fill, box_c, 0.28, true, anim, 0.4, at) };
+    let plain_lt = |at: ([f32; 2], u8)| TitleLook { sub_size: 0.65, outline_size: 0.0, ..look(os, 0.05, WHITE, BLACK, 0.0, false, Anim::Fade, 0.5, at) };
+    let two = "YOUR TITLE\nA line under it";
+    let one = "YOUR TITLE";
+    vec![
+        // Titles
+        ("rs_left_lower_third", "Left Lower Third", two, plain_lt(lower_left)),
+        ("rs_middle_lower_third", "Middle Lower Third", two, plain_lt(lower_mid)),
+        ("rs_right_lower_third", "Right Lower Third", two, plain_lt(lower_right)),
+        ("rs_text", "Text", "Your text", TitleLook { shadow: false, outline_size: 0.0, anim: Anim::None, ..base.clone() }),
+        ("rs_text_plus", "Text+", "Your text", TitleLook { anim: Anim::None, ..base.clone() }),
+        ("rs_scroll", "Scroll", "DIRECTED BY\nYou\n\nEDITED IN\nAntonCut\n\nTHANKS FOR WATCHING", with_keys(TitleLook { sub_size: 1.0, fade_out: false, ..look(os, 0.05, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre) }, scroll_keys(10.0))),
+        // Fusion titles A-C
+        ("rs_background_reveal", "Background Reveal", one, look(pop, 0.08, WHITE, [230, 0, 18], 0.3, true, Anim::SlideLeft, 0.45, centre)),
+        ("rs_background_reveal_lt", "Background Reveal Lower Third", two, lt(WHITE, [230, 0, 18], Anim::SlideLeft, lower_left)),
+        ("rs_barrel", "Barrel", one, with_keys(look(lemon, 0.1, WHITE, BLACK, 0.08, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, -0.1, 0.4), 0.6))),
+        ("rs_black_border", "Black Border", one, look(pop, 0.08, WHITE, BLACK, 0.35, true, Anim::Fade, 0.4, centre)),
+        ("rs_blue_prints", "Blue Prints", "PLAN 01\nblueprint", look(pixel, 0.05, [220, 236, 255], [28, 70, 160], 0.4, true, Anim::Typewriter, 0.9, centre)),
+        ("rs_call_out", "Call Out", "Look here!", look(os, 0.045, BLACK, WHITE, 0.35, true, Anim::Pop, 0.3, ([0.3, 0.3], 5))),
+        ("rs_callout_modern", "Callout Modern Lines", "Look here!", look(osc, 0.045, WHITE, [30, 34, 46], 0.35, true, Anim::SlideLeft, 0.35, ([0.3, 0.3], 5))),
+        ("rs_callout_left", "Callout Title Left", "CALLOUT\nDetails here", lt(WHITE, [255, 122, 26], Anim::SlideLeft, ([0.06, 0.3], 4))),
+        ("rs_callout_right", "Callout Title Right", "CALLOUT\nDetails here", lt(WHITE, [255, 122, 26], Anim::SlideLeft, ([0.94, 0.3], 6))),
+        ("rs_candy", "Candy", "SWEET!", look(pop, 0.14, [255, 120, 190], WHITE, 0.16, false, Anim::Bounce, 0.5, centre)),
+        ("rs_center_reveal", "Center Reveal", one, with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, 0.0, 0.6), 0.7))),
+        ("rs_chalk", "Chalk", "Lesson one", TitleLook { shadow: false, ..look(osc, 0.08, [236, 236, 226], BLACK, 0.0, false, Anim::Typewriter, 1.0, centre) }),
+        ("rs_circus", "Circus", "ROLL UP!", look(lemon, 0.12, [230, 40, 40], [255, 210, 0], 0.14, false, Anim::Bounce, 0.5, centre)),
+        ("rs_clean_simple", "Clean and Simple", one, TitleLook { outline_size: 0.0, ..look(osc, 0.08, WHITE, BLACK, 0.0, false, Anim::Fade, 0.6, centre) }),
+        ("rs_clean_simple_heading_lt", "Clean and Simple Heading Lower Third", "HEADING\nA line under it", TitleLook { sub_size: 0.55, ..plain_lt(lower_left) }),
+        ("rs_clean_simple_lt", "Clean and Simple Lower Third", two, plain_lt(lower_left)),
+        ("rs_colorful_split", "Colorful Split", "SPLIT\nCOLOURS", look(pop, 0.1, [255, 90, 60], [40, 200, 255], 0.12, false, Anim::Pop, 0.35, centre)),
+        ("rs_comic_title", "Comic Title", "KA-POW!", look(pop, 0.15, [255, 225, 50], [20, 20, 24], 0.16, false, Anim::ZoomSlam, 0.3, centre)),
+        // Fusion titles D-F
+        ("rs_dark_box", "Dark Box Text", one, look(os, 0.07, WHITE, [16, 16, 20], 0.32, true, Anim::Fade, 0.4, centre)),
+        ("rs_dark_box_lt", "Dark Box Text Lower Third", two, lt(WHITE, [16, 16, 20], Anim::Fade, lower_left)),
+        ("rs_deep", "Deep", one, TitleLook { shadow_size: 4.0, shadow_blur: 0.0, shadow_dark: 0.85, shadow_angle: 45.0, ..look(pop, 0.12, WHITE, BLACK, 0.0, false, Anim::Fade, 0.5, centre) }),
+        ("rs_digital_glitch", "Digital Glitch", "SYSTEM ERROR", look(lemon, 0.09, [80, 245, 255], [200, 20, 140], 0.08, false, Anim::GlitchIn, 0.5, centre)),
+        ("rs_digital_glitch_lt", "Digital Glitch Lower Third", two, TitleLook { sub_size: 0.6, ..look(lemon, 0.05, [80, 245, 255], [200, 20, 140], 0.08, false, Anim::GlitchIn, 0.45, lower_left) }),
+        ("rs_digital_glitch_right", "Digital Glitch Right Side", two, TitleLook { sub_size: 0.6, ..look(lemon, 0.05, [80, 245, 255], [200, 20, 140], 0.08, false, Anim::GlitchIn, 0.45, lower_right) }),
+        ("rs_draw_on_2_lines_lt", "Draw On 2 Lines Lower Third", two, TitleLook { sub_size: 0.62, ..look(os, 0.05, WHITE, BLACK, 0.06, false, Anim::Typewriter, 0.9, lower_left) }),
+        ("rs_draw_on_corners", "Draw On Corners 1 Line", one, look(os, 0.06, WHITE, [255, 122, 26], 0.3, true, Anim::Typewriter, 0.8, centre)),
+        ("rs_drop_in", "Drop In", one, TitleLook { impact: Some(Impact { from_above: true, travel: 0.35, secs: 0.65, bounce: 0.6 }), ..with_keys(look(pop, 0.1, WHITE, BLACK, 0.08, false, Anim::None, 0.4, centre), impact_keys(true, 0.35, 0.65, 0.6)) }),
+        ("rs_drop_in_lt", "Drop In Lower Third", two, TitleLook { impact: Some(Impact { from_above: true, travel: 0.2, secs: 0.55, bounce: 0.5 }), ..with_keys(lt(WHITE, [42, 114, 224], Anim::None, lower_left), impact_keys(true, 0.2, 0.55, 0.5)) }),
+        ("rs_elegant_shadow", "Elegant Shadow", "An evening of\nGood Games", TitleLook { shadow_size: 3.0, shadow_blur: 0.15, shadow_dark: 0.7, sub_size: 0.5, ..look(osc, 0.08, [250, 244, 230], BLACK, 0.0, false, Anim::Fade, 0.9, centre) }),
+        ("rs_fade_on", "Fade On", one, look(os, 0.08, WHITE, BLACK, 0.06, false, Anim::Fade, 0.9, centre)),
+        ("rs_fade_on_lt", "Fade On Lower Third", two, TitleLook { anim_secs: 0.9, ..plain_lt(lower_left) }),
+        ("rs_fade_on_right", "Fade On Right Side", two, TitleLook { anim_secs: 0.9, ..plain_lt(lower_right) }),
+        ("rs_flip_over", "Flip Over", one, with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, -0.06, 1.0), 0.45))),
+        ("rs_flip_over_lt", "Flip Over Lower Third", two, with_keys(lt(WHITE, [30, 34, 46], Anim::None, lower_left), ease_in_keys(from(0.0, -0.04, 1.0), 0.45))),
+        ("rs_flip_up", "Flip Up", one, with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.06, 1.0), 0.45))),
+        ("rs_flip_up_lt", "Flip Up Lower Third", two, with_keys(lt(WHITE, [30, 34, 46], Anim::None, lower_left), ease_in_keys(from(0.0, 0.04, 1.0), 0.45))),
+        // Fusion titles G-L
+        ("rs_glass", "Glass", "CRYSTAL\nclear as glass", TitleLook { card: Some(CardStyle { badge: String::new(), card_colour: [230, 240, 255], card_opacity: 0.22, border_opacity: 0.5, ..CardStyle::default() }), ..look(os, 0.05, WHITE, BLACK, 0.0, false, Anim::Fade, 0.5, lower_left) }),
+        ("rs_glossy_blue", "Glossy Blue", one, look(pop, 0.1, [130, 205, 255], [10, 40, 120], 0.12, false, Anim::Pop, 0.35, centre)),
+        ("rs_gradient_background", "Gradient Background", one, look(pop, 0.07, WHITE, [120, 60, 220], 0.32, true, Anim::Fade, 0.5, centre)),
+        ("rs_gradient_outline", "Gradient Outline", one, look(pop, 0.1, WHITE, [255, 80, 160], 0.14, false, Anim::Fade, 0.5, centre)),
+        ("rs_headline", "Headline", "BIG NEWS TODAY", look(pop, 0.1, WHITE, BLACK, 0.08, false, Anim::SlideDown, 0.4, top)),
+        ("rs_horizontal_line_reveal", "Horizontal Line Reveal", one, with_keys(look(osc, 0.08, WHITE, BLACK, 0.05, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, 0.03, 1.0), 0.6))),
+        ("rs_horizontal_slide", "Horizontal Slide", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), ease_in_keys(from(-0.3, 0.0, 1.0), 0.6))),
+        ("rs_ink_bleed", "Ink Bleed", "written in ink", TitleLook { shadow_colour: [20, 20, 40], shadow_blur: 0.15, shadow_size: 0.5, ..look(osc, 0.09, [24, 24, 36], [240, 236, 226], 0.0, false, Anim::Fade, 1.4, centre) }),
+        ("rs_jitter", "Jitter", "SHAKY!", with_keys(look(pop, 0.11, WHITE, BLACK, 0.1, false, Anim::None, 0.4, centre), jitter_keys(0.8))),
+        ("rs_jitter_lt", "Jitter Lower Third", two, with_keys(lt(WHITE, [230, 0, 18], Anim::None, lower_left), jitter_keys(0.6))),
+        ("rs_lava_lamp", "Lava Lamp", "GROOVY", look(pop, 0.12, [255, 120, 40], [180, 20, 80], 0.14, false, Anim::Pop, 0.8, centre)),
+        ("rs_letterbox_text", "Letterbox Text", "LONDON, 1999", TitleLook { shadow: false, ..look(lemon, 0.035, WHITE, BLACK, 0.0, false, Anim::Fade, 0.8, ([0.5, 0.93], 2)) }),
+        ("rs_lift", "Lift", one, with_keys(look(os, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, 0.05, 1.0), 0.6))),
+        ("rs_lift_lt", "Lift Lower Third", two, with_keys(plain_lt(lower_left), ease_in_keys(from(0.0, 0.04, 1.0), 0.6))),
+        ("rs_long_shadow", "Long Shadow", "LONG SHADOW", TitleLook { shadow_size: 4.0, shadow_blur: 0.0, shadow_dark: 0.9, shadow_angle: 45.0, shadow_colour: [40, 20, 80], ..look(pop, 0.11, [255, 214, 48], BLACK, 0.0, false, Anim::Pop, 0.35, centre) }),
+        ("rs_long_title", "Long Title", "A much longer title that runs across the screen", look(os, 0.05, WHITE, BLACK, 0.07, false, Anim::Fade, 0.5, centre)),
+        ("rs_long_title_lt", "Long Title Lower Third", "A much longer lower third title\nand its second line", plain_lt(lower_left)),
+        // Fusion titles M-R
+        ("rs_metallic_steel", "Metallic Steel", "STEEL", TitleLook { shadow_colour: [10, 12, 16], ..look(lemon, 0.13, [205, 210, 220], [60, 64, 72], 0.1, false, Anim::ZoomSlam, 0.35, centre) }),
+        ("rs_neon_flicker", "Neon Flicker", "OPEN ALL NIGHT", TitleLook { shadow_colour: [255, 60, 200], shadow_size: 0.0, shadow_blur: 0.15, shadow_dark: 0.9, ..look(lemon, 0.09, [255, 120, 220], WHITE, 0.04, false, Anim::GlitchIn, 0.7, centre) }),
+        ("rs_outline_offset", "Outline Offset", "OFFSET", TitleLook { shadow_colour: [40, 220, 255], shadow_blur: 0.0, shadow_dark: 1.0, shadow_size: 1.6, ..look(pop, 0.12, WHITE, [255, 60, 60], 0.08, false, Anim::Pop, 0.35, centre) }),
+        ("rs_outline_repeat", "Outline Repeat", "REPEAT", TitleLook { shadow_colour: [255, 214, 48], shadow_blur: 0.0, shadow_dark: 1.0, shadow_size: 3.0, ..look(pop, 0.12, [20, 20, 30], WHITE, 0.1, false, Anim::Pop, 0.35, centre) }),
+        ("rs_pow", "Pow!!", "POW!!", look(pop, 0.18, [255, 230, 50], [220, 20, 30], 0.16, false, Anim::ZoomSlam, 0.25, centre)),
+        ("rs_rainbow", "Rainbow", "RAINBOW", TitleLook { shadow_colour: [120, 60, 255], shadow_blur: 0.0, shadow_dark: 1.0, shadow_size: 1.4, ..look(pop, 0.12, [255, 90, 90], [255, 214, 48], 0.08, false, Anim::Bounce, 0.5, centre) }),
+        ("rs_random_write_on", "Random Write On", one, look(osc, 0.08, WHITE, BLACK, 0.05, false, Anim::Typewriter, 0.9, centre)),
+        ("rs_random_write_on_lt", "Random Write On Lower Third", two, TitleLook { anim: Anim::Typewriter, anim_secs: 0.9, ..plain_lt(lower_left) }),
+        ("rs_retro_chrome", "Retro Chrome", "RETRO", TitleLook { shadow_colour: [60, 0, 100], shadow_blur: 0.0, shadow_dark: 1.0, shadow_size: 2.0, ..look(lemon_i, 0.14, [230, 236, 255], [255, 60, 180], 0.08, false, Anim::CrashZoom, 0.4, centre) }),
+        ("rs_ribbon_text", "Ribbon Text", "AWARD WINNER", look(lemon, 0.06, WHITE, [200, 20, 40], 0.34, true, Anim::SlideLeft, 0.4, centre)),
+        ("rs_rise_fade", "Rise Fade", one, with_keys(look(osc, 0.08, WHITE, BLACK, 0.05, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, 0.08, 1.0), 0.9))),
+        ("rs_rolling_text", "Rolling Text", "one word at a time", look(pop, 0.08, WHITE, BLACK, 0.08, false, Anim::Words, 1.0, centre)),
+        ("rs_rotate_in_out", "Rotate In and Out", one, look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::CrashZoom, 0.4, centre)),
+        ("rs_rotating_3d", "Rotating 3D Text", "3D TEXT", with_keys(look(lemon, 0.11, WHITE, [40, 40, 60], 0.1, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.0, 2.2), 0.6))),
+        // Fusion titles S
+        ("rs_salmon", "Salmon", one, look(pop, 0.1, [250, 128, 114], WHITE, 0.1, false, Anim::Pop, 0.35, centre)),
+        ("rs_scale_up", "Scale Up", one, with_keys(look(pop, 0.1, WHITE, BLACK, 0.08, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.0, 0.3), 0.5))),
+        ("rs_scale_up_lt", "Scale Up Lower Third", two, with_keys(lt(WHITE, [42, 114, 224], Anim::None, lower_left), ease_in_keys(from(0.0, 0.0, 0.85), 0.4))),
+        ("rs_sign_off", "Sign Off", "Thanks for watching", look(osc, 0.045, WHITE, BLACK, 0.05, false, Anim::Fade, 0.8, ([0.94, 0.9], 3))),
+        ("rs_simple_box_1", "Simple Box 1 Line Lower Third", one, lt(WHITE, [30, 34, 46], Anim::SlideLeft, lower_left)),
+        ("rs_simple_box_2", "Simple Box 2 Lines Lower Third", two, lt(WHITE, [30, 34, 46], Anim::SlideLeft, lower_left)),
+        ("rs_simple_box_thin", "Simple Box Thin 1 Line Lower Third", one, TitleLook { size: 0.04, outline_size: 0.2, ..lt(WHITE, [30, 34, 46], Anim::SlideLeft, lower_left) }),
+        ("rs_simple_two_lines", "Simple Two Lines", two, TitleLook { sub_size: 0.6, ..look(os, 0.08, WHITE, BLACK, 0.06, false, Anim::Fade, 0.5, centre) }),
+        ("rs_simple_underline_lt", "Simple Underline Lower Third", two, TitleLook { card: Some(CardStyle { badge: String::new(), card_opacity: 0.0, border_opacity: 0.0, ..CardStyle::default() }), ..plain_lt(lower_left) }),
+        ("rs_slide_center_line", "Slide From Center Line", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, 0.04, 1.0), 0.5))),
+        ("rs_slide_in_down", "Slide In and Down", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), ease_in_keys(from(0.0, -0.12, 1.0), 0.6))),
+        ("rs_slide_in_scroll", "Slide In and Scroll", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.5, centre), {
+            let mut k = ease_in_keys(from(-0.4, 0.0, 1.0), 0.5);
+            k.push(TitleKey { at: 6.0, shift: [0.08, 0.0], ..TitleKey::default() });
+            k
+        })),
+        ("rs_slide_in_scroll_lt", "Slide In and Scroll Lower Third", two, with_keys(plain_lt(lower_left), {
+            let mut k = ease_in_keys(from(-0.3, 0.0, 1.0), 0.5);
+            k.push(TitleKey { at: 6.0, shift: [0.05, 0.0], ..TitleKey::default() });
+            k
+        })),
+        ("rs_slime", "Slime", "SLIMED!", look(pop, 0.14, [120, 230, 60], [30, 90, 20], 0.14, false, Anim::Bounce, 0.5, centre)),
+        ("rs_space", "Space", "S P A C E", with_keys(TitleLook { shadow: false, ..look(lemon, 0.08, WHITE, BLACK, 0.0, false, Anim::None, 0.4, centre) }, drift_keys(1.15, 6.0))),
+        ("rs_speed", "Speed", "FAST!", with_keys(look(lemon_i, 0.12, WHITE, BLACK, 0.08, false, Anim::None, 0.3, centre), ease_in_keys(from(-0.8, 0.0, 1.0), 0.3))),
+        ("rs_spin_twist", "Spin Twist Drift", one, with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), {
+            let mut k = ease_in_keys(from(0.0, 0.0, 0.2), 0.5);
+            k.push(TitleKey { at: 6.0, zoom: 1.08, ..TitleKey::default() });
+            k
+        })),
+        ("rs_split_heading", "Split Heading", "SPLIT\nheading", TitleLook { sub_size: 0.5, ..look(lemon, 0.1, WHITE, [255, 122, 26], 0.08, false, Anim::SlideUp, 0.45, centre) }),
+        ("rs_square_reveal", "Square Reveal", one, with_keys(look(pop, 0.07, BLACK, WHITE, 0.35, true, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.0, 0.5), 0.45))),
+        ("rs_statement", "Statement", "THIS CHANGES\nEVERYTHING", TitleLook { sub_size: 1.0, ..look(pop, 0.11, WHITE, BLACK, 0.08, false, Anim::ZoomSlam, 0.3, centre) }),
+        ("rs_stretch_zoom", "Stretch Zoom", one, with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.0, 2.0), 0.35))),
+        ("rs_summer", "Summer", "SUMMER", look(pop, 0.13, [255, 200, 60], [255, 100, 40], 0.12, false, Anim::Bounce, 0.5, centre)),
+        ("rs_sunrise", "Sunrise", "SUNRISE", TitleLook { shadow_colour: [255, 120, 40], shadow_blur: 0.15, shadow_dark: 0.7, ..with_keys(look(osc, 0.1, [255, 190, 110], BLACK, 0.0, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.1, 1.0), 1.2)) }),
+        ("rs_superhero", "Superhero", "HERO", TitleLook { shadow_size: 3.0, shadow_blur: 0.0, shadow_dark: 0.9, ..look(lemon, 0.16, [210, 30, 30], [255, 214, 48], 0.1, false, Anim::ZoomSlam, 0.3, centre) }),
+        ("rs_superhero_movie", "Superhero Movie", "THE RETURN", with_keys(look(lemon, 0.12, [200, 205, 215], [30, 34, 46], 0.08, false, Anim::None, 0.4, centre), drift_keys(0.88, 6.0))),
+        // Fusion titles T-Z
+        ("rs_tangerine", "Tangerine", one, look(pop, 0.1, [255, 140, 0], WHITE, 0.1, false, Anim::Pop, 0.35, centre)),
+        ("rs_tasteful", "Tasteful", "simple and quiet", TitleLook { shadow: false, ..look(osc, 0.055, [240, 236, 228], BLACK, 0.0, false, Anim::Fade, 1.0, centre) }),
+        ("rs_text_box", "Text Box", "A note in a box", look(os, 0.05, BLACK, WHITE, 0.35, true, Anim::Fade, 0.4, centre)),
+        ("rs_text_box_swipe", "Text Box Swipe In", "A note in a box", look(os, 0.05, BLACK, WHITE, 0.35, true, Anim::SlideLeft, 0.4, centre)),
+        ("rs_text_box_swipe_lt", "Text Box Swipe In Lower Third", two, lt(BLACK, WHITE, Anim::SlideLeft, lower_left)),
+        ("rs_text_fly_thru", "Text Fly Thru", "FLY THROUGH", with_keys(look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.0, 4.0), 0.5))),
+        ("rs_text_over_shape", "Text Over Shape", one, look(pop, 0.07, WHITE, [255, 122, 26], 0.4, true, Anim::Pop, 0.3, centre)),
+        ("rs_text_over_shape_lt", "Text Over Shape Lower Third", two, lt(WHITE, [255, 122, 26], Anim::Pop, lower_left)),
+        ("rs_text_ripple", "Text Ripple", "ripple through the words", look(osc, 0.08, WHITE, BLACK, 0.06, false, Anim::Words, 0.9, centre)),
+        ("rs_three_line_drop", "Three Line Drop", "ONE\nTWO\nTHREE", TitleLook { sub_size: 1.0, impact: Some(Impact { from_above: true, travel: 0.3, secs: 0.6, bounce: 0.5 }), ..with_keys(look(pop, 0.08, WHITE, BLACK, 0.08, false, Anim::None, 0.4, centre), impact_keys(true, 0.3, 0.6, 0.5)) }),
+        ("rs_title_dramatic_mood", "Title Dramatic Mood", "THE LAST LEVEL", TitleLook { shadow_blur: 0.15, ..with_keys(look(osc, 0.09, [230, 230, 236], BLACK, 0.0, false, Anim::None, 0.4, centre), drift_keys(1.12, 6.0)) }),
+        ("rs_two_line_slide", "Two Line Slide", two, TitleLook { sub_size: 0.6, ..look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::SlideLeft, 0.45, centre) }),
+        ("rs_vertical_reveal", "Vertical Reveal", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, 0.1, 1.0), 0.55))),
+        ("rs_vertical_reveal_lt", "Vertical Reveal Lower Third", two, with_keys(plain_lt(lower_left), ease_in_keys(from(0.0, 0.06, 1.0), 0.5))),
+        ("rs_vertical_slide", "Vertical Slide", one, with_keys(look(lemon, 0.08, WHITE, BLACK, 0.06, false, Anim::None, 0.4, centre), ease_in_keys(from(0.0, -0.1, 1.0), 0.55))),
+        ("rs_vertical_slide_lt", "Vertical Slide Lower Third", two, with_keys(plain_lt(lower_left), ease_in_keys(from(0.0, -0.06, 1.0), 0.5))),
+        ("rs_victory", "Victory", "VICTORY!", look(lemon, 0.14, [255, 215, 0], [120, 60, 0], 0.12, false, Anim::ZoomSlam, 0.3, centre)),
+        ("rs_volcano", "Volcano", "ERUPTION", TitleLook { shadow_colour: [255, 90, 0], shadow_blur: 0.15, shadow_dark: 0.8, ..look(pop, 0.13, [255, 80, 0], [80, 0, 0], 0.12, false, Anim::ZoomSlam, 0.3, centre) }),
+        ("rs_zipper", "Zipper", "ZIP!", with_keys(look(lemon_i, 0.11, WHITE, BLACK, 0.08, false, Anim::None, 0.3, centre), ease_in_keys(from(0.6, 0.0, 1.0), 0.3))),
+        // Animated
+        ("rs_lollipop", "Lollipop", "LOLLIPOP", look(pop, 0.12, [255, 90, 160], WHITE, 0.16, false, Anim::Bounce, 0.6, centre)),
+        ("rs_anim_rotate", "Rotate", one, look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::CrashZoom, 0.45, centre)),
+        ("rs_anim_slide_in", "Slide In", one, look(lemon, 0.09, WHITE, BLACK, 0.06, false, Anim::SlideLeft, 0.45, centre)),
+        ("rs_anim_statement", "Statement (Animated)", "SAY IT\nLOUD", TitleLook { sub_size: 1.0, ..look(pop, 0.11, WHITE, BLACK, 0.08, false, Anim::Words, 0.8, centre) }),
+        ("rs_word_highlight", "Word Highlight", "every word lights up", TitleLook { highlight: Some([255, 214, 48]), word_starts: vec![0.0, 0.5, 1.0, 1.5], ..look(pop, 0.07, WHITE, BLACK, 0.1, false, Anim::Fade, 0.3, ([0.5, 0.8], 5)) }),
+    ]
 }
 
 pub const DEFAULT_SECS: f64 = 4.0;
@@ -1355,6 +1590,28 @@ pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_titles_are_presets_with_unique_ids_and_settle_in_place() {
+        let all = presets();
+        for (i, p) in all.iter().enumerate() {
+            assert!(all[i + 1..].iter().all(|q| q.0 != p.0), "{} twice", p.0);
+        }
+        let rs = resolve_presets();
+        assert!(rs.len() >= 100, "{}", rs.len());
+        for (id, name, text, look) in rs {
+            assert!(id.starts_with("rs_") && !name.is_empty() && !text.is_empty());
+            assert_eq!(preset(id).map(|p| p.1), Some(look.clone()), "{id} is findable");
+            // Moving titles start hidden or away and end at rest, except the
+            // ones that keep drifting or scrolling on purpose.
+            if let Some(last) = look.keys.last() {
+                let drifts = ["rs_scroll", "rs_space", "rs_superhero_movie", "rs_title_dramatic_mood", "rs_slide_in_scroll", "rs_slide_in_scroll_lt", "rs_spin_twist"].contains(&id);
+                if !drifts {
+                    assert!((last.zoom - 1.0).abs() < 1e-3 && last.shift[0].abs() < 1e-3 && last.shift[1].abs() < 1e-3 && (last.opacity - 1.0).abs() < 1e-3, "{id} ends at {last:?}");
+                }
+            }
+        }
+    }
 
     fn s(x: f64) -> Time {
         Time::from_secs(x)

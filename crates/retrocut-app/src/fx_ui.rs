@@ -48,6 +48,41 @@ pub struct State {
     hover: Option<(&'static str, f64)>,
     /// The effect being tried on the selected clip in the viewer.
     pub trying: Option<&'static str>,
+    /// Starred effects (video and sound ids), shown first.
+    favs: Vec<String>,
+    /// One row per effect instead of tiles.
+    list: bool,
+    /// Video effects, sound effects or generators.
+    tab: FxTab,
+}
+
+/// The library's tabs, like Resolve's Effects panel.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FxTab {
+    #[default]
+    Video,
+    Audio,
+    Generators,
+}
+
+fn favs_path() -> std::path::PathBuf {
+    retrocut_media::background::cache_dir().join("fx-favourites.json")
+}
+
+fn load_favs() -> Vec<String> {
+    std::fs::read(favs_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Star or unstar `kind`, and keep the list on disk.
+pub(crate) fn toggle_fav(favs: &mut Vec<String>, kind: &str) {
+    if let Some(i) = favs.iter().position(|f| f == kind) {
+        favs.remove(i);
+    } else {
+        favs.push(kind.to_string());
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(favs) {
+        let _ = std::fs::write(favs_path(), json);
+    }
 }
 
 fn defaults_path() -> std::path::PathBuf {
@@ -96,6 +131,9 @@ impl Default for State {
             preset_name: String::new(),
             hover: None,
             trying: None,
+            favs: load_favs(),
+            list: false,
+            tab: FxTab::default(),
         }
     }
 }
@@ -264,8 +302,38 @@ impl App {
             let tex = ui.ctx().load_texture(format!("fx-{kind}"), image, egui::TextureOptions::LINEAR);
             self.fx.previews.insert(kind, tex);
         }
+        // Video / Audio / Generators, and tiles or a list.
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            for (tab, label, tip) in [
+                (FxTab::Video, "Video", "Effects for pictures"),
+                (FxTab::Audio, "Audio", "Sound effects (Reverb, Echo, Pitch...) for sound clips"),
+                (FxTab::Generators, "Generators", "Backgrounds, patterns and test bars to put on the timeline"),
+            ] {
+                ui.selectable_value(&mut self.fx.tab, tab, label).on_hover_text(tip);
+            }
+            if self.fx.tab != FxTab::Generators {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    ui.selectable_value(&mut self.fx.list, true, "☰").on_hover_text("List: one row per effect");
+                    ui.selectable_value(&mut self.fx.list, false, "▦").on_hover_text("Tiles with a preview");
+                });
+            }
+        });
+        match self.fx.tab {
+            FxTab::Video => {}
+            FxTab::Audio => {
+                self.fx.hover = None;
+                return self.audio_fx_browser(ui);
+            }
+            FxTab::Generators => {
+                self.fx.hover = None;
+                return self.backgrounds_browser(ui);
+            }
+        }
         let mut apply: Option<&'static str> = None;
         let mut hovered: Option<&'static str> = None;
+        let mut star: Option<&'static str> = None;
         // The FX layer tile: dragged (with its response) or double-clicked.
         let mut layer: Option<Option<egui::Response>> = None;
         let width = ui.available_width();
@@ -301,14 +369,56 @@ impl App {
                         resp.on_hover_text("FX layer\nNo picture of its own: its effects change everything on the tracks below it.\nDrag onto a track above the main one, or double-click to put one at the playhead");
                     }
                 }
-                for group in GROUPS {
-                    let list: Vec<&(&str, &str, &str, &str)> = EFFECTS.iter().filter(|e| e.2 == group && matches(e)).collect();
+                let favs = self.fx.favs.clone();
+                let is_fav = |k: &str| favs.iter().any(|f| f == k);
+                let searching = !query.is_empty();
+                let mut sections: Vec<(&str, Vec<&(&str, &str, &str, &str)>)> =
+                    vec![("★ Favourites", EFFECTS.iter().filter(|e| is_fav(e.0) && matches(e)).collect())];
+                sections.extend(GROUPS.iter().map(|g| (*g, EFFECTS.iter().filter(|e| e.2 == *g && matches(e)).collect())));
+                for (group, list) in sections {
                     if list.is_empty() {
                         continue;
                     }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(group).color(TEXT).strong());
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
+                    // Groups fold up; while searching they are all open.
+                    let header = egui::CollapsingHeader::new(egui::RichText::new(format!("{group}  ({})", list.len())).color(TEXT).strong())
+                        .id_salt(("fx-group", group))
+                        .default_open(true);
+                    let header = if searching { header.open(Some(true)) } else { header };
+                    header.show(ui, |ui| {
+                    if self.fx.list {
+                        for (kind, name, _, hint) in &list {
+                            let id = egui::Id::new(("fx-row", kind));
+                            let row_w = ui.available_width();
+                            let row = ui.dnd_drag_source(id, Dragged(kind.to_string()), |ui| {
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), Sense::click_and_drag());
+                                let p = ui.painter();
+                                if resp.hovered() {
+                                    p.rect_filled(rect, 3.0, BG2);
+                                }
+                                let thumb = Rect::from_min_size(rect.min + Vec2::new(2.0, 2.0), Vec2::new(39.0, 22.0));
+                                if let Some(tex) = self.fx.previews.get(*kind) {
+                                    p.image(tex.id(), thumb, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                                let text = p.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(rect.right() - 24.0, rect.bottom())));
+                                text.text(Pos2::new(thumb.right() + 6.0, rect.center().y), Align2::LEFT_CENTER, *name, FontId::proportional(11.5), TEXT);
+                                let star_rect = Rect::from_center_size(Pos2::new(rect.right() - 12.0, rect.center().y), Vec2::splat(20.0));
+                                let lit = is_fav(kind);
+                                p.text(star_rect.center(), Align2::CENTER_CENTER, if lit { "★" } else { "☆" }, FontId::proportional(13.0), if lit { Color32::from_rgb(255, 205, 60) } else { DIM });
+                                (resp, star_rect)
+                            });
+                            let (resp, star_rect) = row.inner;
+                            if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| star_rect.contains(p)) {
+                                star = Some(kind);
+                            } else if resp.double_clicked() {
+                                apply = Some(kind);
+                            }
+                            if row.response.hovered() {
+                                hovered = Some(kind);
+                            }
+                            row.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click. ☆ stars it"));
+                        }
+                    } else {
                     for row in list.chunks(cols) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
@@ -325,6 +435,9 @@ impl App {
                                     let edge = if resp.hovered() { accent() } else { Color32::from_gray(70) };
                                     p.rect_stroke(thumb, 3.0, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
                                     p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
+                                    if is_fav(kind) {
+                                        p.text(thumb.right_top() + Vec2::new(-4.0, 3.0), Align2::RIGHT_TOP, "★", FontId::proportional(12.0), Color32::from_rgb(255, 205, 60));
+                                    }
                                     resp
                                 });
                                 if tile.inner.double_clicked() {
@@ -333,16 +446,27 @@ impl App {
                                 if tile.response.hovered() {
                                     hovered = Some(kind);
                                 }
-                                tile.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click"));
+                                tile.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click. Right-click to star it"))
+                                    .context_menu(|ui| {
+                                        if ui.button(if is_fav(kind) { "☆ Remove from favourites" } else { "★ Add to favourites" }).clicked() {
+                                            star = Some(kind);
+                                            ui.close_menu();
+                                        }
+                                    });
                             }
                         });
                         ui.add_space(2.0);
                     }
+                    }
+                    });
                 }
                 ui.add_space(8.0);
                 ui.add(egui::Label::new(egui::RichText::new("Stabilization and effect keyframes are in the selected clip’s Effects inspector.").color(DIM).small()).wrap());
             });
         });
+        if let Some(kind) = star {
+            toggle_fav(&mut self.fx.favs, kind);
+        }
         // Rest on an effect for a moment: the viewer shows the selected clip with it.
         let now = ui.input(|i| i.time);
         match (hovered, self.fx.hover) {

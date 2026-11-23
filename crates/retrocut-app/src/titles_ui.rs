@@ -343,8 +343,24 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
                 let cols = (((width - 16.0 + 8.0) / 138.0).floor() as usize).max(1);
-                let all = titles::presets();
-                for row in all.chunks(cols) {
+                // Search, then AntonCut's own titles and Resolve's in groups that fold.
+                let search_id = egui::Id::new("title-search");
+                let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
+                ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search titles").desired_width(f32::INFINITY));
+                ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
+                let q = search.to_lowercase();
+                let all: Vec<_> = titles::presets().into_iter().filter(|p| q.is_empty() || p.1.to_lowercase().contains(&q) || p.2.to_lowercase().contains(&q)).collect();
+                let (resolve, own): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| p.0.starts_with("rs_"));
+                for (group, list) in [("AntonCut titles", own), ("Resolve titles", resolve)] {
+                if list.is_empty() {
+                    continue;
+                }
+                let header = egui::CollapsingHeader::new(egui::RichText::new(format!("{group}  ({})", list.len())).color(TEXT).strong())
+                    .id_salt(("title-group", group))
+                    .default_open(group == "AntonCut titles");
+                let header = if q.is_empty() { header } else { header.open(Some(true)) };
+                header.show(ui, |ui| {
+                for row in list.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                         for (id, name, text, look) in row {
@@ -397,6 +413,8 @@ impl App {
                         }
                     });
                     ui.add_space(2.0);
+                }
+                });
                 }
             });
         });
