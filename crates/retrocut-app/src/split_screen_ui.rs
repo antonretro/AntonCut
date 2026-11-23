@@ -110,3 +110,33 @@ impl App {
         }
     }
 }
+
+/// The picture size of a clip's footage (storyline or overlay row).
+pub(crate) fn picture_size(project: &Project, clip: ClipId) -> Option<(u32, u32)> {
+    let tl = &project.timeline;
+    let media = tl.clip(clip).map(|c| c.media).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media))?;
+    project.media(media).filter(|m| m.has_video).map(|m| (m.width.max(1), m.height.max(1)))
+}
+
+impl App {
+    /// Right-click > Speed & Footage > 3DS screens > a layout.
+    pub(crate) fn make_three_ds(&mut self, clicked: ClipId, layout: retrocut_core::three_ds::Layout) {
+        let Some(pic) = picture_size(&self.project, clicked) else {
+            self.status = "That clip has no picture.".into();
+            return;
+        };
+        if retrocut_core::three_ds::screens(pic).is_none() {
+            self.status = format!("This recording ({}×{}) isn't a two-screen 3DS one (both screens stacked, 400×480, or side by side, 720×240, any size).", pic.0, pic.1);
+            return;
+        }
+        let f = self.project.format();
+        let frame = (f.width, f.height);
+        let name = retrocut_core::three_ds::Layout::ALL.iter().find(|(l, ..)| *l == layout).map_or("", |x| x.1);
+        if let Some(copy) = self.edit(&format!("3DS: {name}"), |t| t.three_ds_layout(clicked, pic, frame, layout)) {
+            self.status = match copy {
+                Some(_) => format!("3DS: {name}. The bottom screen is a copy on the row above (sound off); both can be moved on the Motion page."),
+                None => format!("3DS: {name}."),
+            };
+        }
+    }
+}

@@ -34,6 +34,7 @@ pub mod bring;
 pub mod transitions;
 pub mod sponsor;
 pub mod thumbnail;
+pub mod three_ds;
 pub mod upload;
 
 pub use captions::{CaptionAnim, CaptionOptions, CaptionRules, CaptionStyle, CustomLook, Word};

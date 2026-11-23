@@ -122,6 +122,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("three_ds_layout", "Show a two-screen 3DS recording (both screens stacked, 400x480, or side by side, 720x240, any size) in a layout: stacked (top over bottom, as big as fits), top (top screen only, zoomed) or side (top left, bottom right, same height). When the bottom screen needs a place of its own it is a copy of the clip (same moment, sound off) on the row above; choosing again replaces it. One undo step.", &["clip_id:number", "layout:string"]),
     ("sponsors", "The saved sponsors (name, read, logo, link, description line, lower third), saved once and put into any video with add_sponsor_block.", &[]),
     ("save_sponsor", "Save a sponsor for every video (replaces one with the same name; fields left out are kept): name, read (what is said; it goes into the script), logo (picture path), link, line (for the description), lower (the lower third's words; default the name over the link).", &["name:string", "read?:string", "logo?:string", "link?:string", "line?:string", "lower?:string"]),
     ("add_sponsor_block", "Put a saved sponsor into this video as its own section \"Sponsor: Name\" at the section edge nearest `at` (seconds): a placeholder as long as the read, a chapter marker, the logo in the top right corner and the lower third. What comes after moves later; nothing is cut. Its read goes into the script before the next section's heading, its link and line into the upload text if empty.", &["name:string", "at:number"]),
@@ -2465,6 +2466,18 @@ impl Server {
                     { "type": "text", "text": said },
                     { "type": "image", "data": base64(&png), "mimeType": "image/png" },
                 ]))
+            }
+            "three_ds_layout" => {
+                let clip = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let layout = retrocut_core::three_ds::Layout::from_name(&string(a, "layout")?).ok_or("layout is stacked, top or side")?;
+                let pic = crate::split_screen_ui::picture_size(&self.project, clip).ok_or("no clip with a picture by that id")?;
+                if retrocut_core::three_ds::screens(pic).is_none() {
+                    return Err(format!("this recording ({}x{}) isn't a two-screen 3DS one", pic.0, pic.1));
+                }
+                let f = self.project.format();
+                let frame = (f.width, f.height);
+                let copy = self.edit(|t| t.three_ds_layout(clip, pic, frame, layout))?;
+                self.changed(json!({ "layout": format!("{layout:?}"), "bottom_screen_copy": copy }).to_string())
             }
             "sponsors" => text(json!(crate::sponsor_ui::load())),
             "save_sponsor" => {
