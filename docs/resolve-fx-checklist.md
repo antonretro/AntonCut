@@ -288,3 +288,24 @@ track: 3-band EQ and compressor; loudness target for the export.
 | Reverb | — | 🔨 |
 | Soft Clipper | — | 🔨 |
 | Stereo Fixer, Stereo Width | — | 🔨 |
+- 🔨 Proxy switch like Resolve's: Disable all / Prefer editing copies / Prefer originals (today: Fast = copies)
+
+## Titles
+AntonCut already has its own title presets (impact titles, Count Down,
+Typewriter Note, Comic Pop, Quote Card, Like & Bell, Spoiler Warning,
+Minimal Credit, the three lower-third cards...) and the animations Fade,
+Pop, Slide up / down / left, Typewriter, Bounce, Zoom slam, Glitch in,
+Crash zoom, Count Down and Word by word. Each Resolve title below becomes an
+AntonCut title preset (a look plus an animation), all editable, none baked.
+
+| Resolve group | Titles | |
+|---|---|---|
+| Titles | Left / Middle / Right Lower Third, MultiText, Scroll, Text, Text+ | 🔨 (Scroll and MultiText are new kinds) |
+| Fusion Titles A-C | Background Reveal (+ Lower Third), Barrel, Black Border, Blue Prints, Call Out, Callout Modern Lines, Callout Title Left / Right, Candy, Center Reveal, Chalk, Circus, Clean and Simple (+ Heading Lower Third, + Lower Third), Colorful Split, Comic Title | 🔨 |
+| Fusion Titles D-F | Dark Box Text (+ Lower Third), Deep, Digital Glitch (+ Lower Third, + Right Side), Draw On 2 Lines Lower Third, Draw On Corners 1 Line, Drop In (+ Lower Third), Elegant Shadow, Fade On (+ Lower Third, + Right Side), Flip Over (+ Lower Third), Flip Up (+ Lower Third) | 🔨 |
+| Fusion Titles G-L | Glass, Glossy Blue, Gradient Background, Gradient Outline, Headline, Horizontal Line Reveal, Horizontal Slide, Ink Bleed, Jitter (+ Lower Third), Lava Lamp, Letterbox Text, Lift (+ Lower Third), Long Shadow, Long Title (+ Lower Third) | 🔨 |
+| Fusion Titles M-R | Metallic Steel, Neon Flicker, Outline Offset, Outline Repeat, Pow!!, Rainbow, Random Write On (+ Lower Third), Retro Chrome, Ribbon Text, Rise Fade, Rolling Text, Rotate In and Out, Rotating 3D Text | 🔨 |
+| Fusion Titles S | Salmon, Scale Up (+ Lower Third), Sign Off, Simple Box 1 Line / 2 Lines / Thin 1 Line Lower Third, Simple Two Lines, Simple Underline Lower Third, Slide From Center Line, Slide In and Down, Slide In and Scroll (+ Lower Third), Slime, Space, Speed, Spin Twist Drift, Split Heading, Square Reveal, Statement, Stretch Zoom, Summer, Sunrise, Superhero, Superhero Movie | 🔨 |
+| Fusion Titles T-Z | Tangerine, Tasteful, Text Box, Text Box Swipe In (+ Lower Third), Text Fly Thru, Text Over Shape (+ Lower Third), Text Ripple, Three Line Drop, Title Dramatic Mood, Two Line Slide, Vertical Reveal (+ Lower Third), Vertical Slide (+ Lower Third), Victory, Volcano, Zipper | 🔨 |
+| Animated | Lollipop, Rotate, Slide In, Statement, Word Highlight | 🟡 Word Highlight = AntonCut's caption word highlight |
+| Subtitles | Subtitle; Black on White Background / Rounded, Black on Yellow Shear, Blue on Pink Background, Grey on Yellow Background, Grey with Shadow, Simple Green / White / Yellow, White on Blue Shear, White on Grey Background, White on Purple / Red Rounded, White on Red Shear, White with Shadow / Solid Shadow, Yellow with Shadow / Solid Shadow | 🟡 AntonCut's 20 caption styles cover most; the shear and rounded ones to add |
