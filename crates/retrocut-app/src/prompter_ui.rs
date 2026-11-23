@@ -50,7 +50,10 @@ const LONGEST: f64 = 25.0;
 const CHEER: f32 = 0.9;
 
 /// The keys while reading, as shown on screen.
-const KEYS: &str = "While reading:   → or Space next line   ← back a line   E change a line   Del remove it   Esc finish";
+const KEYS: &str = "While reading:   → or Space next line   ← back a line   E change a line   Del remove it   + − text size   Esc Esc finish";
+
+/// Seconds the "press Esc again" note waits for the second press.
+const ESC_AGAIN: f32 = 2.5;
 
 const PRAISE: [&str; 8] = ["Nice!", "Got it!", "Smooth.", "Perfect.", "Nailed it!", "Lovely.", "Great read!", "Yes!"];
 const AGAIN: [&str; 3] = ["Almost! Say that line again.", "Not quite. Have another go.", "Take a breath, then try it again."];
@@ -73,6 +76,15 @@ enum Ear {
 pub(crate) struct Prompting {
     p: Prompter,
     stage: Stage,
+    /// Every line still to record, before a section is picked.
+    all: Vec<retrocut_core::prompter::Line>,
+    /// The script's headings in order, for "Start at".
+    headings: Vec<String>,
+    /// The heading picked to start at, and whether to read only that section.
+    pick: usize,
+    only: bool,
+    /// When Esc was pressed once while reading (a second press finishes).
+    esc_at: Option<Instant>,
     /// Lines left out because they are already in the recordings.
     skipped_recorded: usize,
     /// Microphone level before recording starts (a scratch recording).
@@ -136,9 +148,21 @@ fn pop(t: f32) -> f32 {
 impl Prompting {
     fn new(p: Prompter, skipped_recorded: usize) -> Self {
         let preview = RecordingSession::start(std::env::temp_dir().join("AntonCut-prompter-level.wav")).ok();
+        let all = p.lines.clone();
+        let mut headings: Vec<String> = Vec::new();
+        for l in &all {
+            if headings.last() != Some(&l.heading) && !headings.contains(&l.heading) {
+                headings.push(l.heading.clone());
+            }
+        }
         Self {
             p,
             stage: Stage::Ready,
+            all,
+            headings,
+            pick: 0,
+            only: false,
+            esc_at: None,
             skipped_recorded,
             preview,
             rec: None,
@@ -403,6 +427,7 @@ impl App {
                 Stage::Ready => {
                     let (start, cancel) = self.prompter_ready(ui, rect, &mut pr);
                     if start || keys.0 {
+                        pr.apply_pick();
                         if let Some(p) = pr.preview.take() {
                             let _ = p.finish();
                         }
@@ -455,7 +480,33 @@ impl App {
                     if keys.5 {
                         pr.remove(now);
                     }
+                    // Text size, live: + and − (or =).
+                    if pr.editing.is_none() {
+                        let (bigger, smaller) = ui.input_mut(|i| {
+                            let b = i.consume_key(egui::Modifiers::NONE, Key::Plus) || i.consume_key(egui::Modifiers::NONE, Key::Equals) || i.consume_key(egui::Modifiers::SHIFT, Key::Equals);
+                            (b, i.consume_key(egui::Modifiers::NONE, Key::Minus))
+                        });
+                        if bigger {
+                            self.vo.text_size = (self.vo.text_size + 2.0).min(44.0);
+                        }
+                        if smaller {
+                            self.vo.text_size = (self.vo.text_size - 2.0).max(14.0);
+                        }
+                    }
+                    // Esc twice to finish, so one stray press doesn't end the take.
+                    let mut esc_finish = false;
+                    if keys.1 {
+                        if pr.esc_at.is_some_and(|t| t.elapsed().as_secs_f32() < ESC_AGAIN) {
+                            esc_finish = true;
+                        } else {
+                            pr.esc_at = Some(Instant::now());
+                        }
+                    }
                     let finish = self.prompter_reading(ui, rect, &mut pr);
+                    if let Some(t) = pr.esc_at.filter(|t| t.elapsed().as_secs_f32() < ESC_AGAIN) {
+                        let a = 1.0 - (t.elapsed().as_secs_f32() / ESC_AGAIN).powi(3);
+                        ui.painter().text(Pos2::new(rect.center().x, rect.min.y + 80.0), Align2::CENTER_CENTER, "Press Esc again to finish", FontId::proportional(18.0), WARN.gamma_multiply(a));
+                    }
                     // Note when each line comes on screen: that is what
                     // finds the takes and places the markers later.
                     if !pr.p.finished() && pr.shown.last().map(|s| s.0) != Some(pr.p.at) {
@@ -463,7 +514,7 @@ impl App {
                         pr.shown.push((pr.p.at, t));
                     }
                     let all_done = pr.p.finished() && pr.cheer.is_none_or(|c| c.0.elapsed().as_secs_f32() > CHEER * 1.5);
-                    if finish || keys.1 || all_done {
+                    if finish || esc_finish || all_done {
                         if let Some(rec) = pr.rec.take() {
                             match rec.finish() {
                                 Ok(wav) => pr.wav = Some(wav),
@@ -510,7 +561,7 @@ impl App {
     /// whether the listener is ready. Returns (start, cancel).
     fn prompter_ready(&mut self, ui: &mut egui::Ui, rect: Rect, pr: &mut Prompting) -> (bool, bool) {
         let level = pr.preview.as_ref().map_or(0.0, |r| r.peak_level());
-        let card = Rect::from_center_size(rect.center(), Vec2::new(560.0, 430.0));
+        let card = Rect::from_center_size(rect.center(), Vec2::new(560.0, 500.0));
         ui.painter().rect_filled(card, 10.0, BG1);
         let mut start = false;
         let mut cancel = false;
@@ -520,8 +571,26 @@ impl App {
         ui.add_space(6.0);
         ui.add(egui::Label::new(egui::RichText::new("Your script, one line at a time, big. Say a line as many times as you like, then press → for the next one. Afterwards the last take of each line is highlighted for you to keep, and the retakes are easy to cut.").size(14.0).color(DIM)).wrap());
         ui.add_space(14.0);
-        let n = pr.p.lines.len();
-        let words: usize = pr.p.lines.iter().map(|l| l.text.split_whitespace().count()).sum();
+        // Where to start, and whether to read just that section.
+        if pr.headings.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Start at").color(TEXT));
+                let name = |h: &str| if h.is_empty() { "Start of the script".to_string() } else { h.to_string() };
+                egui::ComboBox::from_id_salt("prompter-start").width(300.0).selected_text(name(pr.picked())).show_ui(ui, |ui| {
+                    for (i, h) in pr.headings.clone().iter().enumerate() {
+                        let n = pr.all.iter().filter(|l| &l.heading == h).count();
+                        ui.selectable_value(&mut pr.pick, i, format!("{}   ({n})", name(h)));
+                    }
+                });
+            });
+            ui.checkbox(&mut pr.only, "Only this section").on_hover_text("Stop at the end of this section. The recording goes at the start of its section on the timeline.");
+            ui.add_space(6.0);
+        }
+        let h = pr.picked().to_string();
+        let first = pr.all.iter().position(|l| l.heading == h).unwrap_or(0);
+        let reading: Vec<&retrocut_core::prompter::Line> = pr.all[first..].iter().filter(|l| !pr.only || l.heading == h).collect();
+        let n = reading.len();
+        let words: usize = reading.iter().map(|l| l.text.split_whitespace().count()).sum();
         ui.label(egui::RichText::new(format!("{n} sentences · about {} min", ((words as f32 / 160.0).ceil() as u32).max(1))).size(15.0).color(TEXT));
         if pr.skipped_recorded > 0 {
             ui.label(egui::RichText::new(format!("{} lines already in your recordings are left out.", pr.skipped_recorded)).color(DIM));
@@ -762,6 +831,14 @@ impl App {
             self.dirty = true;
         }
         let Some(wav) = pr.wav.clone() else { return };
+        // Started at a section: the recording goes at the start of that
+        // section on the timeline (wherever the playhead was).
+        let first_heading = pr.p.lines.first().map(|l| l.heading.clone()).unwrap_or_default();
+        if !first_heading.is_empty() {
+            if let Some(span) = retrocut_core::voice_drop::section_for(&self.project.timeline, &first_heading).and_then(|g| self.project.timeline.group_span(g)) {
+                self.playhead = span.start;
+            }
+        }
         // Where the recording will start on the timeline (see place_voice_recording).
         let at = self.playhead;
         let start = if self.project.timeline.span_at(at).is_some() { at } else { self.project.timeline.duration() };
@@ -816,6 +893,19 @@ impl App {
 }
 
 impl Prompting {
+    /// The heading picked to start at ("" for none).
+    fn picked(&self) -> &str {
+        self.headings.get(self.pick).map_or("", |h| h.as_str())
+    }
+
+    /// The lines to read: from the picked section on, or only that section.
+    fn apply_pick(&mut self) {
+        let h = self.picked().to_string();
+        let first = self.all.iter().position(|l| l.heading == h).unwrap_or(0);
+        self.p.lines = self.all[first..].iter().filter(|l| !self.only || l.heading == h).cloned().collect();
+        self.p.at = 0;
+    }
+
     fn skip(&mut self, now: f64) {
         self.p.skip(now);
         self.moved();
