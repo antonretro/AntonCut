@@ -1905,3 +1905,11 @@ mod tests {
         assert_eq!(names.len(), CaptionStyle::ALL.len());
     }
 }
+
+/// One title on its own, starting at 0:00: the subtitle script that draws
+/// just it (for rendering a title to a see-through clip, e.g. for Resolve).
+pub fn title_script(project: &Project, title: &crate::titles::Title, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> String {
+    let head = ass_look(&[], project.captions.look(), project.captions.height_from_bottom(), project.captions.anim, size, Time::ZERO);
+    let head = head.replacen("\n\n[Events]", &format!("\n{}\n[Events]", crate::titles::ASS_STYLES.trim_end()), 1);
+    head + &crate::titles::ass_events(&[(Time::ZERO, title)], size, font)
+}

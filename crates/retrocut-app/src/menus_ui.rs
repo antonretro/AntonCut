@@ -156,6 +156,14 @@ impl App {
                 ui.close_menu();
                 self.export_timeline_dialog();
             }
+            if ui
+                .button("Send to DaVinci Resolve…")
+                .on_hover_text("A folder with the timeline for Resolve (File > Import > Timeline), every title as a see-through clip, and the captions")
+                .clicked()
+            {
+                ui.close_menu();
+                self.send_to_resolve_dialog();
+            }
             if ui.button("Find missing files").on_hover_text("Search this PC for footage that was moved, and link it back").clicked() {
                 ui.close_menu();
                 self.start_relink(ctx);

@@ -44,12 +44,151 @@ fn parse_fcp_time(s: &str) -> Time {
     Time::from_secs(s.parse::<f64>().unwrap_or(0.0))
 }
 
+/// Extra things for an FCPXML export: see-through clips made from titles
+/// (laid above everything else), and media left out (made-up backgrounds,
+/// FX layers) that become gaps.
+#[derive(Clone, Debug, Default)]
+pub struct FcpExtras {
+    pub overlays: Vec<FcpOverlay>,
+    pub skip: std::collections::HashSet<MediaId>,
+}
+
+/// A rendered clip laid over the timeline at `start`.
+#[derive(Clone, Debug)]
+pub struct FcpOverlay {
+    pub path: PathBuf,
+    pub name: String,
+    pub start: Time,
+    pub duration: Time,
+}
+
 /// Export `project` to Final Cut Pro XML 1.10 (`.fcpxml`), compatible with
 /// DaVinci Resolve `ImportTimelineFromFile`.
 pub fn export_fcpxml(project: &Project) -> String {
+    export_fcpxml_with(project, &FcpExtras::default())
+}
+
+fn file_uri(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.replace(' ', "%20").replace('#', "%23");
+    format!("file:///{}", s.trim_start_matches('/'))
+}
+
+fn num(v: f32) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" || s.is_empty() { "0".into() } else { s }
+}
+
+/// The FCPXML `adjust-*` elements for a clip's motion and sound, in the
+/// order the format wants them. `origin` is the clip's local time at its
+/// start (keyframe times count from it); `frame` is the project size.
+fn fcp_adjusts(
+    motion: &retrocut_core::motion::Motion,
+    sound: &retrocut_core::Sound,
+    origin: Time,
+    len: Time,
+    video: bool,
+    audio: bool,
+    frame: (u32, u32),
+    t: &dyn Fn(Time) -> String,
+    pad: &str,
+) -> String {
+    use retrocut_core::motion::{Ease, Transform};
+    let mut out = String::new();
+    let (w, h) = (frame.0.max(1) as f32, frame.1.max(1) as f32);
+    // FCPXML: 100 units = the frame's height, y up; rotation anticlockwise.
+    let pos = |tr: &Transform| format!("{} {}", num(tr.pos[0] * w / h * 100.0), num(-tr.pos[1] * 100.0));
+    let scale = |tr: &Transform| format!("{} {}", num(tr.scale), num(tr.scale * tr.stretch));
+    let interp = |e: &Ease| match e {
+        Ease::Linear | Ease::Hold => "linear",
+        Ease::EaseIn => "easeIn",
+        Ease::EaseOut => "easeOut",
+        _ => "ease",
+    };
+    if video && !motion.is_identity() {
+        let b = motion.base;
+        let first = motion.keys.first().map(|k| k.value).unwrap_or(b);
+        let crop = first.crop;
+        if crop.iter().any(|c| c.abs() > 1e-4) {
+            out += &format!(
+                "{pad}<adjust-crop mode=\"trim\">\n{pad}  <trim-rect left=\"{}\" top=\"{}\" right=\"{}\" bottom=\"{}\"/>\n{pad}</adjust-crop>\n",
+                num(crop[0] * w / h * 100.0),
+                num(crop[1] * 100.0),
+                num(crop[2] * w / h * 100.0),
+                num(crop[3] * 100.0)
+            );
+        }
+        if motion.keys.is_empty() {
+            out += &format!("{pad}<adjust-transform position=\"{}\" scale=\"{}\" rotation=\"{}\"/>\n", pos(&b), scale(&b), num(-b.rotation));
+            if (b.opacity - 1.0).abs() > 1e-3 {
+                out += &format!("{pad}<adjust-blend amount=\"{}\"/>\n", num(b.opacity));
+            }
+        } else {
+            let keys = &motion.keys;
+            let param = |name: &str, v: &dyn Fn(&Transform) -> String| {
+                let mut s = format!("{pad}  <param name=\"{name}\">\n{pad}    <keyframeAnimation>\n");
+                for k in keys {
+                    s += &format!("{pad}      <keyframe time=\"{}\" value=\"{}\" interp=\"{}\"/>\n", t(origin + k.at), v(&k.value), interp(&k.ease));
+                }
+                s + &format!("{pad}    </keyframeAnimation>\n{pad}  </param>\n")
+            };
+            out += &format!("{pad}<adjust-transform position=\"{}\" scale=\"{}\" rotation=\"{}\">\n", pos(&first), scale(&first), num(-first.rotation));
+            out += &param("position", &pos);
+            out += &param("scale", &scale);
+            if keys.iter().any(|k| k.value.rotation.abs() > 1e-3) {
+                out += &param("rotation", &|tr: &Transform| num(-tr.rotation));
+            }
+            out += &format!("{pad}</adjust-transform>\n");
+            if keys.iter().any(|k| (k.value.opacity - 1.0).abs() > 1e-3) {
+                out += &format!("{pad}<adjust-blend amount=\"{}\">\n", num(first.opacity));
+                out += &param("amount", &|tr: &Transform| num(tr.opacity));
+                out += &format!("{pad}</adjust-blend>\n");
+            }
+        }
+    }
+    if audio && !sound.is_neutral() {
+        let db = if sound.mute { -96.0 } else { sound.gain_db.clamp(-60.0, 12.0) };
+        let fades = sound.fade_in > 0.0 || sound.fade_out > 0.0;
+        if fades {
+            out += &format!("{pad}<adjust-volume amount=\"{}dB\">\n{pad}  <param name=\"amount\">\n", num(db));
+            if sound.fade_in > 0.0 {
+                out += &format!("{pad}    <fadeIn type=\"easeIn\" duration=\"{}\"/>\n", t(Time::from_secs(sound.fade_in as f64).min(len)));
+            }
+            if sound.fade_out > 0.0 {
+                out += &format!("{pad}    <fadeOut type=\"easeOut\" duration=\"{}\"/>\n", t(Time::from_secs(sound.fade_out as f64).min(len)));
+            }
+            out += &format!("{pad}  </param>\n{pad}</adjust-volume>\n");
+        } else if db.abs() > 0.01 {
+            out += &format!("{pad}<adjust-volume amount=\"{}dB\"/>\n", num(db));
+        }
+    }
+    out
+}
+
+/// A constant speed change as an FCPXML time map (`origin` = clip start).
+fn fcp_time_map(speed: f64, origin: Time, len: Time, t: &dyn Fn(Time) -> String, pad: &str) -> String {
+    if (speed - 1.0).abs() < 1e-3 || speed <= 0.0 {
+        return String::new();
+    }
+    format!(
+        "{pad}<timeMap>\n{pad}  <timept time=\"{}\" value=\"{}\" interp=\"linear\"/>\n{pad}  <timept time=\"{}\" value=\"{}\" interp=\"linear\"/>\n{pad}</timeMap>\n",
+        t(origin),
+        t(origin),
+        t(origin + len),
+        t(origin + Time::from_secs(len.secs() * speed)),
+    )
+}
+
+/// [`export_fcpxml`] with rendered overlays and skipped media.
+pub fn export_fcpxml_with(project: &Project, extras: &FcpExtras) -> String {
     let fmt = project.format();
     let fps_num = fmt.fps_num.max(1);
     let fps_den = fmt.fps_den.max(1);
+    let frame = (fmt.width, fmt.height);
+    let t = |x: Time| fcp_time(x.max(Time::ZERO), fps_num, fps_den);
+    let tl = &project.timeline;
+    let speed_of = |fx: Option<&Vec<retrocut_core::effects::Effect>>| fx.and_then(|l| l.iter().find(|e| e.on && e.kind == "speed")).map_or(1.0, |e| e.amount.abs() as f64);
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<!DOCTYPE fcpxml>\n");
@@ -63,74 +202,118 @@ pub fn export_fcpxml(project: &Project) -> String {
         fmt.height
     ));
     let mut asset_ids = HashMap::new();
-    for (idx, m) in project.media.iter().enumerate() {
-        let rid = format!("r{}", idx + 2);
+    let mut next = 2;
+    for m in &project.media {
+        if extras.skip.contains(&m.id) {
+            continue;
+        }
+        let rid = format!("r{next}");
+        next += 1;
         asset_ids.insert(m.id, rid.clone());
-        let uri = format!("file:///{}", m.path.to_string_lossy().replace('\\', "/"));
         out.push_str(&format!(
-            "    <asset id=\"{rid}\" name=\"{}\" src=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\"/>\n",
+            "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"{}\" hasAudio=\"{}\"{}>\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
             xml_escape(&m.name),
-            xml_escape(&uri),
-            fcp_time(m.duration, fps_num, fps_den),
-            if m.has_video { 1 } else { 0 },
-            if m.has_audio { 1 } else { 0 }
+            if m.still { "0s".to_string() } else { t(m.duration) },
+            u8::from(m.has_video),
+            u8::from(m.has_audio),
+            if m.has_video { " format=\"r1\"" } else { "" },
+            xml_escape(&file_uri(&m.path)),
         ));
+    }
+    let mut overlay_ids = Vec::new();
+    for o in &extras.overlays {
+        let rid = format!("r{next}");
+        next += 1;
+        out.push_str(&format!(
+            "    <asset id=\"{rid}\" name=\"{}\" start=\"0s\" duration=\"{}\" hasVideo=\"1\" hasAudio=\"0\" format=\"r1\">\n      <media-rep kind=\"original-media\" src=\"{}\"/>\n    </asset>\n",
+            xml_escape(&o.name),
+            t(o.duration),
+            xml_escape(&file_uri(&o.path)),
+        ));
+        overlay_ids.push(rid);
     }
     out.push_str("  </resources>\n");
     out.push_str("  <library>\n");
     out.push_str(&format!("    <event name=\"{}\">\n", xml_escape(&project.name)));
     out.push_str(&format!("      <project name=\"{}\">\n", xml_escape(&project.name)));
-    out.push_str(&format!(
-        "        <sequence format=\"r1\" duration=\"{}\" tcStart=\"0s\" tcFormat=\"NDF\">\n",
-        fcp_time(project.timeline.duration(), fps_num, fps_den)
-    ));
+    out.push_str(&format!("        <sequence format=\"r1\" duration=\"{}\" tcStart=\"0s\" tcFormat=\"NDF\">\n", t(tl.duration())));
     out.push_str("          <spine>\n");
-    for span in project.timeline.spans() {
-        let clip = &project.timeline.clips[span.index];
-        let rid = asset_ids.get(&clip.media).map(String::as_str).unwrap_or("r2");
-        let attached: Vec<_> = project.timeline.connected.iter().filter(|c| c.anchor == clip.id).collect();
-        let markers_here: Vec<_> = project
-            .timeline
-            .markers
+    // Overlays go one row above the highest picture row.
+    let top_lane = tl.connected.iter().map(|c| c.lane).max().unwrap_or(0).max(0) + 1;
+    let spans = tl.spans();
+    for span in &spans {
+        let clip = &tl.clips[span.index];
+        let media = project.media(clip.media);
+        let real = asset_ids.get(&clip.media);
+        let len = span.end - span.start;
+        // Local time at the clip's start: its source in point (0 for a gap).
+        let origin = if real.is_some() { clip.source_in } else { Time::ZERO };
+        let attached: Vec<_> = tl.connected.iter().filter(|c| c.anchor == clip.id).collect();
+        let markers_here: Vec<_> = tl.markers.iter().filter(|m| m.at >= span.start && m.at < span.end).collect();
+        let overlays_here: Vec<(usize, &FcpOverlay)> = extras
+            .overlays
             .iter()
-            .filter(|m| m.at >= span.start && m.at < span.end)
+            .enumerate()
+            .filter(|(_, o)| o.start >= span.start && (o.start < span.end || (span.index + 1 == spans.len() && o.start <= span.end)))
             .collect();
-        let has_children = !attached.is_empty() || !markers_here.is_empty();
-        out.push_str(&format!(
-            "            <asset-clip ref=\"{rid}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\"{}>\n",
-            xml_escape(&clip.name),
-            fcp_time(span.start, fps_num, fps_den),
-            fcp_time(clip.source_in, fps_num, fps_den),
-            fcp_time(clip.duration, fps_num, fps_den),
-            if has_children { "" } else { "/" }
-        ));
-        if has_children {
-            for con in attached {
-                let crid = asset_ids.get(&con.media).map(String::as_str).unwrap_or("r2");
-                out.push_str(&format!(
-                    "              <asset-clip ref=\"{crid}\" lane=\"{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\"/>\n",
-                    con.lane,
-                    xml_escape(&con.name),
-                    fcp_time(clip.source_in + con.offset, fps_num, fps_den),
-                    fcp_time(con.source_in, fps_num, fps_den),
-                    fcp_time(con.duration, fps_num, fps_den)
-                ));
-            }
-            for mk in markers_here {
-                out.push_str(&format!(
-                    "              <marker start=\"{}\" duration=\"1/{fps_num}s\" value=\"{}\"/>\n",
-                    fcp_time(clip.source_in + (mk.at - span.start), fps_num, fps_den),
-                    xml_escape(&mk.name)
-                ));
-            }
-            out.push_str("            </asset-clip>\n");
+        let pad = "              ";
+        let mut body = String::new();
+        if let Some(_) = real {
+            let speed = speed_of(Some(&clip.effects));
+            body += &fcp_time_map(speed, origin, len, &t, pad);
+            body += &fcp_adjusts(&clip.motion, &clip.sound, origin, len, media.is_some_and(|m| m.has_video), media.is_some_and(|m| m.has_audio), frame, &t, pad);
         }
-        if let Some(tr) = project.timeline.transitions.iter().find(|t| t.after == clip.id) {
+        for con in attached {
+            let Some(crid) = asset_ids.get(&con.media) else { continue };
+            let cm = project.media(con.media);
+            let speed = speed_of(Some(&con.effects));
+            let inner = fcp_time_map(speed, con.source_in, con.duration, &t, "                ")
+                + &fcp_adjusts(&con.motion, &con.sound, con.source_in, con.duration, cm.is_some_and(|m| m.has_video), cm.is_some_and(|m| m.has_audio), frame, &t, "                ");
+            body += &format!(
+                "{pad}<asset-clip ref=\"{crid}\" lane=\"{}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\"{}",
+                con.lane,
+                xml_escape(&con.name),
+                t(origin + con.offset),
+                t(con.source_in),
+                t(con.duration),
+                if inner.is_empty() { "/>\n".to_string() } else { format!(">\n{inner}{pad}</asset-clip>\n") }
+            );
+        }
+        for (i, o) in overlays_here {
+            body += &format!(
+                "{pad}<asset-clip ref=\"{}\" lane=\"{top_lane}\" name=\"{}\" offset=\"{}\" start=\"0s\" duration=\"{}\"/>\n",
+                overlay_ids[i],
+                xml_escape(&o.name),
+                t(origin + (o.start - span.start)),
+                t(o.duration)
+            );
+        }
+        for mk in markers_here {
+            body += &format!("{pad}<marker start=\"{}\" duration=\"1/{fps_num}s\" value=\"{}\"/>\n", t(origin + (mk.at - span.start)), xml_escape(&mk.name));
+        }
+        match real {
+            Some(rid) => out.push_str(&format!(
+                "            <asset-clip ref=\"{rid}\" name=\"{}\" offset=\"{}\" start=\"{}\" duration=\"{}\"{}",
+                xml_escape(&clip.name),
+                t(span.start),
+                t(clip.source_in),
+                t(len),
+                if body.is_empty() { "/>\n".to_string() } else { format!(">\n{body}            </asset-clip>\n") }
+            )),
+            None => out.push_str(&format!(
+                "            <gap name=\"{}\" offset=\"{}\" start=\"0s\" duration=\"{}\"{}",
+                xml_escape(&clip.name),
+                t(span.start),
+                t(len),
+                if body.is_empty() { "/>\n".to_string() } else { format!(">\n{body}            </gap>\n") }
+            )),
+        }
+        if let Some(tr) = tl.transitions.iter().find(|x| x.after == clip.id) {
             out.push_str(&format!(
                 "            <transition name=\"{}\" offset=\"{}\" duration=\"{}\"/>\n",
                 xml_escape(&tr.kind),
-                fcp_time(span.end - Time::from_secs(tr.duration.secs() * 0.5), fps_num, fps_den),
-                fcp_time(tr.duration, fps_num, fps_den)
+                t(span.end - Time::from_secs(tr.duration.secs() * 0.5)),
+                t(tr.duration)
             ));
         }
     }
@@ -173,6 +356,12 @@ pub fn import_fcpxml(xml: &str, probe: Probe) -> Result<Project, String> {
     let mut assets: HashMap<String, (PathBuf, String, Time)> = HashMap::new();
     let mut media_ids: HashMap<String, MediaId> = HashMap::new();
     let mut pending_transitions: Vec<(retrocut_core::ClipId, String, Time)> = Vec::new();
+    // FCPXML 1.9+ keeps an asset's file in a <media-rep> inside it.
+    let mut last_asset: Option<String> = None;
+    let file_path = |src: &str| {
+        let s = src.strip_prefix("file:///").or_else(|| src.strip_prefix("file://")).unwrap_or(src);
+        PathBuf::from(s.replace("%20", " ").replace("%23", "#"))
+    };
 
     for raw in xml.split('<') {
         let tag = raw.trim();
@@ -184,10 +373,16 @@ pub fn import_fcpxml(xml: &str, probe: Probe) -> Result<Project, String> {
             if let Some(id) = attr(tag, "id") {
                 let name = attr(tag, "name").unwrap_or_else(|| id.clone());
                 let src = attr(tag, "src").unwrap_or_default();
-                let path_str = src.strip_prefix("file:///").or_else(|| src.strip_prefix("file://")).unwrap_or(&src);
-                let path = PathBuf::from(path_str);
+                let path = file_path(&src);
                 let dur = attr(tag, "duration").map(|d| parse_fcp_time(&d)).unwrap_or(Time::from_secs(60.0));
+                last_asset = Some(id.clone());
                 assets.insert(id, (path, name, dur));
+            }
+        } else if tag.starts_with("media-rep ") {
+            if let (Some(id), Some(src)) = (&last_asset, attr(tag, "src")) {
+                if let Some(a) = assets.get_mut(id) {
+                    a.0 = file_path(&src);
+                }
             }
         } else if tag.starts_with("asset-clip ") && attr(tag, "lane").is_none() {
             let rid = attr(tag, "ref").unwrap_or_default();

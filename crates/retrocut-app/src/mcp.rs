@@ -117,6 +117,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
     ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
     ("edit_caption", "Fix the words of one caption line (index from list_captions).", &["index:number", "text:string"]),
+    ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
@@ -2302,6 +2303,12 @@ impl Server {
                 let line = lines.get(id(a, "index")? as usize).ok_or("no caption line with that index")?;
                 retrocut_core::captions::retext(&mut self.project, line, &string(a, "text")?)?;
                 self.changed("Caption changed")
+            }
+            "send_to_resolve" => {
+                let parent = PathBuf::from(string(a, "folder")?);
+                let parent = std::fs::canonicalize(&parent).map(|p| PathBuf::from(p.to_string_lossy().trim_start_matches(r"\\?\").to_string())).unwrap_or(parent);
+                let sent = crate::resolve_send::send(&self.project, &parent, |_, _| {})?;
+                text(json!({ "folder": sent.folder, "timeline": sent.timeline, "titles": sent.titles, "not_carried": sent.notes }))
             }
             "export_subtitles" => {
                 let out = PathBuf::from(string(a, "path")?);

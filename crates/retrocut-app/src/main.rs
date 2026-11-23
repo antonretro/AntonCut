@@ -66,6 +66,7 @@ mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
 mod clean_ui;
+mod resolve_send;
 mod dynamic_ui;
 mod packs_ui;
 mod shorts_ui;
@@ -430,6 +431,7 @@ struct App {
     shots: shot_search_ui::State,
     packs: packs_ui::State,
     cleaned: clean_ui::State,
+    resolve_send: Option<resolve_send::Running>,
     /// Other AntonCut programs: one window per project, AI edits live.
     inst: instances::Hub,
     /// Made by `App::new` alone, with no window: no splash, tune or
@@ -653,6 +655,7 @@ impl App {
             shots: Default::default(),
             packs: Default::default(),
             cleaned: Default::default(),
+            resolve_send: None,
             inst: Default::default(),
             windowless: true,
         }
@@ -2143,6 +2146,7 @@ impl App {
         self.collect_imports();
         self.collect_proxies();
         self.collect_cleaned();
+        self.collect_resolve_send(ctx);
         self.poll_broll_fill();
         // Auto Top 10: the next section waiting for footage.
         self.next_queued_fill(ctx);
