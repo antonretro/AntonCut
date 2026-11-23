@@ -378,6 +378,8 @@ struct App {
     viewer_fullscreen: bool,
     /// Show where YouTube's player controls (or the Shorts buttons) sit over the video.
     yt_guide: bool,
+    /// The TikTok (1) or Reels (2) guide over the picture, 0 for none (see `viewer_ui.rs`).
+    phone_guide: u8,
     confirm_close: bool,
     /// File > Close Project asked for: shows the save prompt before going back to Home.
     confirm_close_project: bool,
@@ -631,6 +633,7 @@ impl App {
         viewer_scale: ViewerScale::Fit,
         viewer_fullscreen: false,
         yt_guide: false,
+        phone_guide: 0,
         confirm_close: false,
         confirm_close_project: false,
         allow_close: false,

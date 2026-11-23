@@ -32,6 +32,7 @@ pub mod shorts;
 pub mod beats;
 pub mod bring;
 pub mod transitions;
+pub mod platforms;
 pub mod sponsor;
 pub mod thumbnail;
 pub mod three_ds;

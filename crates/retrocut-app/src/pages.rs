@@ -50,6 +50,8 @@ pub struct State {
     cancel: Arc<AtomicBool>,
     progress: f32,
     confirm_export: bool,
+    /// The export running is "Export for all three": copy it for TikTok and Reels when done.
+    all_three: bool,
     export_started: Option<Instant>,
     result: Option<Result<Report, String>>,
     // Footage that has gone missing, and the search for it.
@@ -140,6 +142,7 @@ impl State {
             cancel: Arc::new(AtomicBool::new(false)),
             progress: 0.0,
             confirm_export: false,
+            all_three: false,
             export_started: None,
             result: None,
             missing: Vec::new(),
@@ -254,6 +257,15 @@ impl App {
         if let Some(result) = finished {
             self.x.export_rx = None;
             self.x.export_thread = None;
+            let all_three = std::mem::take(&mut self.x.all_three);
+            if let (true, Ok(r)) = (all_three, &result) {
+                self.status = match copy_for_platforms(&r.path) {
+                    Ok(names) => format!("Exported for Shorts, TikTok and Reels (1080×1920, captions burned in, −14 LUFS): {}", names.join(", ")),
+                    Err(e) => format!("Exported {} but couldn't make the TikTok and Reels copies: {e}", r.path.display()),
+                };
+                self.x.result = Some(result);
+                return;
+            }
             self.status = match &result {
                 Ok(r) => format!("Exported and checked {}", r.path.display()),
                 Err(why) if why == "cancelled" => "Export cancelled. Nothing was left behind.".into(),
@@ -811,20 +823,47 @@ Double-click: add 5 s from here to the end of the storyline", h.path.display()))
         let mut proj = self.project.clone();
         proj.timeline.titles.retain(|t| !self.title_hidden(t.id));
         proj.timeline.trim_to_export_end();
+        self.x.all_three = false;
         if self.x.seamless_loop {
             let loop_secs = self.x.loop_secs as f64;
             if proj.timeline.apply_preroll_loop(loop_secs).is_err() {
                 let _ = proj.timeline.append_seamless_loop_tail(retrocut_core::Time::from_secs(loop_secs));
             }
         }
+        let out = PathBuf::from(&self.x.out);
+        self.run_export(ctx, &proj, out);
+    }
+
+    /// "Export for Shorts, TikTok & Reels": one 1080×1920 file with the
+    /// captions burned in and the sound at −14 LUFS, then the same file
+    /// copied under each platform's name ("<project> - Shorts.mp4",
+    /// " - TikTok.mp4", " - Reels.mp4") in the export folder. No watermark:
+    /// the app never adds one.
+    fn start_export_all_three(&mut self, ctx: &egui::Context) {
+        self.stop_playback();
+        let mut proj = self.project.clone();
+        proj.timeline.titles.retain(|t| !self.title_hidden(t.id));
+        let proj = phone_project(&proj);
+        let dir = Path::new(self.x.out.trim())
+            .parent()
+            .filter(|d| d.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf))
+            .unwrap_or_else(std::env::temp_dir);
+        let out = phone_file(&dir, &self.project.name);
+        self.run_export(ctx, &proj, out);
+        self.x.all_three = true;
+    }
+
+    fn run_export(&mut self, ctx: &egui::Context, proj: &retrocut_core::Project, out: PathBuf) {
         let f = proj.format();
         let job = ExportJob {
-            plan: retrocut_playback::plan(&proj),
+            plan: retrocut_playback::plan(proj),
             size: (f.width, f.height),
             backdrop: proj.backdrop.clone(),
-            captions: retrocut_core::captions::script(&proj, (f.width, f.height), &crate::fonts::ass_info),
+            captions: retrocut_core::captions::script(proj, (f.width, f.height), &crate::fonts::ass_info),
             overlay_from: retrocut_core::Time::ZERO,
-            out: PathBuf::from(&self.x.out),
+            out,
             encoder: self.x.encoder,
         };
         let (tx, rx) = channel();
@@ -1224,6 +1263,32 @@ Double-click: add 5 s from here to the end of the storyline", h.path.display()))
                     if ui.add_enabled(ready, button).on_disabled_hover_text("Put a clip on the timeline first").clicked() {
                         self.x.confirm_export = true;
                     }
+                    ui.add_space(6.0);
+                    let all = egui::Button::new("Export for Shorts, TikTok & Reels").min_size(Vec2::new(180.0, 26.0));
+                    let stem = platform_stem(&self.project.name);
+                    let tip = format!(
+                        "One clean 1080×1920 video, captions burned in, sound at −14 LUFS, no watermark, saved three times in the export folder:\n{stem} - Shorts.mp4\n{stem} - TikTok.mp4\n{stem} - Reels.mp4\nA 16:9 project is fitted into the tall frame."
+                    );
+                    if ui.add_enabled(ready, all).on_hover_text(tip).clicked() {
+                        self.start_export_all_three(ctx);
+                    }
+                    let too_long = retrocut_core::platforms::too_long_for(length.secs());
+                    if !too_long.is_empty() {
+                        ui.label(egui::RichText::new(format!("Too long for {}", too_long.join(", "))).small().color(crate::theme::WARN));
+                    }
+                    egui::CollapsingHeader::new(egui::RichText::new("What each app takes").small().color(DIM)).id_salt("platform_limits").show(ui, |ui| {
+                        egui::Grid::new("platforms").num_columns(4).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
+                            for p in retrocut_core::platforms::PLATFORMS.iter() {
+                                ui.label(egui::RichText::new(p.name).small().strong().color(TEXT));
+                                ui.label(egui::RichText::new(p.shape).small().color(DIM));
+                                let m = p.max_secs;
+                                ui.label(egui::RichText::new(if m % 60 == 0 { format!("up to {} min", m / 60) } else { format!("up to {}:{:02}", m / 60, m % 60) }).small().color(DIM));
+                                ui.label(egui::RichText::new(p.max_size).small().color(DIM)).on_hover_text(p.note);
+                                ui.end_row();
+                            }
+                        });
+                        ui.label(egui::RichText::new("From 2026 spec guides; the apps change them, so check before a big upload.").small().color(DIM));
+                    });
                 }
             }
             ui.add_space(12.0);
@@ -1285,4 +1350,67 @@ mod tests {
             }
         }
     }
+}
+
+/// The project name made safe for a file name.
+fn platform_stem(name: &str) -> String {
+    let s: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
+    if s.trim().is_empty() { "Video".into() } else { s.trim().to_string() }
+}
+
+/// The finished "<project> - Shorts.mp4" copied as " - TikTok.mp4" and
+/// " - Reels.mp4" beside it. Returns the three file names.
+pub(crate) fn copy_for_platforms(shorts: &Path) -> Result<Vec<String>, String> {
+    let name = shorts.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = name.strip_suffix(" - Shorts.mp4").ok_or("unexpected file name")?;
+    let mut names = vec![name.clone()];
+    for platform in ["TikTok", "Reels"] {
+        let to = shorts.with_file_name(format!("{stem} - {platform}.mp4"));
+        std::fs::copy(shorts, &to).map_err(|e| e.to_string())?;
+        names.push(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    }
+    Ok(names)
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+
+    #[test]
+    fn one_export_becomes_three_named_files() {
+        assert_eq!(platform_stem("Top 10: Switch?"), "Top 10- Switch-");
+        let dir = tempfile::tempdir().unwrap();
+        let shorts = dir.path().join("Top 10 - Shorts.mp4");
+        std::fs::write(&shorts, b"video").unwrap();
+        let names = copy_for_platforms(&shorts).unwrap();
+        assert_eq!(names, ["Top 10 - Shorts.mp4", "Top 10 - TikTok.mp4", "Top 10 - Reels.mp4"]);
+        assert_eq!(std::fs::read(dir.path().join("Top 10 - Reels.mp4")).unwrap(), b"video");
+    }
+}
+
+/// The project as it goes to Shorts, TikTok and Reels: 1080×1920, sound at
+/// −14 LUFS, captions on (when there are any) and clear of the apps' buttons.
+pub(crate) fn phone_project(p: &retrocut_core::Project) -> retrocut_core::Project {
+    let mut proj = p.clone();
+    proj.timeline.trim_to_export_end();
+    let index = match proj.formats.iter().position(|f| (f.width, f.height) == (1080, 1920)) {
+        Some(i) => i,
+        None => {
+            let rate = proj.format().clone();
+            proj.formats.push(retrocut_core::Format { name: "Shorts 9:16".into(), width: 1080, height: 1920, fps_num: rate.fps_num, fps_den: rate.fps_den });
+            proj.formats.len() - 1
+        }
+    };
+    proj.active_format = index;
+    proj.timeline.mix.loudness = retrocut_core::Loudness::Web;
+    if !proj.transcripts.is_empty() {
+        proj.captions.show = true;
+    }
+    crate::viewer_ui::clear_captions(&mut proj.captions);
+    proj
+}
+
+/// "<project> - Shorts.mp4" in `dir`, ready for `copy_for_platforms`.
+pub(crate) fn phone_file(dir: &Path, project_name: &str) -> PathBuf {
+    dir.join(format!("{} - Shorts.mp4", platform_stem(project_name)))
 }

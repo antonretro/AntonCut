@@ -81,6 +81,8 @@ pub(crate) fn shorts_from_video(p: &Project, count: usize) -> Result<Vec<(retroc
             s.active_format = index;
             s.backdrop = Some(retrocut_media::background::BLURRED_CLIP.into());
             s.captions.show = !s.transcripts.is_empty();
+            // Clear of the Shorts, TikTok and Reels buttons and caption text.
+            crate::viewer_ui::clear_captions(&mut s.captions);
             s.name = format!("{title} Short {} - {}", i + 1, pick.name);
             s.upload = Default::default();
             s.thumbnail = Default::default();

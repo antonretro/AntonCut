@@ -30,9 +30,29 @@ impl App {
                 .clicked()
             {
                 self.yt_guide = !self.yt_guide;
+                self.phone_guide = 0;
+            }
+            // TikTok and Reels guides, beside YouTube's.
+            let mut left_edge = yt_btn.left();
+            for (app, text, tip) in [
+                (2u8, "IG", "Show where Instagram Reels' buttons, name and caption sit over a 9:16 video. Only in the viewer; never exported."),
+                (1u8, "TT", "Show where TikTok's buttons, name and caption sit over a 9:16 video. Only in the viewer; never exported."),
+                (3u8, "X", "Show where X's buttons and caption sit over a tall video. Only in the viewer; never exported."),
+            ] {
+                let b = Rect::from_min_size(Pos2::new(left_edge - 36.0, head.top() + 2.0), Vec2::new(32.0, 20.0));
+                left_edge = b.left();
+                let on = self.phone_guide == app;
+                let r = ui.interact(b, ui.id().with(("viewer_phone", app)), Sense::click());
+                p.rect_filled(b, 3.0, if on { accent().linear_multiply(0.22) } else if r.hovered() { theme::HOVER } else { BG2 });
+                p.rect_stroke(b, 3.0, Stroke::new(1.0_f32, if on { accent() } else { LINE }), StrokeKind::Inside);
+                p.text(b.center(), Align2::CENTER_CENTER, text, FontId::proportional(10.0), TEXT);
+                if r.on_hover_text(tip).clicked() {
+                    self.phone_guide = if on { 0 } else { app };
+                    self.yt_guide = false;
+                }
             }
             p.text(
-                Pos2::new(yt_btn.left() - 10.0, head.center().y),
+                Pos2::new(left_edge - 10.0, head.center().y),
                 Align2::RIGHT_CENTER,
                 format!("{}  ·  {}×{}{}", f.name, f.width, f.height, if self.player.has_audio() { "" } else { "  ·  no sound" }),
                 FontId::proportional(11.0),
@@ -162,6 +182,28 @@ impl App {
         if self.yt_guide {
             if let Some(pic) = self.lk.picture {
                 paint_youtube_guide(&p, pic, self.playhead.secs() / self.project.timeline.duration().secs().max(0.001));
+            }
+        }
+        if self.phone_guide > 0 {
+            if let Some(pic) = self.lk.picture {
+                paint_phone_guide(&p, pic, self.phone_guide);
+            }
+        }
+        // With a phone guide on a tall video: one click lifts the captions
+        // clear of the buttons and caption text the apps draw at the bottom.
+        let tall = self.project.format().height > self.project.format().width;
+        if (self.phone_guide > 0 || self.yt_guide) && tall && self.project.captions.show && !captions_clear(&self.project.captions) {
+            if let Some(pic) = self.lk.picture {
+                let b = Rect::from_min_size(Pos2::new(pic.center().x - 89.0, pic.bottom() - pic.height() * PHONE_CLEAR - 32.0), Vec2::new(178.0, 24.0));
+                let r = ui.interact(b, ui.id().with("captions_clear"), Sense::click());
+                p.rect_filled(b, 12.0, if r.hovered() { accent() } else { accent().linear_multiply(0.85) });
+                p.text(b.center(), Align2::CENTER_CENTER, "Lift captions above the buttons", FontId::proportional(10.5), Color32::WHITE);
+                if r.on_hover_text("Your captions sit where YouTube Shorts, TikTok and Reels put their name, caption and buttons. This moves them up just enough.").clicked() {
+                    clear_captions(&mut self.project.captions);
+                    self.dirty = true;
+                    self.rev += 1;
+                    self.status = "Captions moved up, clear of the Shorts, TikTok and Reels buttons.".into();
+                }
             }
         }
         self.mo.canvas = Some(canvas);
@@ -473,4 +515,99 @@ fn paint_youtube_guide(p: &egui::Painter, r: Rect, played: f64) {
     let safe = Rect::from_min_max(Pos2::new(r.left() + w * 0.06, r.top() + h * 0.18), Pos2::new(r.right() - w * 0.06, r.bottom() - h * 0.2));
     p.rect_stroke(safe, 4.0, safe_line, egui::StrokeKind::Inside);
     label(safe.left_top() + Vec2::new(4.0, 4.0), "safe area (end screens, cards)", Align2::LEFT_TOP, 9.5);
+}
+
+
+/// How far up a tall (9:16) frame YouTube Shorts, TikTok and Reels cover
+/// the bottom with the name, caption and music line: captions go above it.
+pub(crate) const PHONE_CLEAR: f32 = 0.27;
+
+/// Whether captions sit clear of the phone apps' bottom text.
+pub(crate) fn captions_clear(c: &retrocut_core::CaptionOptions) -> bool {
+    c.height_from_bottom() >= PHONE_CLEAR - 0.005
+}
+
+/// Move captions up just enough to clear the phone apps' bottom text.
+pub(crate) fn clear_captions(c: &mut retrocut_core::CaptionOptions) {
+    if !captions_clear(c) {
+        c.raise = PHONE_CLEAR - c.style.height_from_bottom();
+    }
+}
+
+/// TikTok's, Instagram Reels' or X's screen over a 9:16 picture: the tabs at the
+/// top, the buttons down the right, the name, caption and music line at the
+/// bottom, and the safe area left for your own text. Places are shares of a
+/// 1080×1920 frame, measured from the apps (approximate: they move a little
+/// between phones and updates). Viewer only; never exported.
+fn paint_phone_guide(p: &egui::Painter, r: Rect, app: u8) {
+    let (w, h) = (r.width(), r.height());
+    let white = |a: u8| Color32::from_rgba_unmultiplied(255, 255, 255, a);
+    let shade = |a: u8| Color32::from_rgba_unmultiplied(0, 0, 0, a);
+    let at = |x: f32, y: f32| Pos2::new(r.left() + w * x, r.top() + h * y);
+    let label = |pos: Pos2, t: &str, align: Align2, size: f32| {
+        p.text(pos + Vec2::new(1.0, 1.0), align, t, FontId::proportional(size), shade(170));
+        p.text(pos, align, t, FontId::proportional(size), white(235));
+    };
+    let name = match app {
+        1 => "TikTok",
+        2 => "Instagram Reels",
+        _ => "X",
+    };
+    if h <= w {
+        label(r.center(), &format!("The {name} guide is for tall (9:16) videos"), Align2::CENTER_CENTER, 13.0);
+        return;
+    }
+    let u = w / 100.0;
+    let small = (u * 2.8).max(8.0);
+    // The bottom darkens under the text.
+    let fade_h = h * 0.3;
+    for i in 0..14 {
+        let t = i as f32 / 14.0;
+        let band = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - fade_h + fade_h * t), Pos2::new(r.right(), r.bottom() - fade_h + fade_h * (t + 1.0 / 14.0)));
+        p.rect_filled(band, 0.0, shade((t * 150.0) as u8));
+    }
+    // (name, y) down the right; then the bottom lines; then the safe box.
+    let (buttons, bottom, safe): (&[(&str, f32)], &[(&str, f32)], [f32; 4]) = if app == 1 {
+        label(at(0.5, 0.06), "Following    For You", Align2::CENTER_CENTER, (u * 3.6).max(9.0));
+        (
+            &[("Profile", 0.52), ("Like", 0.61), ("Comments", 0.69), ("Save", 0.77), ("Share", 0.85)],
+            &[("@yourchannel", 0.835), ("Your caption and #hashtags go here…", 0.87), ("♫  original sound - yourchannel", 0.905)],
+            [0.06, 0.10, 0.84, 0.76],
+        )
+    } else if app == 3 {
+        label(at(0.06, 0.06), "←", Align2::LEFT_CENTER, (u * 4.4).max(10.0));
+        (
+            &[("Reply", 0.58), ("Repost", 0.66), ("Like", 0.74), ("Bookmark", 0.82)],
+            &[("●  Your Name  @yourchannel", 0.86), ("Your post text goes here…", 0.895)],
+            [0.06, 0.10, 0.84, 0.76],
+        )
+    } else {
+        label(at(0.06, 0.06), "Reels", Align2::LEFT_CENTER, (u * 4.4).max(10.0));
+        (
+            &[("Like", 0.60), ("Comment", 0.68), ("Share", 0.76), ("More", 0.84)],
+            &[("●  yourchannel   Follow", 0.845), ("Your caption goes here…", 0.88), ("♫  yourchannel · Original audio", 0.915)],
+            [0.06, 0.11, 0.84, 0.74],
+        )
+    };
+    for (n, y) in buttons {
+        let c = at(0.91, *y);
+        p.circle_filled(c, u * 4.6, shade(110));
+        p.circle_stroke(c, u * 4.6, Stroke::new(1.0, white(150)));
+        label(c + Vec2::new(0.0, u * 6.8), n, Align2::CENTER_CENTER, small);
+    }
+    for (t, y) in bottom {
+        label(at(0.05, *y), t, Align2::LEFT_CENTER, (u * 3.1).max(9.0));
+    }
+    if app == 1 {
+        // The music disc, bottom right.
+        p.circle_filled(at(0.91, 0.925), u * 4.0, shade(160));
+        p.circle_stroke(at(0.91, 0.925), u * 4.0, Stroke::new(1.0, white(150)));
+    }
+    let [l, t, rr, b] = safe;
+    let rect = Rect::from_min_max(at(l, t), at(rr, b));
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 0, 140)), egui::StrokeKind::Inside);
+    label(rect.left_top() + Vec2::new(4.0, 4.0), &format!("{name} safe area"), Align2::LEFT_TOP, 9.5);
+    // Where captions must stay above.
+    let y = r.bottom() - h * PHONE_CLEAR;
+    p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 0, 90)));
 }

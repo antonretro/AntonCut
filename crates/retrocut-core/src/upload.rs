@@ -109,7 +109,10 @@ pub fn title(p: &Project) -> String {
     if !p.upload.title.trim().is_empty() {
         return p.upload.title.trim().to_string();
     }
-    p.name.replace(['-', '_'], " ").trim().to_string()
+    // "Top10-Switch" reads as "Top10 Switch"; a name with spaces keeps its dashes.
+    let n = p.name.replace('_', " ");
+    let n = if n.contains(' ') { n } else { n.replace('-', " ") };
+    n.trim().to_string()
 }
 
 /// A section name without its rank ("#10 Metroid Dread" -> "Metroid Dread").

@@ -139,6 +139,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("remove_marker", "Remove a timeline marker by `marker_id`, or `all=true` to clear all markers.", &["marker_id?:number", "all?:boolean"]),
     ("export_chapters", "Return the timeline's markers formatted as YouTube chapter timestamps (`0:00 Intro`).", &[]),
     ("create_graphic", "Generate a custom transparent PNG graphic/banner (or run a custom Pillow/Python drawing `script` that writes to `OUT_PATH`), import it into the project, and optionally place it as an overlay at timeline time `at` with an entrance animation (`preset`: \"Slide in from left\", \"Pop in\", \"Fade in\", \"Top left\", \"Bottom left\", etc.). Built-in styles (`style`): \"metacritic\" (Critics badge + Players badge + title + subtitle), \"switch_banner\" (Nintendo Switch red/white lower third with rank badge), \"pill_banner\" (glass pill banner with accent stripe). Or pass `script` (Python/Pillow code using `OUT_PATH`, `WIDTH`, `HEIGHT`) so Claude/ChatGPT can design any custom graphic from scratch!", &["name?:string", "style?:string", "title?:string", "subtitle?:string", "rank?:string", "critics?:string", "players?:string", "accent?:string", "script?:string", "at?:number", "duration?:number", "lane?:number", "preset?:string", "x?:number", "y?:number", "scale?:number"]),
+    ("export_for_phones", "Export for YouTube Shorts, TikTok and Instagram Reels: one clean 1080x1920 video (captions burned in and lifted clear of the apps' buttons, sound at -14 LUFS, no watermark) saved as \"<project> - Shorts.mp4\", \" - TikTok.mp4\" and \" - Reels.mp4\" in `folder` (default: beside the project). The project itself is not changed.", &["folder?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: the fastest this PC has by default (the graphics card's), or \"x264\" for the processor's.", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
 ];
@@ -1457,6 +1458,29 @@ impl Server {
                 let report = export(&job, |_, _| true)?;
                 self.last_export = Some((report.path.clone(), self.project.clone()));
                 text(json!(format!("Exported and checked {} ({}; {})", report.path.display(), report.summary(), f.name)))
+            }
+            "export_for_phones" => {
+                let dir = match a["folder"].as_str() {
+                    Some(d) => PathBuf::from(d),
+                    None => self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).ok_or("give a folder (the project isn't saved yet)")?,
+                };
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                crate::clean_ui::clean_now(&self.project);
+                let proj = crate::pages::phone_project(&self.project);
+                let f = proj.format();
+                let job = ExportJob {
+                    plan: retrocut_playback::plan(&proj),
+                    size: (f.width, f.height),
+                    backdrop: proj.backdrop.clone(),
+                    captions: retrocut_core::captions::script(&proj, (f.width, f.height), &crate::fonts::ass_info),
+                    overlay_from: Time::ZERO,
+                    out: crate::pages::phone_file(&dir, &self.project.name),
+                    encoder: retrocut_playback::hw::system_profile().fastest_h264(),
+                };
+                let report = export(&job, |_, _| true)?;
+                let files = crate::pages::copy_for_platforms(&report.path)?;
+                let secs = proj.timeline.effective_duration().secs();
+                text(json!({ "folder": dir, "files": files, "seconds": secs, "too_long_for": retrocut_core::platforms::too_long_for(secs), "checked": report.summary() }))
             }
             "quality_check" => text(self.quality_check(a)?),
             "list_transition_kinds" => {
