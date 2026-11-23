@@ -190,6 +190,37 @@ impl Plan {
         Time::from_frames(1, self.fps.0 as i64, self.fps.1 as i64)
     }
 
+    /// Folds pieces shorter than half a frame into their neighbour. Clip
+    /// times that don't land on the frame grid (an imported edit, say) leave
+    /// such slivers; given to ffmpeg they make no frame at all, and the
+    /// concat waiting for one never finishes, so an export stalls for good.
+    pub fn without_slivers(mut self) -> Plan {
+        let half = Time::from_secs(self.frame().secs() / 2.0);
+        let mut out: Vec<VideoSeg> = Vec::with_capacity(self.video.len());
+        let mut carry: Option<Time> = None;
+        for mut seg in std::mem::take(&mut self.video) {
+            if let Some(start) = carry.take() {
+                seg.start = start;
+            }
+            if seg.end - seg.start < half {
+                match out.last_mut() {
+                    Some(prev) => prev.end = seg.end,
+                    None => carry = Some(seg.start),
+                }
+                continue;
+            }
+            out.push(seg);
+        }
+        // Only slivers: keep the last as it was, rather than nothing.
+        if out.is_empty() {
+            if let Some(start) = carry {
+                out.push(VideoSeg { start, end: self.duration, source: None, blend: None, overlays: Vec::new(), blur_behind: false });
+            }
+        }
+        self.video = out;
+        self
+    }
+
     pub fn video_at(&self, t: Time) -> Option<&VideoSeg> {
         self.video.iter().find(|s| t >= s.start && t < s.end)
     }
@@ -210,7 +241,7 @@ impl Plan {
             .collect();
         let mut avatars = self.avatars.clone();
         avatars.origin += a;
-        Plan { video, avatars, audio: Vec::new(), duration: b - a, fps: self.fps, size: self.size, mix: self.mix.clone() }
+        Plan { video, avatars, audio: Vec::new(), duration: b - a, fps: self.fps, size: self.size, mix: self.mix.clone() }.without_slivers()
     }
 
     /// A one-frame plan showing time `t`, for rendering a still.
@@ -554,12 +585,23 @@ pub fn plan(project: &Project) -> Plan {
         video.push(seg);
     }
 
-    Plan { avatars: crate::avatars::Track::new(project), video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)), mix: tl.mix.clone() }
+    Plan { avatars: crate::avatars::Track::new(project), video, audio, duration, fps: (f.fps_num.max(1), f.fps_den.max(1)), size: (f.width.max(2), f.height.max(2)), mix: tl.mix.clone() }.without_slivers()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slivers_shorter_than_half_a_frame_fold_into_a_neighbour() {
+        let seg = |a: f64, b: f64| VideoSeg { start: Time::from_secs(a), end: Time::from_secs(b), source: None, blend: None, overlays: Vec::new(), blur_behind: false };
+        // 60 fps: a frame is 16.7 ms. 8 ms and 0.4 ms pieces, as left by an imported edit.
+        let plan = Plan { avatars: Default::default(), video: vec![seg(0.0, 0.0004), seg(0.0004, 2.0), seg(2.0, 2.008), seg(2.008, 4.0), seg(4.0, 4.0079)], audio: Vec::new(), duration: Time::from_secs(4.0079), fps: (60, 1), size: (1920, 1080), mix: Default::default() }.without_slivers();
+        let got: Vec<(f64, f64)> = plan.video.iter().map(|s| ((s.start.secs() * 1e4).round() / 1e4, (s.end.secs() * 1e4).round() / 1e4)).collect();
+        assert_eq!(got, vec![(0.0, 2.008), (2.008, 4.0079)]);
+        // Nothing left uncovered, nothing shorter than half a frame.
+        assert!(plan.video.iter().all(|s| s.end - s.start >= Time::from_secs(1.0 / 120.0)));
+    }
 
     fn s(x: f64) -> Time {
         Time::from_secs(x)
