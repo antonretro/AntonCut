@@ -238,3 +238,53 @@ on/off switch, never baked into a clip, title or preset.
 - 🔨 Fit / Fill / Stretch for clips of another size, and the resize filter
 - 🔨 Path mapping (footage drive moved)
 - 🔨 Custom frame size (any width x height)
+
+## Stinger transitions (an animated graphic with text that covers the cut)
+AntonCut has cut transitions (dissolves, pushes, slides, wipes, whip,
+zoom, glitch...) but no stingers.
+
+| Resolve | |
+|---|---|
+| 3DLogo Left Right, 3DText Rotate, 3DText Zoom | 🔨 |
+| Band Wipe, Blobs, Broadcast News, Circles, Circles Scale Out | 🔨 |
+| Electro Horizontal, Electro Vertical, Fold Wipe | 🔨 |
+| Generic, Generic Label, Generic Label Wipe, Generic Simple BG | 🔨 |
+| Radial Shape, Round, Round Lines, Triangle Cascade | 🔨 |
+| Vertical Bars Text Wipe, Wipe | 🔨 |
+
+## Krokodove generators (add-on)
+| Krokodove | |
+|---|---|
+| Lines, Pattern, Shapes | 🔨 |
+
+## Audio effects (Fairlight FX)
+AntonCut has per clip: volume, fades, Noise removal (DeepFilterNet), Voice
+clean-up (rumble cut + compressor), Bass / Treble, Duck under voice; per
+track: 3-band EQ and compressor; loudness target for the export.
+
+| Resolve | AntonCut | |
+|---|---|---|
+| Gain | Volume | ✅ |
+| Noise Reduction | Noise removal | ✅ |
+| Fairlight EQ | Bass / Treble, track EQ | 🟡 more bands |
+| Dialogue Processor, Vocal Channel | Voice clean-up | 🟡 more control |
+| Loudness Meter, Meter | Loudness target | 🟡 a meter |
+| Chain FX | (each clip's effect list) | ✅ |
+| Chorus | — | 🔨 |
+| De-Esser | — | 🔨 |
+| De-Hummer | — | 🔨 |
+| Delay | — | 🔨 |
+| Distortion | — | 🔨 |
+| Echo | — | 🔨 |
+| Flanger | — | 🔨 |
+| Foley Sampler | Retro SFX | 🟡 |
+| Frequency Analyzer | — | 🔨 |
+| LFE Filter | — | 🔨 |
+| Limiter | — | 🔨 |
+| Modulation | — | 🔨 |
+| Monitor, Phase Meter, Surround Analyzer | — | 🔨 (meters) |
+| Multiband Compressor | — | 🔨 |
+| Pitch | — | 🔨 |
+| Reverb | — | 🔨 |
+| Soft Clipper | — | 🔨 |
+| Stereo Fixer, Stereo Width | — | 🔨 |
