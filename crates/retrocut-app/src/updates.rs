@@ -23,6 +23,12 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.3.3",
         &[
+            "Lower-third cards: Switch Rank, Honorable Mention (a HONORABLE MENTION tab instead of a badge) and Clean. Ctrl+K \"Number the rank cards\" numbers them #10 to #1 in order.",
+            "Viewer ▶ YT button: see where YouTube's play bar, controls, title and your watermark sit over the video (the Shorts buttons for 9:16).",
+            "Easier selecting: Shift+click a range, Ctrl+click to add or remove one, double-click a title on the viewer to type into it, Undo on every delete note, and the snap line says what it snapped to.",
+            "Smoother: zoom eases, clips glide into place, and menus show their shortcuts on the right.",
+            "Hover to preview: scrub a video on its Media pool tile, rest on an effect to see it on the selected clip, and title tiles play their animation.",
+            "New moves: Bounce in, Whip in, Glitch in, Zoom punch, Punch in at the playhead, Pulse or Shake on the beat (right-click a clip, Move it), and Word by word titles. Titles have a soft drop shadow by default.",
             "Voice clean-up: Noise removal now uses DeepFilterNet, which takes fans, hum, keyboard and game sound out from under your voice far better than before (made once in the background; the slider sets how much).",
             "AI features run inside AntonCut, no Python needed. Preferences > AI packs lists each one with what it does, its size and where it comes from, and installs it with one click.",
             "Footage search: on the Library page, describe a shot (\"racing karts\", \"a dark cave\", \"a menu screen\") and AntonCut finds those moments in your videos; double-click one to add it. Each video is looked at once, all on this PC.",
