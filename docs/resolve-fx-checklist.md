@@ -309,3 +309,9 @@ AntonCut title preset (a look plus an animation), all editable, none baked.
 | Fusion Titles T-Z | Tangerine, Tasteful, Text Box, Text Box Swipe In (+ Lower Third), Text Fly Thru, Text Over Shape (+ Lower Third), Text Ripple, Three Line Drop, Title Dramatic Mood, Two Line Slide, Vertical Reveal (+ Lower Third), Vertical Slide (+ Lower Third), Victory, Volcano, Zipper | 🔨 |
 | Animated | Lollipop, Rotate, Slide In, Statement, Word Highlight | 🟡 Word Highlight = AntonCut's caption word highlight |
 | Subtitles | Subtitle; Black on White Background / Rounded, Black on Yellow Shear, Blue on Pink Background, Grey on Yellow Background, Grey with Shadow, Simple Green / White / Yellow, White on Blue Shear, White on Grey Background, White on Purple / Red Rounded, White on Red Shear, White with Shadow / Solid Shadow, Yellow with Shadow / Solid Shadow | 🟡 AntonCut's 20 caption styles cover most; the shear and rounded ones to add |
+
+## Cut page (Resolve's quick-edit page)
+- 🔨 Two timelines at once: the whole video squeezed into a strip on top, a zoomed-in view below that follows the playhead
+- 🔨 Sync Bin: shows the other camera angles at the playhead
+- 🔨 Source tape: every clip in the pool played as one long strip to skim and pick from
+- 🔨 Full Screen button in the top bar (AntonCut has it on the viewer)
