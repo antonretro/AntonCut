@@ -178,34 +178,34 @@ Crumpled / Warm paper, Walnut drift, and the blurred copy of a clip.
 
 | Resolve | AntonCut | |
 |---|---|---|
-| Solid Color | Black / White only | 🟡 any colour |
-| Four Color Gradient | Gradients (two colours) | 🟡 four corners |
-| Grey Scale, 10 Step, 100mV Steps, YCbCr Ramp | — | 🔨 (test patterns) |
-| SMPTE / EBU / BT.2111 Color Bars | — | 🔨 (test patterns) |
-| Window (a white shape) | — | 🔨 |
-| Abstract Mesh | — | 🔨 |
-| Cartoon Cloud Sky | — | 🔨 |
-| Comic Speed Lines | Sunburst / starbursts | 🟡 speed lines |
-| Contours | — | 🔨 |
-| Cube Array | — | 🔨 |
-| Diamond Lines | — | 🔨 |
-| Disc Wall | — | 🔨 |
-| Dreamy Shapes | — | 🔨 |
-| Gradient Lines | — | 🔨 |
-| Hexagon Glow | — | 🔨 |
-| Honeycomb | — | 🔨 |
+| Solid Color | Colours (pick any colour), Colour fill effect | ✅ |
+| Four Color Gradient | Four colour gradient | ✅ |
+| Grey Scale, 10 Step, 100mV Steps, YCbCr Ramp | Grey scale (10 step), Grey steps (11), Grey ramp | ✅ |
+| SMPTE / EBU / BT.2111 Color Bars | SMPTE, HD, EBU colour bars | ✅ |
+| Window (a white shape) | Window (white box) | ✅ |
+| Abstract Mesh | Abstract mesh | ✅ |
+| Cartoon Cloud Sky | Cartoon cloud sky | ✅ |
+| Comic Speed Lines | Comic speed lines | ✅ |
+| Contours | Contours | ✅ |
+| Cube Array | Cube array | ✅ |
+| Diamond Lines | Diamond lines | ✅ |
+| Disc Wall | Disc wall | ✅ |
+| Dreamy Shapes | Dreamy shapes | ✅ |
+| Gradient Lines | Gradient lines | ✅ |
+| Hexagon Glow | Hexagon glow | ✅ |
+| Honeycomb | Honeycomb | ✅ |
 | Neo Future | Cyber pulse | 🟡 |
-| Noise Gradient | — | 🔨 |
+| Noise Gradient | Noise gradient | ✅ |
 | Paper | Crumpled paper, Warm paper | ✅ |
-| Polka Dots | Dotwave | 🟡 still dots |
-| Prism Wave | — | 🔨 |
+| Polka Dots | Polka dots, Dotwave | ✅ |
+| Prism Wave | Prism wave | ✅ |
 | Radial Lines | Sunburst | ✅ |
-| Soft Waves | — | 🔨 |
-| Squares | Checker drift | 🟡 nested squares |
-| Stage Curtains | — | 🔨 |
-| Starfield | — | 🔨 |
-| Texture Background | — | 🔨 |
-| Vintage Texture | — | 🔨 |
+| Soft Waves | Soft waves | ✅ |
+| Squares | Squares, Checker drift | ✅ |
+| Stage Curtains | Stage curtains | ✅ |
+| Starfield | Starfield | ✅ |
+| Texture Background | Canvas texture | ✅ |
+| Vintage Texture | Vintage texture | ✅ |
 
 ## Effects library design (how Resolve's list works)
 - 🔨 A star on every effect and a Favourites tab (transitions already have it)
@@ -240,22 +240,22 @@ on/off switch, never baked into a clip, title or preset.
 - 🔨 Custom frame size (any width x height)
 
 ## Stinger transitions (an animated graphic with text that covers the cut)
-AntonCut has cut transitions (dissolves, pushes, slides, wipes, whip,
-zoom, glitch...) but no stingers.
+AntonCut has 18 stingers in the Transitions tab's Stinger group: a
+graphic sweeps over the cut, the cut happens under it, then it sweeps off.
 
 | Resolve | |
 |---|---|
-| 3DLogo Left Right, 3DText Rotate, 3DText Zoom | 🔨 |
-| Band Wipe, Blobs, Broadcast News, Circles, Circles Scale Out | 🔨 |
-| Electro Horizontal, Electro Vertical, Fold Wipe | 🔨 |
-| Generic, Generic Label, Generic Label Wipe, Generic Simple BG | 🔨 |
-| Radial Shape, Round, Round Lines, Triangle Cascade | 🔨 |
-| Vertical Bars Text Wipe, Wipe | 🔨 |
+| 3DLogo Left Right, 3DText Rotate, 3DText Zoom | 🔨 (need text and 3D) |
+| Band Wipe, Blobs, Broadcast News, Circles, Circles Scale Out | ✅ |
+| Electro Horizontal, Electro Vertical, Fold Wipe | ✅ |
+| Generic, Generic Label, Generic Label Wipe, Generic Simple BG | ✅ (label is a blank box: put a title on it) |
+| Radial Shape, Round, Round Lines, Triangle Cascade | ✅ |
+| Vertical Bars Text Wipe, Wipe | ✅ (Vertical Bars Wipe, Stinger Wipe) |
 
 ## Krokodove generators (add-on)
 | Krokodove | |
 |---|---|
-| Lines, Pattern, Shapes | 🔨 |
+| Lines, Pattern, Shapes | ✅ Gradient lines / Diamond lines, Polka dots / Cube array, Dreamy shapes |
 
 ## Audio effects (Fairlight FX)
 AntonCut has per clip: volume, fades, Noise removal (DeepFilterNet), Voice

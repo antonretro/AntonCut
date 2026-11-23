@@ -5,6 +5,7 @@ pub mod background;
 pub mod cache;
 pub mod clip;
 pub mod clip_search;
+pub mod generators;
 pub mod listen;
 pub mod menu_spot;
 pub mod onnx;

@@ -28,6 +28,7 @@ pub mod ease_keys;
 pub mod tracking;
 pub mod multicam;
 pub mod split_screen;
+pub mod stingers;
 pub mod shorts;
 pub mod beats;
 pub mod bring;

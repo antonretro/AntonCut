@@ -27,6 +27,7 @@ use std::process::Stdio;
 use std::sync::Mutex;
 
 pub use crate::scenes::Scene;
+pub use crate::generators::Generator;
 
 /// Every background path starts with this.
 pub const PREFIX: &str = "antoncut-bg:";
@@ -225,6 +226,8 @@ pub enum Background {
     AntonRetro { size: u32 },
     /// One plain colour.
     Color([u8; 3]),
+    /// A pattern from Resolve's Generators list (see [`crate::generators`]).
+    Generator(Generator),
 }
 
 impl Background {
@@ -246,6 +249,7 @@ impl Background {
             Background::AntonRetro { size } if size == DEFAULT_SIZE => PathBuf::from(format!("{PREFIX}anton-retro")),
             Background::AntonRetro { size } => PathBuf::from(format!("{PREFIX}anton-retro?size={size}")),
             Background::Color(c) => PathBuf::from(format!("{PREFIX}color/{}", hex(c))),
+            Background::Generator(g) => PathBuf::from(format!("{PREFIX}gen/{}", g.slug())),
         }
     }
 
@@ -274,6 +278,7 @@ impl Background {
             Background::Color([255, 255, 255]) => "White".into(),
             Background::Color(RED) => "Anton Retro red".into(),
             Background::Color(c) => format!("Colour #{}", hex(c)),
+            Background::Generator(g) => g.label().into(),
         }
     }
 
@@ -288,7 +293,7 @@ impl Background {
                 | Background::Grid
                 | Background::Checker
                 | Background::Scene(..)
-        )
+        ) || matches!(self, Background::Generator(g) if g.animated())
     }
 }
 
@@ -331,6 +336,9 @@ pub fn parse(path: &Path) -> Option<Background> {
             None => (s, true),
         };
         return StarburstPreset::parse(slug).map(|preset| Background::Starburst { preset, moving });
+    }
+    if let Some(slug) = rest.strip_prefix("gen/") {
+        return Generator::parse(slug).map(Background::Generator);
     }
     if let Some(slug) = rest.strip_prefix("scene/") {
         let (slug, colours) = match slug.split_once('/') {
@@ -575,6 +583,7 @@ pub fn source_graph_with_speed(bg: Background, frame: (u32, u32), fps: (u32, u32
     let color = |c: [u8; 3]| format!("color=c=0x{}:s={w}x{h}:r={n}/{d}", hex(c));
     let size = match bg {
         Background::Color(c) => return Some(color(c)),
+        Background::Generator(g) => return Some(g.graph(w, h, n, d, &format!("(T*{spd:.4}+{:.6})", offset.max(0.0) * spd))),
         // Drawn by the app, not by a filter: see `input_args_with_speed`.
         Background::Scene(..) => return None,
         Background::Gradient { preset, moving } => {

@@ -363,6 +363,9 @@ fn even_up(v: f64) -> u32 {
 /// chain. `None` for kinds that aren't from this module (ffmpeg's own
 /// `xfade` looks).
 pub fn graph(kind: &str, a: &str, b: &str, size: (u32, u32), fps: (u32, u32), secs: f64) -> Option<String> {
+    if let Some(g) = crate::stingers::graph(kind, a, b, size, fps, secs) {
+        return Some(g);
+    }
     let look = LOOKS.iter().find(|l| l.0 == kind)?.2;
     let (w, h) = size;
     let x = Ctx { a, w, h, fps, secs };

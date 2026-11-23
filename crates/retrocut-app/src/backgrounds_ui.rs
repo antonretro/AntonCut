@@ -88,6 +88,7 @@ pub fn from_kind(kind: &str, colour: Option<&str>, size: Option<u32>) -> Option<
     }
     match kind.as_str() {
         "dots" | "dot-wave" => Some(Background::Scene(Scene::Dotwave, None)),
+        k if background::Generator::parse(k).is_some() => background::Generator::parse(k).map(Background::Generator),
         "crumpled-paper" | "paper" => Some(Background::CrumpledPaper { moving: true }),
         "anton-retro" | "retro" | "pattern" => Some(Background::AntonRetro { size: size.unwrap_or(background::DEFAULT_SIZE).clamp(400, 3000) }),
         "black" => Some(Background::Color([0, 0, 0])),
@@ -203,6 +204,23 @@ impl App {
                 }
                 for row in moving_bgs.chunks(cols) {
                     self.background_row(ui, row, &mut add, &mut drag);
+                }
+
+                // Resolve's Generators list.
+                for (title, list) in [
+                    ("Generators", &background::Generator::LOOKS[..]),
+                    ("Test patterns", &background::Generator::TEST_PATTERNS[..]),
+                ] {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(title).color(TEXT).strong());
+                    ui.add_space(2.0);
+                    let gens: Vec<Background> = list.iter().map(|g| Background::Generator(*g)).collect();
+                    for &bg in &gens {
+                        self.ask_preview(bg, ui.ctx());
+                    }
+                    for row in gens.chunks(cols) {
+                        self.background_row(ui, row, &mut add, &mut drag);
+                    }
                 }
 
                 ui.add_space(8.0);
@@ -336,6 +354,7 @@ impl App {
                     | Background::Starburst { .. }
                     | Background::Grid
                     | Background::Checker
+                    | Background::Generator(_)
                     | Background::Scene(..) => {
                         p.rect_filled(thumb, 3.0, BG2);
                         if let Some(tex) = self.bg.previews.get(&bg.path()) {

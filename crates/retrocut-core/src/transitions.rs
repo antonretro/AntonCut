@@ -135,6 +135,25 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("fu-inverse-flash", "Inverse Flash", "Resolve"),
     ("fu-glitch-flash", "Glitch Cut", "Whip & Flash"),
     ("fu-wobble-wipe", "Wobble Wipe", "Whip & Flash"),
+    // Stingers: a graphic sweeps over the cut (see `stingers`).
+    ("st-wipe", "Stinger Wipe", "Stinger"),
+    ("st-band-wipe", "Band Wipe", "Stinger"),
+    ("st-generic", "Generic", "Stinger"),
+    ("st-generic-simple", "Generic Simple BG", "Stinger"),
+    ("st-generic-label", "Generic Label", "Stinger"),
+    ("st-generic-label-wipe", "Generic Label Wipe", "Stinger"),
+    ("st-broadcast", "Broadcast News", "Stinger"),
+    ("st-circles", "Circles", "Stinger"),
+    ("st-circles-out", "Circles Scale Out", "Stinger"),
+    ("st-round", "Round", "Stinger"),
+    ("st-round-lines", "Round Lines", "Stinger"),
+    ("st-radial", "Radial Shape", "Stinger"),
+    ("st-blobs", "Blobs", "Stinger"),
+    ("st-electro-h", "Electro Horizontal", "Stinger"),
+    ("st-electro-v", "Electro Vertical", "Stinger"),
+    ("st-fold", "Fold Wipe", "Stinger"),
+    ("st-triangles", "Triangle Cascade", "Stinger"),
+    ("st-bars", "Vertical Bars Wipe", "Stinger"),
 ];
 
 /// The transitions shown first, from what Anthony used most in Resolve.
