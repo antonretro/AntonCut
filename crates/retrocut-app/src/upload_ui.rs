@@ -18,6 +18,10 @@ impl App {
                     if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Make the thumbnail…")).on_hover_text("A frame, big words and a picture, saved as a 1280×720 PNG").clicked() {
                         self.open_thumbnail();
                     }
+                    ui.add_space(4.0);
+                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Make 3 Shorts from this video")).on_hover_text("Picks three strong moments (the top of a list first) and saves each as a 9:16 draft project with captions, in a Shorts folder beside this one. Nothing is exported.").clicked() {
+                        self.make_three_shorts();
+                    }
                     ui.add_space(10.0);
                     self.upload_fields(ui);
                     ui.add_space(10.0);

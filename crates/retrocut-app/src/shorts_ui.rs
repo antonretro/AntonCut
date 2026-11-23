@@ -51,7 +51,86 @@ pub(crate) fn short_project(item: &MediaItem, name: &str, at: Time, len: Time, w
     Ok(p)
 }
 
+/// "3 Shorts from this video": the strong moments of a finished video (see
+/// `retrocut_core::shorts::pick`), each as a 9:16 draft project of its own,
+/// the footage in the middle with its own blurred copy behind, captions on.
+pub(crate) fn shorts_from_video(p: &Project, count: usize) -> Result<Vec<(retrocut_core::shorts::Pick, Project)>, String> {
+    let tl = &p.timeline;
+    let sections: Vec<(String, f64, f64)> = tl.groups_in_order().into_iter().map(|(g, s)| (g.name.clone(), s.start.secs(), s.end.secs())).collect();
+    let words: Vec<(f64, f64)> = retrocut_core::captions::spoken(p).0.iter().map(|w| (w.start, w.end)).collect();
+    let total = tl.storyline_duration().secs();
+    let picks = retrocut_core::shorts::pick(&sections, &words, total, count);
+    if picks.is_empty() {
+        return Err("the video is too short for a Short (15 s at least)".into());
+    }
+    let title = retrocut_core::upload::title(p);
+    picks
+        .into_iter()
+        .enumerate()
+        .map(|(i, pick)| {
+            let mut s = p.clone();
+            s.timeline.keep_range(Time::from_secs(pick.start), Time::from_secs(pick.end)).map_err(|e| e.to_string())?;
+            let index = match s.formats.iter().position(|f| f.name == FORMAT) {
+                Some(i) => i,
+                None => {
+                    let rate = s.format().clone();
+                    s.formats.push(retrocut_core::Format { name: FORMAT.into(), width: 1080, height: 1920, fps_num: rate.fps_num, fps_den: rate.fps_den });
+                    s.formats.len() - 1
+                }
+            };
+            s.active_format = index;
+            s.backdrop = Some(retrocut_media::background::BLURRED_CLIP.into());
+            s.captions.show = !s.transcripts.is_empty();
+            s.name = format!("{title} Short {} - {}", i + 1, pick.name);
+            s.upload = Default::default();
+            s.thumbnail = Default::default();
+            s.review = Default::default();
+            Ok((pick, s))
+        })
+        .collect()
+}
+
+/// Where the Shorts of a project go: a "Shorts" folder beside it, one file
+/// each, never over one that is there.
+pub(crate) fn save_shorts(project_file: &std::path::Path, shorts: &[(retrocut_core::shorts::Pick, Project)]) -> Result<Vec<std::path::PathBuf>, String> {
+    let dir = project_file.parent().unwrap_or(std::path::Path::new(".")).join("Shorts");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (_, s) in shorts {
+        let stem: String = s.name.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '-' } else { c }).collect();
+        let mut path = dir.join(format!("{stem}.acproj"));
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{stem} ({n}).acproj"));
+            n += 1;
+        }
+        s.save(&path).map_err(|e| e.to_string())?;
+        out.push(path);
+    }
+    Ok(out)
+}
+
 impl App {
+    /// The "3 Shorts from this video" button: three drafts, saved beside the
+    /// project and opened in tabs. Nothing is exported.
+    pub(crate) fn make_three_shorts(&mut self) {
+        let Some(file) = self.path.clone() else {
+            self.status = "Save the project first: the Shorts go in a folder beside it.".into();
+            return;
+        };
+        let made = shorts_from_video(&self.project, 3).and_then(|s| save_shorts(&file, &s).map(|paths| (s, paths)));
+        match made {
+            Ok((shorts, paths)) => {
+                let list: Vec<String> = shorts.iter().map(|(p, _)| format!("{} ({:.0} s)", p.name, p.end - p.start)).collect();
+                for path in paths {
+                    self.open(path);
+                }
+                self.status = format!("Made {} Short drafts in the Shorts folder, each in its own tab: {}. Nothing is exported yet.", list.len(), list.join(", "));
+            }
+            Err(e) => self.status = format!("Couldn't make the Shorts: {e}"),
+        }
+    }
+
     /// Start: read the clip's sound in the background.
     pub(crate) fn make_short(&mut self, clicked: ClipId) {
         let tl = &self.project.timeline;

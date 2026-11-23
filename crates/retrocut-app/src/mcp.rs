@@ -122,6 +122,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("three_shorts", "3 Shorts from this video: picks strong moments of the finished video (a list video's top-ranked sections first, else its sections or stretches with the most talk; intro, outro, sponsor and honourable mentions left out), each 15 to 58 s ending in a pause, and saves each as a 9:16 draft project (footage centred over its blurred copy, captions on) in a Shorts folder beside the project. Nothing is exported. count defaults to 3. Returns the picks and files.", &["count?:number"]),
     ("upload_text", "The YouTube upload text made from the project: title, description draft (summary, sponsor line with link, chapters), chapters (one per section in order, 0:00 first, M:SS, each 10 s or longer) and tags (under 500 characters). Give any of title, summary, sponsor_line, sponsor_link, tags (extra, comma separated) to change what is kept in the project first.", &["title?:string", "summary?:string", "sponsor_line?:string", "sponsor_link?:string", "tags?:string"]),
     ("thumbnail", "Make the YouTube thumbnail as a 1280x720 PNG: the video's frame at `time` (seconds; default the one kept in the project, else 0), big outlined `text` (1 to 3 words; a word a line when long, \n for your own lines), an optional second picture `image` (a PNG path; it goes on the other side). side: left, centre or right; colour: white, yellow, red or green; font: Gilroy Black, Arial Black or Impact; titles: keep the video's own titles. What is given is kept in the project for the Thumbnail window. Returns the picture.", &["path:string", "text?:string", "time?:number", "image?:string", "side?:string", "colour?:string", "font?:string", "caps?:boolean", "titles?:boolean"]),
     ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
@@ -2461,6 +2462,18 @@ impl Server {
                     { "type": "text", "text": said },
                     { "type": "image", "data": base64(&png), "mimeType": "image/png" },
                 ]))
+            }
+            "three_shorts" => {
+                let file = self.path.clone().ok_or("save the project first: the Shorts go in a folder beside it")?;
+                let count = a["count"].as_u64().unwrap_or(3).clamp(1, 10) as usize;
+                let shorts = crate::shorts_ui::shorts_from_video(&self.project, count)?;
+                let paths = crate::shorts_ui::save_shorts(&file, &shorts)?;
+                let made: Vec<Value> = shorts
+                    .iter()
+                    .zip(&paths)
+                    .map(|((p, _), path)| json!({ "name": p.name, "from": p.start, "to": p.end, "seconds": (p.end - p.start), "why": p.why, "file": path }))
+                    .collect();
+                text(json!({ "shorts": made, "said": "Saved as draft projects; nothing exported" }))
             }
             "upload_text" => {
                 let before = self.project.upload.clone();

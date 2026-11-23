@@ -56,6 +56,7 @@ pub(crate) enum Cmd {
     FullScreen,
     ExportVideo,
     Thumbnail,
+    ThreeShorts,
     Record,
     Preferences,
     WhatsNew,
@@ -107,6 +108,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Zoom out", "Ctrl+−", "timeline smaller", Cmd::ZoomOut),
     c("Export the video", "", "render ship mp4 save video", Cmd::ExportVideo),
     c("Make a thumbnail…", "", "youtube picture png cover frame text", Cmd::Thumbnail),
+    c("Make 3 Shorts from this video", "", "vertical 9:16 reels tiktok clips drafts", Cmd::ThreeShorts),
     c("New project", "", "start", Cmd::NewProject),
     c("Open…", "Ctrl+O", "open project file", Cmd::Open),
     c("Open DaVinci Resolve project…", "", "import", Cmd::OpenResolve),
@@ -459,6 +461,7 @@ impl App {
             }
             Cmd::ExportVideo => self.page = Page::Ship,
             Cmd::Thumbnail => self.open_thumbnail(),
+            Cmd::ThreeShorts => self.make_three_shorts(),
             Cmd::Record => self.toggle_game_recording(),
             Cmd::Preferences => self.h.prefs = true,
             Cmd::WhatsNew => self.show_whats_new(),
