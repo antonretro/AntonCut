@@ -338,10 +338,8 @@ fn overlay_chain(o: &Overlay, size: (u32, u32), fps: (u32, u32), len: Time, inpu
         under
     };
     f += &format!("scale={fw}:{fh}:force_original_aspect_ratio=decrease:flags={flags},format=rgba,pad={fw}:{fh}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,{grade}format=rgba");
-    if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()) {
-        let (color, spill) = if key.kind == "green-screen" { ("0x00ff00", "green") } else { ("0x0000ff", "blue") };
-        let similarity = 0.10 + 0.22 * key.amount.clamp(0.0, 1.0);
-        f += &format!(",chromakey={color}:{similarity:.4}:0.04,despill=type={spill}:mix=0.15");
+    if let Some(key) = o.src.effects.iter().find(|effect| effect.on && effect.is_chroma_key()).and_then(|k| k.key_filter()) {
+        f += &format!(",{key}");
     }
     // Crop (as it is at the segment's start).
     // Each side up to 98%, and never all of the picture across or down.

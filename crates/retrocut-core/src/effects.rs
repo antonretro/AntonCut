@@ -89,9 +89,53 @@ const SHADOW_DIALS: [Dial; 3] = [
     Dial { key: "angle", label: "Angle", min: 0.0, max: 360.0, usual: 0.0, suffix: "°", hint: "Where the light comes from; 135° is top left, so the shadow falls down and right" },
 ];
 
+const TEMP_DIALS: [Dial; 1] = [
+    Dial { key: "temp", label: "Temperature", min: 1500.0, max: 15000.0, usual: 4500.0, suffix: " K", hint: "The light to balance for: low numbers warm the picture (candle, sunset), high numbers cool it (shade, overcast)" },
+];
+const SPLIT_TONE_DIALS: [Dial; 2] = [
+    Dial { key: "shadows", label: "Shadows", min: 0.0, max: 1.0, usual: 0.55, suffix: "", hint: "Colour pushed into the dark parts, round the colour wheel" },
+    Dial { key: "highlights", label: "Highlights", min: 0.0, max: 1.0, usual: 0.08, suffix: "", hint: "Colour pushed into the bright parts, round the colour wheel" },
+];
+const GRID_DIALS: [Dial; 1] = [
+    Dial { key: "size", label: "Columns", min: 2.0, max: 40.0, usual: 12.0, suffix: "", hint: "How many squares across" },
+];
+const LUMA_KEY_DIALS: [Dial; 1] = [
+    Dial { key: "level", label: "Level", min: 0.0, max: 1.0, usual: 0.1, suffix: "", hint: "How bright a part may be and still be keyed out (0 = only pure black)" },
+];
+const POINT_DIALS: [Dial; 2] = [
+    Dial { key: "x", label: "Across", min: 0.0, max: 1.0, usual: 0.22, suffix: "", hint: "Where across the picture (0 left, 1 right)" },
+    Dial { key: "y", label: "Down", min: 0.0, max: 1.0, usual: 0.2, suffix: "", hint: "Where down the picture (0 top, 1 bottom)" },
+];
+const REGION_DIALS: [Dial; 4] = [
+    Dial { key: "x", label: "Across", min: 0.0, max: 1.0, usual: 0.5, suffix: "", hint: "Middle of the box, across (0 left, 1 right)" },
+    Dial { key: "y", label: "Down", min: 0.0, max: 1.0, usual: 0.5, suffix: "", hint: "Middle of the box, down (0 top, 1 bottom)" },
+    Dial { key: "w", label: "Width", min: 0.02, max: 1.0, usual: 0.3, suffix: "", hint: "Box width, as a share of the picture" },
+    Dial { key: "h", label: "Height", min: 0.02, max: 1.0, usual: 0.2, suffix: "", hint: "Box height, as a share of the picture" },
+];
+const VIEW360_DIALS: [Dial; 2] = [
+    Dial { key: "yaw", label: "Look round", min: -180.0, max: 180.0, usual: 0.0, suffix: "°", hint: "Turn left and right in the 360° video" },
+    Dial { key: "pitch", label: "Look up", min: -90.0, max: 90.0, usual: 0.0, suffix: "°", hint: "Tilt up and down in the 360° video" },
+];
+const SHIFT_DIALS: [Dial; 1] = [
+    Dial { key: "shift", label: "Direction", min: -1.0, max: 1.0, usual: 1.0, suffix: "", hint: "Which way the fringes are pulled back (try -1 if the edges get worse)" },
+];
+const SLICE_DIALS: [Dial; 1] = [
+    Dial { key: "slices", label: "Slices", min: 2.0, max: 40.0, usual: 10.0, suffix: "", hint: "How many strips the picture is cut into" },
+];
+
 /// The extra dials of an effect, in the order they are shown.
 pub fn dials(kind: &str) -> &'static [Dial] {
     match kind {
+        "colour_temp" => &TEMP_DIALS,
+        "split_tone" => &SPLIT_TONE_DIALS,
+        "tinted_glow" => &TINT_DIALS,
+        "grid" => &GRID_DIALS,
+        "luma-key" => &LUMA_KEY_DIALS,
+        "lens_flare" => &POINT_DIALS,
+        "pixelate_region" | "blur_region" => &REGION_DIALS,
+        "view360" => &VIEW360_DIALS,
+        "fringe_fix" => &SHIFT_DIALS,
+        "slice" => &SLICE_DIALS,
         "tint" => &TINT_DIALS,
         "stopmotion" => &STOPMOTION_DIALS,
         "shadow" => &SHADOW_DIALS,
@@ -109,6 +153,10 @@ pub fn usual_colour(kind: &str) -> Option<[u8; 3]> {
     match kind {
         "shadow" => Some([0, 0, 0]),
         "sticker_border" => Some([255, 255, 255]),
+        "colour_fill" => Some([20, 24, 40]),
+        "color-key" => Some([0, 255, 0]),
+        "video_call" => Some([70, 205, 120]),
+        "grid" => Some([255, 255, 255]),
         _ => None,
     }
 }
@@ -157,7 +205,7 @@ impl Effect {
     /// A new effect of `kind` at its usual strength.
     pub fn new(kind: &str) -> Effect {
         let amount = match kind {
-            "mirror" | "kaleidoscope" | "invert" | "mono" | "gameboy" => 1.0,
+            "mirror" | "kaleidoscope" | "invert" | "mono" | "gameboy" | "colour_fill" | "video_call" | "video_camera" => 1.0,
             "shadow" => 0.6,
             _ => 0.5,
         };
@@ -181,8 +229,27 @@ impl Effect {
         matches!(self.kind.as_str(), "float" | "paper-wobble")
     }
 
+    /// Keys that cut out a background, worked into the overlay after its
+    /// grade (see `retrocut_playback::decode`), not the effect chain.
     pub fn is_chroma_key(&self) -> bool {
-        matches!(self.kind.as_str(), "green-screen" | "blue-screen")
+        matches!(self.kind.as_str(), "green-screen" | "blue-screen" | "color-key" | "luma-key")
+    }
+
+    /// The ffmpeg filters that key this clip's background out (RGBA in and out).
+    pub fn key_filter(&self) -> Option<String> {
+        let a = self.amount.clamp(0.0, 1.0);
+        Some(match self.kind.as_str() {
+            "green-screen" | "blue-screen" => {
+                let (color, spill) = if self.kind == "green-screen" { ("0x00ff00", "green") } else { ("0x0000ff", "blue") };
+                format!("chromakey={color}:{:.4}:0.04,despill=type={spill}:mix=0.15", 0.10 + 0.22 * a)
+            }
+            "color-key" => {
+                let [r, g, b] = self.colour.unwrap_or([0, 255, 0]);
+                format!("colorkey=0x{r:02x}{g:02x}{b:02x}:{:.4}:0.06", 0.05 + 0.35 * a)
+            }
+            "luma-key" => format!("lumakey=threshold={:.4}:tolerance={:.4}:softness={:.4}", self.dial("level"), 0.02 + 0.2 * a, 0.05 + 0.3 * a),
+            _ => return None,
+        })
     }
 
     pub fn name(&self) -> &'static str {
@@ -253,12 +320,64 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("tile-loop", "Infinite scroll tile", "Distort", "Seamless wraparound tiling loop for stacked images and patterns"),
     ("spin-loop", "Infinite spin loop", "Distort", "Continuous infinite 360° rotation loop"),
     ("stopmotion", "Stop motion", "Distort", "Stepped frame rate and subtle hand-held wiggle, like stop-motion"),
-    ("green-screen", "Green screen", "Glitch", "Remove a green background from an overlay"),
-    ("blue-screen", "Blue screen", "Glitch", "Remove a blue background from an overlay"),
+    ("green-screen", "Green screen", "Key", "Remove a green background from an overlay"),
+    ("blue-screen", "Blue screen", "Key", "Remove a blue background from an overlay"),
     ("shake", "Camera shake", "Glitch", "Handheld wobble"),
     ("denoise", "Denoise", "Clean-up", "Smooth out grainy, noisy footage"),
     ("deflicker", "Deflicker", "Clean-up", "Even out flickering brightness"),
     ("autocrop", "Auto crop", "Clean-up", "Finds the black border round the picture and zooms it away"),
+    // From DaVinci Resolve's effects library (docs/resolve-fx-checklist.md).
+    ("pixelate_region", "Pixelate a part", "Blur & sharpen", "Big pixels over one box only: hide a face, a username or a number"),
+    ("blur_region", "Blur a part", "Blur & sharpen", "Blur one box only: hide a face, a username or a number"),
+    ("sharpen_edges", "Sharpen edges", "Blur & sharpen", "Sharpens the outlines only, leaving flat areas and noise alone"),
+    ("ultra_sharpen", "Ultra sharpen", "Blur & sharpen", "Strong, clean sharpening that adapts to the detail (no white halos)"),
+    ("soften_sharpen", "Soften and sharpen", "Blur & sharpen", "Smooths tiny grain and noise while sharpening the bigger shapes"),
+    ("colour_temp", "Colour temperature", "Colour", "Balance the picture for warmer or cooler light (Resolve's Chromatic Adaptation)"),
+    ("contrast_pop", "Contrast pop", "Colour", "More punch in the middle tones without crushing the darks or the brights"),
+    ("dehaze", "Dehaze", "Colour", "Cuts through haze and fog: deeper darks, richer colour"),
+    ("colour_compress", "Colour compressor", "Colour", "Calms the loudest colours and leaves the gentle ones"),
+    ("gamut_limit", "Broadcast safe", "Colour", "Keeps light and colour inside TV-safe levels (Gamut limiter)"),
+    ("sd_colour", "Old SD colour fix", "Colour", "Corrects the colours of old standard-definition (DVD, capture card) video shown as HD"),
+    ("hdr_to_sdr", "Wide colour to normal", "Colour", "Brings washed-out wide-colour (Rec.2020) footage back to normal colour"),
+    ("false_colour", "False colour", "Colour", "Shows exposure as colours: blue too dark, green skin, red too bright"),
+    ("despill_green", "Despill (green)", "Colour", "Takes the green glow off edges after a green screen"),
+    ("despill_blue", "Despill (blue)", "Colour", "Takes the blue glow off edges after a blue screen"),
+    ("colour_fill", "Colour fill", "Colour", "Covers the picture with one colour; less strength lets it show through"),
+    ("film_look", "Film look", "Film", "Soft film curve, teal shadows, warm highlights and fine grain"),
+    ("split_tone", "Split tone", "Film", "One colour in the shadows and another in the highlights"),
+    ("halation", "Halation", "Film", "The red glow film gets round bright lights"),
+    ("tinted_glow", "ColorTone glow", "Film", "A soft glow in one colour of your choice"),
+    ("flicker", "Flicker", "Film", "Brightness flickers like an old projector"),
+    ("light_rays", "Light rays", "Light", "Rays of light stream out from the brightest parts"),
+    ("lens_flare", "Lens flare", "Light", "A bright flare and its ghosts, at any place on the picture"),
+    ("lens_reflections", "Lens reflections", "Light", "Faint ghosts of the bright parts, reflected across the lens"),
+    ("aperture_diffraction", "Star glints", "Light", "Bright points grow star-shaped spikes (Aperture diffraction)"),
+    ("haze", "Cinematic haze", "Light", "Soft, warm atmosphere with lifted blacks"),
+    ("beauty", "Beauty", "Clean-up", "Smooths skin while keeping eyes and edges sharp"),
+    ("dirt_removal", "Dust and dirt removal", "Clean-up", "Takes out specks that last one frame (dust, dirt, sparkles)"),
+    ("dead_pixel", "Dead pixel fixer", "Clean-up", "Fixes single stuck or dead pixels"),
+    ("deband", "Deband", "Clean-up", "Smooths the steps in skies and dark gradients"),
+    ("fringe_fix", "Colour fringe removal", "Clean-up", "Pulls red and blue fringes back into line (Chromatic aberration removal)"),
+    ("pencil_sketch", "Pencil sketch", "Stylize", "Grey pencil drawing of the picture"),
+    ("watercolour", "Watercolour", "Stylize", "Soft painted look with flat washes of colour"),
+    ("abstraction", "Abstraction", "Stylize", "Smooth, simplified shapes and colours, like a cartoon"),
+    ("prism_blur", "Prism blur", "Stylize", "Colours split outwards like light through a prism"),
+    ("duplicate", "Duplicate", "Stylize", "The picture repeated in a grid of copies"),
+    ("motion_trails", "Motion trails", "Stylize", "Bright moving things leave trails behind them"),
+    ("smear", "Smear", "Stylize", "Frames blend into each other: a dreamy, ghosted movement"),
+    ("fast_noise", "Fast noise", "Stylize", "Moving cloudy texture over the picture"),
+    ("jpeg_damage", "JPEG damage", "Glitch", "Blocky, over-compressed picture with smeared colour"),
+    ("texture_pop", "Texture pop", "Stylize", "Brings out fine texture: skin, fabric, stone"),
+    ("slice", "Slice", "Glitch", "The picture cut into strips pushed left and right"),
+    ("stretch_region", "Stretch middle", "Distort", "The middle stretched wide and the sides squeezed"),
+    ("view360", "360° video view", "Distort", "Look at part of a 360° video as a normal picture; strength zooms in"),
+    ("luma-key", "Luma key", "Key", "Cuts out the dark parts (or up to any brightness) of an overlay"),
+    ("color-key", "Colour key", "Key", "Cuts out any colour you pick from an overlay"),
+    ("matte_shrink", "Matte shrink", "Key", "Pulls a cut-out's edge in, to lose a fringe"),
+    ("matte_grow", "Matte grow", "Key", "Pushes a cut-out's edge out"),
+    ("grid", "Grid", "Overlay", "A grid of lines over the picture, for lining things up or a graph-paper look"),
+    ("video_call", "Video call", "Overlay", "The picture framed as a video-call window, with a lit border"),
+    ("video_camera", "Video camera", "Overlay", "Camcorder viewfinder: corner marks, blinking REC light and battery"),
 ];
 
 /// The made-up file path of an FX layer: a clip with no picture of its own
@@ -273,7 +392,7 @@ pub fn is_layer(path: &std::path::Path) -> bool {
 }
 
 /// The groups, in the order they are shown.
-pub const GROUPS: [&str; 7] = ["Blur & sharpen", "Light", "Retro", "Colour", "Distort", "Glitch", "Clean-up"];
+pub const GROUPS: [&str; 11] = ["Blur & sharpen", "Light", "Colour", "Film", "Retro", "Stylize", "Distort", "Glitch", "Key", "Overlay", "Clean-up"];
 
 /// An effect's name, or "" for one this version doesn't know.
 pub fn name(kind: &str) -> &'static str {
@@ -515,6 +634,18 @@ fn cb_cr(c: [f32; 3]) -> (f32, f32) {
     (cb * 224.0, cr * 224.0)
 }
 
+/// An ffmpeg colour.
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("0x{r:02x}{g:02x}{b:02x}")
+}
+
+/// Blend options that screen the second picture over the first by `k` on
+/// red, green and blue, keeping the first picture's see-through plane.
+fn screen(k: f32) -> String {
+    let k = n(k.clamp(0.0, 1.0));
+    format!("c0_mode=screen:c1_mode=screen:c2_mode=screen:c0_opacity={k}:c1_opacity={k}:c2_opacity={k}")
+}
+
 /// The filters for one effect, or `None` when it does nothing.
 ///
 /// Most run on light and colour (YUV) like the footage itself, which saves
@@ -537,6 +668,25 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             "format=yuva420p{};color=c=white:s={w}x{h}:r={}/{},trim=end_frame=1,format=yuva420p,{draw},\
              lutyuv=y='min(val*255/235,255)',loop=loop=-1:size=1{};{}{}blend=c0_mode=multiply:shortest=1",
             l("m"), fps.0.max(1), fps.1.max(1), l("k"), l("m"), l("k")
+        )
+    };
+    // Half and quarter sizes, for soft parts worked out small.
+    let (hw, hh) = (even(wf / 2.0).max(4), even(hf / 2.0).max(4));
+    let (qw, qh) = (even(wf / 4.0).max(4), even(hf / 4.0).max(4));
+    // `chain` mixed over the untouched picture by `k` (0 = untouched).
+    let mix_by = |chain: &str, k: f32| {
+        format!("split{}{};{}{}{};{}{}blend=all_opacity={}", l("mo"), l("mi"), l("mi"), chain, l("mw"), l("mw"), l("mo"), n(k.clamp(0.0, 1.0)))
+    };
+    let mix = |chain: &str| mix_by(chain, a);
+    // Local contrast: the light pushed away from a wide blur of itself by
+    // `k` (an unsharp mask far wider than ffmpeg's own allows), so middle
+    // tones get punch without the darks and brights clipping.
+    let local_contrast = |k: f32| {
+        format!(
+            "{YUV},split=3{}{}{};{}scale={qw}:{qh}:flags=area,gblur=sigma={},scale={w}:{h}:flags=bilinear{};\
+             {}{}blend=c0_mode=grainextract{};{}{}blend=c0_mode=grainmerge:c0_opacity={}",
+            l("la"), l("lb"), l("lc"), l("lb"), n((qh as f32 / 18.0).max(1.0)), l("lbl"),
+            l("lc"), l("lbl"), l("ld"), l("la"), l("ld"), n(k.clamp(0.0, 1.0))
         )
     };
     let f = match e.kind.as_str() {
@@ -827,7 +977,8 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
         "auto_white" => {
             // Grey-world white balance, mixed in by the amount: takes out a
             // colour cast (a screen gone blue) without bleaching game colours.
-            format!("split{}{};{}grayworld{};{}{}blend=all_opacity={}", l("o"), l("g"), l("g"), l("w"), l("o"), l("w"), n(a.clamp(0.0, 1.0)))
+            // (blend's opacity is the share of its first input.)
+            mix("grayworld")
         }
         "vignette" => shade(&format!("vignette=angle={}", n(0.15 + a * 0.75))),
         "fisheye" => format!("lenscorrection=k1={}:k2={}:i=bilinear", n(0.35 * a), n(0.15 * a)),
@@ -1060,6 +1211,311 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
                 n(my)
             )
         }
+        // ---- From DaVinci Resolve's library (docs/resolve-fx-checklist.md) ----
+        "pixelate_region" | "blur_region" => {
+            let bw = even(wf * e.dial("w")).clamp(2, (w & !1).max(2));
+            let bh = even(hf * e.dial("h")).clamp(2, (h & !1).max(2));
+            let x = ((wf * e.dial("x") - bw as f32 / 2.0).max(0.0) as u32).min(w.saturating_sub(bw)) & !1;
+            let y = ((hf * e.dial("y") - bh as f32 / 2.0).max(0.0) as u32).min(h.saturating_sub(bh)) & !1;
+            let inner = if e.kind == "pixelate_region" {
+                let block = (hf * (0.012 + 0.04 * a)).max(2.0);
+                let cols = ((bw as f32 / block).round() as u32).max(1);
+                let rows = ((bh as f32 / block).round() as u32).max(1);
+                format!("scale={cols}:{rows}:flags=area,scale={bw}:{bh}:flags=neighbor")
+            } else {
+                format!("gblur=sigma={}:steps=3", n((a * hf / 40.0).max(0.5)))
+            };
+            format!("split{}{};{}crop={bw}:{bh}:{x}:{y},{inner}{};{}{}overlay={x}:{y}", l("a"), l("b"), l("b"), l("c"), l("a"), l("c"))
+        }
+        // Negative strength on the edges only: smartblur sharpens there.
+        "sharpen_edges" => format!("{YUV},smartblur=lr=1.5:ls=-{}:lt=-6", n(a.max(0.01))),
+        "ultra_sharpen" => format!("cas=strength={}", n(a)),
+        "soften_sharpen" => format!("{YUV},smartblur=lr=1.2:ls={}:lt=8,unsharp=9:9:{}:9:9:0", n(0.7 * a), n(1.3 * a)),
+        "colour_temp" => format!("colortemperature=temperature={}:mix={}:pl=0.6", n(e.dial("temp")), n(a)),
+        // Local contrast: a sharpen so wide it lifts the middle tones.
+        "contrast_pop" => local_contrast(0.9 * a),
+        "texture_pop" => format!("{YUV},unsharp=lx=7:ly=7:la={}:cx=3:cy=3:ca=0", n(2.2 * a)),
+        "dehaze" => format!(
+            "eq=contrast={}:brightness={}:saturation={},{}",
+            n(1.0 + 0.25 * a), n(-0.06 * a), n(1.0 + 0.35 * a), local_contrast(0.6 * a)
+        ),
+        "colour_compress" => format!("vibrance=intensity={}", n(-a)),
+        "gamut_limit" => {
+            let (lo, hi) = (n(16.0 + 24.0 * a), n(240.0 - 24.0 * a));
+            format!("lutyuv=y='clip(val,16,235)':u='clip(val,{lo},{hi})':v='clip(val,{lo},{hi})'")
+        }
+        "sd_colour" | "hdr_to_sdr" => {
+            let from = if e.kind == "sd_colour" { "bt601-6-625" } else { "bt2020" };
+            mix(&format!("colorspace=all=bt709:iall={from}:fast=1"))
+        }
+        // Exposure bands as colours (in video levels): crushed blacks purple,
+        // dark blue, skin (about 45 to 55%) green, near white yellow, clipped
+        // red; everything else grey.
+        "false_colour" => {
+            let band = |c: [u32; 6]| format!(
+                "'if(lt(val,24),{},if(lt(val,60),{},if(between(val,118,140),{},if(between(val,205,229),{},if(gte(val,230),{},{})))))'",
+                c[0], c[1], c[2], c[3], c[4], c[5]
+            );
+            format!(
+                "format=yuv444p,pseudocolor=c0={}:c1={}:c2={}:index=0:opacity={}",
+                band([60, 41, 145, 210, 81, 999]).replace(",999)", ",val)"),
+                band([200, 240, 54, 16, 90, 128]),
+                band([200, 110, 34, 146, 240, 128]),
+                n(0.4 + 0.6 * a)
+            )
+        }
+        "despill_green" | "despill_blue" => {
+            let which = if e.kind == "despill_green" { "green" } else { "blue" };
+            format!("despill=type={which}:mix={}:expand=0", n(0.2 + 0.6 * a))
+        }
+        "colour_fill" => format!("drawbox=x=0:y=0:w=iw:h=ih:color={}@{}:t=fill", hex(e.colour.unwrap_or([20, 24, 40])), n(a)),
+        "film_look" => {
+            let k = |x: f32, y: f32| n(x + (y - x) * a);
+            format!(
+                "curves=all='0/{} 0.25/{} 0.5/0.5 0.75/{} 1/{}',colorbalance=rs={}:bs={}:rh={}:bh={},eq=saturation={},{}",
+                k(0.0, 0.05), k(0.25, 0.21), k(0.75, 0.79), k(1.0, 0.95),
+                n(-0.05 * a), n(0.06 * a), n(0.05 * a), n(-0.05 * a), n(1.0 - 0.1 * a),
+                noise(px(a * 10.0, 1), "t+u", 13)
+            )
+        }
+        "split_tone" => {
+            let off = |c: [f32; 3]| {
+                let m = (c[0] + c[1] + c[2]) / 3.0;
+                [(c[0] - m) * a * 0.6, (c[1] - m) * a * 0.6, (c[2] - m) * a * 0.6]
+            };
+            let (s, hi) = (off(hue_rgb(e.dial("shadows"))), off(hue_rgb(e.dial("highlights"))));
+            format!(
+                "colorbalance=rs={}:gs={}:bs={}:rh={}:gh={}:bh={}",
+                n(s[0]), n(s[1]), n(s[2]), n(hi[0]), n(hi[1]), n(hi[2])
+            )
+        }
+        "halation" => format!(
+            "{RGB},split{}{};{}curves=all='0/0 0.72/0 1/1',scale={qw}:{qh}:flags=area,colorchannelmixer=rr=1:gg=0.28:bb=0.08,gblur=sigma={},scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+            l("a"), l("b"), l("b"), n((hf / 4.0 / 45.0).max(1.0)), l("g"), l("a"), l("g"), screen(0.35 + 0.65 * a)
+        ),
+        "tinted_glow" => {
+            let c = hue_rgb(e.dial("hue"));
+            let m = [[c[0] * LUMA[0], c[0] * LUMA[1], c[0] * LUMA[2]], [c[1] * LUMA[0], c[1] * LUMA[1], c[1] * LUMA[2]], [c[2] * LUMA[0], c[2] * LUMA[1], c[2] * LUMA[2]]];
+            format!(
+                "{RGB},split{}{};{}curves=all='0/0 0.45/0 1/1',scale={qw}:{qh}:flags=area,{},gblur=sigma={},scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+                l("a"), l("b"), l("b"), mixer(m), n((hf / 4.0 / 30.0).max(1.0)), l("g"), l("a"), l("g"), screen(0.3 + 0.7 * a)
+            )
+        }
+        "flicker" => format!("eq=brightness='{}*({}-0.5)':eval=frame", n(0.22 * a), rand(&format!("floor({time}*24)"))),
+        "light_rays" => {
+            let copies = 7;
+            let mut g = format!("{RGB},split{}{};{}curves=all='0/0 0.68/0 1/1',scale={qw}:{qh}:flags=area,split={copies}", l("a"), l("b"), l("b"));
+            for k in 0..copies {
+                g += &l(&format!("r{k}"));
+            }
+            for k in 0..copies {
+                let s = 1.0 + (0.15 + 0.45 * a) * k as f32 / (copies - 1) as f32;
+                g += &format!(";{}scale={}:{}:flags=bilinear,crop={qw}:{qh}{}", l(&format!("r{k}")), even(qw as f32 * s), even(qh as f32 * s), l(&format!("z{k}")));
+            }
+            g += ";";
+            for k in 0..copies {
+                g += &l(&format!("z{k}"));
+            }
+            g + &format!(
+                "mix=inputs={copies},curves=all='0/0 0.6/1 1/1',scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+                l("g"), l("a"), l("g"), screen(0.25 + 0.5 * a)
+            )
+        }
+        "lens_flare" => {
+            // Drawn once on black and screened over every frame: a bright
+            // core with a halo where the light is, and coloured ghosts along
+            // the line through the middle of the picture.
+            let (cx, cy) = (e.dial("x") * wf, e.dial("y") * hf);
+            let (mx, my) = (wf / 2.0, hf / 2.0);
+            let d = |x: f32, y: f32| format!("hypot(X-{},Y-{})/{}", n(x), n(y), n(hf));
+            let core = format!("exp(-pow({}/0.04,2))", d(cx, cy));
+            let halo = format!("0.3*exp(-pow(({}-0.17)/0.012,2))", d(cx, cy));
+            let ghosts = [(0.55, 0.035, 0.22, [0.6, 0.8, 1.0]), (1.35, 0.07, 0.12, [1.0, 0.6, 0.3]), (1.75, 0.025, 0.3, [0.5, 1.0, 0.6]), (2.3, 0.11, 0.1, [0.7, 0.5, 1.0])];
+            let ch = |i: usize| {
+                let halo_c = [1.0, 0.8, 0.5][i];
+                let mut s = format!("{core}+{halo}*{}", n(halo_c));
+                for (t, r, k, c) in ghosts {
+                    let (gx, gy) = (cx + (mx - cx) * t, cy + (my - cy) * t);
+                    s += &format!("+{}*clip(({}-{})/0.006,0,1)", n(k * c[i]), n(r), d(gx, gy));
+                }
+                format!("'255*min(1,{s})'")
+            };
+            format!(
+                "{RGB}{};color=c=black:s={w}x{h}:r={}/{},trim=end_frame=1,format=gbrp,geq=g={}:b={}:r={},loop=loop=-1:size=1,format=gbrap{};{}{}blend={}:shortest=1",
+                l("m"), fps.0.max(1), fps.1.max(1), ch(1), ch(2), ch(0), l("k"), l("m"), l("k"), screen(a)
+            )
+        }
+        "lens_reflections" => format!(
+            "{RGB},split{}{};{}curves=all='0/0 0.7/0 1/1',scale={qw}:{qh}:flags=area,hflip,vflip,gblur=sigma={},colorchannelmixer=rr=0.9:gg=0.75:bb=1,split{}{};\
+             {}scale={}:{}:flags=bilinear,pad={qw}:{qh}:(ow-iw)/2:(oh-ih)/2{};{}{}blend=all_mode=screen,scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+            l("a"), l("b"), l("b"), n((qh as f32 / 60.0).max(0.5)), l("r1"), l("r2"),
+            l("r2"), even(qw as f32 * 0.55), even(qh as f32 * 0.55), l("r3"), l("r1"), l("r3"), l("g"), l("a"), l("g"), screen(0.3 + 0.6 * a)
+        ),
+        "aperture_diffraction" => {
+            let r = px(qh as f32 * (0.04 + 0.08 * a), 2);
+            format!(
+                "{RGB},split{}{};{}curves=all='0/0 0.8/0 1/1',scale={qw}:{qh}:flags=area,split{}{};{}dblur=angle=45:radius={r}{};{}dblur=angle=135:radius={r}{};\
+                 {}{}blend=all_mode=addition,curves=all='0/0 0.2/1 1/1',scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+                l("a"), l("b"), l("b"), l("s1"), l("s2"), l("s1"), l("d1"), l("s2"), l("d2"),
+                l("d1"), l("d2"), l("g"), l("a"), l("g"), screen(0.4 + 0.6 * a)
+            )
+        }
+        "haze" => format!(
+            "eq=contrast={}:brightness={}:saturation={},colorbalance=rm={}:bm={},{RGB},split{}{};{}scale={qw}:{qh}:flags=area,gblur=sigma={},scale={w}:{h}:flags=bilinear{};{}{}blend={}",
+            n(1.0 - 0.25 * a), n(0.05 * a), n(1.0 - 0.15 * a), n(0.04 * a), n(-0.03 * a),
+            l("a"), l("b"), l("b"), n((qh as f32 / 25.0).max(1.0)), l("g"), l("a"), l("g"), screen(0.3 * a)
+        ),
+        "beauty" => mix_by(
+            &format!("{YUV},bilateral=sigmaS={}:sigmaR=0.06:planes=7", n((hf / 180.0).max(1.0))),
+            0.85 * a,
+        ),
+        "dirt_removal" => mix("tmedian=radius=1"),
+        "dead_pixel" => mix(&format!("{YUV},removegrain=m0=1:m1=1:m2=1")),
+        "deband" => {
+            let t = n(0.01 + 0.03 * a);
+            format!("deband=1thr={t}:2thr={t}:3thr={t}:range={}:blur=1", px(8.0 + 24.0 * a, 1))
+        }
+        "fringe_fix" => {
+            let k = (e.dial("shift") * a * hf / 360.0).round() as i32;
+            if k == 0 { "null".to_string() } else { format!("rgbashift=rh={k}:bh={}", -k) }
+        }
+        "pencil_sketch" => format!(
+            "{RGB},{},split{}{};{}negate,gblur=sigma={}{};{}{}blend=all_mode=dodge,eq=contrast={}",
+            mixer([LUMA, LUMA, LUMA]), l("a"), l("b"), l("b"), n((hf / 180.0 * (0.5 + a)).max(0.5)), l("c"), l("c"), l("a"), n(1.0 + 0.6 * a)
+        ),
+        "watercolour" => {
+            let levels = (24.0 - 14.0 * a).round() as u32;
+            let q = format!("'floor(val*{levels}/256)*255/{}'", levels - 1);
+            format!(
+                "scale={hw}:{hh}:flags=area,bilateral=sigmaS={s}:sigmaR=0.15:planes=7,bilateral=sigmaS={s}:sigmaR=0.15:planes=7,scale={w}:{h}:flags=bicubic,lutrgb=r={q}:g={q}:b={q},gblur=sigma=1,eq=saturation={},{}",
+                n(1.0 + 0.2 * a), noise(px(3.0 + 4.0 * a, 1), "u", 21),
+                s = n((hh as f32 / 90.0).max(1.0))
+            )
+        }
+        "abstraction" => {
+            let levels = (14.0 - 8.0 * a).round() as u32;
+            let q = format!("'floor(val*{levels}/256)*255/{}'", levels - 1);
+            format!(
+                "scale={qw}:{qh}:flags=area,bilateral=sigmaS={s}:sigmaR=0.25:planes=7,bilateral=sigmaS={s}:sigmaR=0.25:planes=7,lutrgb=r={q}:g={q}:b={q},scale={w}:{h}:flags=bicubic",
+                s = n((qh as f32 / 40.0).max(1.0))
+            )
+        }
+        "prism_blur" => {
+            let z = 0.01 + 0.035 * a;
+            let big = |s: f32| format!("scale={}:{}:flags=bilinear,crop={w}:{h},setsar=1", even(wf * s).max(w), even(hf * s).max(h));
+            format!(
+                "format=gbrp,split=3{}{}{};{}{}{};{}{}{};{}{}{}mergeplanes=format=gbrp:map0s=0:map0p=0:map1s=2:map1p=1:map2s=1:map2p=2,gblur=sigma={}",
+                l("a"), l("b"), l("c"), l("b"), big(1.0 + z), l("bz"), l("c"), big(1.0 + 2.0 * z), l("cz"),
+                l("a"), l("bz"), l("cz"), n(0.5 + a * hf / 600.0)
+            )
+        }
+        "duplicate" => {
+            let k = (2.0 + (a * 2.0).round()) as usize;
+            let (cw, ch) = (even(wf / k as f32).max(2), even(hf / k as f32).max(2));
+            let mut g = format!("scale={cw}:{ch}:flags=area,split={k}");
+            (0..k).for_each(|i| g += &l(&format!("d{i}")));
+            g += ";";
+            (0..k).for_each(|i| g += &l(&format!("d{i}")));
+            g += &format!("hstack=inputs={k},split={k}");
+            (0..k).for_each(|i| g += &l(&format!("r{i}")));
+            g += ";";
+            (0..k).for_each(|i| g += &l(&format!("r{i}")));
+            g + &format!("vstack=inputs={k},scale={w}:{h}:flags=bilinear")
+        }
+        "motion_trails" => format!("{RGB},lagfun=decay={}", n(0.85 + 0.13 * a)),
+        "smear" => format!("tmix=frames={}", 2 + (6.0 * a).round() as u32),
+        "fast_noise" => format!(
+            "{YUV},split{}{};{}scale=32:18:flags=area,lutyuv=y=128:u=128:v=128,noise=c0s=100:c0f=t,tmix=frames=5,scale={w}:{h}:flags=bicubic{};{}{}blend=c0_mode=overlay:c0_opacity={}",
+            l("a"), l("b"), l("b"), l("n"), l("a"), l("n"), n(0.7 * a)
+        ),
+        "jpeg_damage" => {
+            let q = 2 + (14.0 * a).round() as u32;
+            let (bw, bh) = (even(wf / 8.0).max(2), even(hf / 8.0).max(2));
+            format!(
+                "format=yuv420p,split{}{};{}scale={bw}:{bh}:flags=area,scale={w}:{h}:flags=neighbor{};{}{}blend=c0_opacity={}:c1_opacity={}:c2_opacity={},lutyuv=y='{r}':u='{r}':v='{r}'",
+                l("a"), l("b"), l("b"), l("p"), l("p"), l("a"), n(0.3 * a), n(0.4 + 0.6 * a), n(0.4 + 0.6 * a),
+                r = format!("clip(floor(val/{q})*{q}+{},0,255)", q / 2)
+            )
+        }
+        "slice" => {
+            // Each strip pushed sideways by its own repeatable amount, done
+            // with a displacement map one column wide (it only changes down
+            // the picture).
+            let band = n((hf / e.dial("slices").round().max(2.0)).max(1.0));
+            let amp = n((a * wf * 0.1).min(127.0));
+            let xm = format!("'128+{amp}*(2*{}-1)'", rand(&format!("floor(Y/{band})")));
+            format!(
+                "format=gbrp,split=3{}{}{};{}scale=8:{h},geq=r={xm}:g={xm}:b={xm},scale={w}:{h}:flags=neighbor{};\
+                 {}lutrgb=r=128:g=128:b=128{};{}{}{}displace=edge=wrap",
+                l("a"), l("x"), l("y"), l("x"), l("xm"), l("y"), l("ym"), l("a"), l("xm"), l("ym")
+            )
+        }
+        "stretch_region" => {
+            let side = even(wf * 0.3).max(2);
+            let mid = w.saturating_sub(side * 2).max(2);
+            let new_side = even(side as f32 * (1.0 - 0.45 * a)).max(2);
+            let new_mid = (w.saturating_sub(new_side * 2)).max(2);
+            format!(
+                "split=3{}{}{};{}crop={side}:{h}:0:0,scale={new_side}:{h}{};{}crop={mid}:{h}:{side}:0,scale={new_mid}:{h}{};{}crop={side}:{h}:{}:0,scale={new_side}:{h}{};{}{}{}hstack=inputs=3,scale={w}:{h}",
+                l("l"), l("m"), l("r"), l("l"), l("l2"), l("m"), l("m2"), l("r"), w.saturating_sub(side), l("r2"), l("l2"), l("m2"), l("r2")
+            )
+        }
+        "view360" => {
+            let hfov = 120.0 - 80.0 * a;
+            let vfov = 2.0 * ((hfov.to_radians() / 2.0).tan() * hf / wf).atan().to_degrees();
+            format!(
+                "v360=input=e:output=flat:yaw={}:pitch={}:h_fov={}:v_fov={}:w={w}:h={h}:interp=linear",
+                n(e.dial("yaw")), n(e.dial("pitch")), n(hfov), n(vfov)
+            )
+        }
+        "matte_shrink" | "matte_grow" => {
+            let op = if e.kind == "matte_shrink" { "erosion" } else { "dilation" };
+            let steps = vec![op; 1 + (4.0 * a).round() as usize].join(",");
+            format!("format=rgba,split{}{};{}alphaextract,{steps}{};{}{}alphamerge", l("a"), l("b"), l("b"), l("m"), l("a"), l("m"))
+        }
+        "grid" => {
+            let cell = px(wf / e.dial("size").round().max(2.0), 2);
+            format!("drawgrid=w={cell}:h={cell}:t={}:c={}@{}", px(hf / 540.0, 1), hex(e.colour.unwrap_or([255, 255, 255])), n(0.15 + 0.6 * a))
+        }
+        "video_call" => {
+            let m = even(hf * 0.05).max(2);
+            let b = px(hf / 200.0, 2);
+            let (iw, ih) = (w.saturating_sub(m * 2).max(2) & !1, h.saturating_sub(m * 2).max(2) & !1);
+            let (ph, pw) = (px(hf * 0.06, 6), px(wf * 0.16, 12));
+            let (pxl, pyl) = (m + px(hf * 0.03, 2), (m + ih).saturating_sub(ph + px(hf * 0.03, 2)));
+            let dot = px(ph as f32 * 0.4, 2);
+            format!(
+                "scale={iw}:{ih}:flags=bicubic,pad={w}:{h}:{m}:{m}:color=0x1b1e25,\
+                 drawbox=x={}:y={}:w={}:h={}:color={}@{}:t={b},\
+                 drawbox=x={pxl}:y={pyl}:w={pw}:h={ph}:color=black@0.55:t=fill,\
+                 drawbox=x={}:y={}:w={dot}:h={dot}:color=white@0.9:t=fill",
+                m.saturating_sub(b), m.saturating_sub(b), iw + 2 * b, ih + 2 * b, hex(e.colour.unwrap_or([70, 205, 120])), n(0.35 + 0.65 * a),
+                pxl + (ph - dot) / 2, pyl + (ph - dot) / 2
+            )
+        }
+        "video_camera" => {
+            let o = n(0.45 + 0.55 * a);
+            let (m, len, t) = (px(hf * 0.07, 4), px(hf * 0.08, 6), px(hf / 270.0, 2));
+            let mut g = Vec::new();
+            for (cx, cy, sx, sy) in [(m, m, 0, 0), (w - m, m, 1, 0), (m, h - m, 0, 1), (w - m, h - m, 1, 1)] {
+                let x0 = if sx == 1 { cx - len } else { cx };
+                let y0 = if sy == 1 { cy - len } else { cy };
+                let xv = if sx == 1 { cx - t } else { cx };
+                let yh = if sy == 1 { cy - t } else { cy };
+                g.push(format!("drawbox=x={x0}:y={yh}:w={len}:h={t}:color=white@{o}:t=fill"));
+                g.push(format!("drawbox=x={xv}:y={y0}:w={t}:h={len}:color=white@{o}:t=fill"));
+            }
+            let dot = px(hf * 0.035, 4);
+            g.push(format!("drawbox=x={}:y={}:w={dot}:h={dot}:color=0xff2a2a@0.95:t=fill:enable='lt(mod({time},1),0.6)'", m + len / 2, m + len / 2));
+            let (bw, bh) = (px(hf * 0.07, 6), px(hf * 0.035, 4));
+            let (bx, by) = (w - m - len / 2 - bw, m + len / 2);
+            g.push(format!("drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=white@{o}:t={t}"));
+            g.push(format!("drawbox=x={}:y={}:w={}:h={}:color=white@{o}:t=fill", bx + t * 2, by + t * 2, (bw * 2 / 3).saturating_sub(t * 2).max(1), bh.saturating_sub(t * 4).max(1)));
+            let c = px(hf * 0.03, 4);
+            g.push(format!("drawbox=x={}:y={}:w={}:h={t}:color=white@{o}:t=fill", w / 2 - c, h / 2, c * 2));
+            g.push(format!("drawbox=x={}:y={}:w={t}:h={}:color=white@{o}:t=fill", w / 2, h / 2 - c, c * 2));
+            g.join(",")
+        }
         _ => return None,
     };
     Some(f)
@@ -1121,6 +1577,58 @@ mod tests {
             let made = if *id == "shadow" { shadow_filter(&list, (1920, 1080), "a") } else { filter(&list, (1920, 1080), (60, 1), "a") };
             assert!(made.is_some(), "{id} made nothing");
         }
+    }
+
+    /// Every effect's graph is run by the real ffmpeg (when it is on the
+    /// PATH) on a moving test picture, opaque and with see-through parts,
+    /// and must hand back whole frames of the same size.
+    #[test]
+    fn every_effect_runs_in_ffmpeg() {
+        use std::process::{Command, Stdio};
+        if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            eprintln!("ffmpeg not found: skipped");
+            return;
+        }
+        let (w, h) = (384u32, 216u32);
+        let mut failed = Vec::new();
+        for (id, ..) in EFFECTS {
+            let mut e = fx(id, 0.8);
+            if e.kind == "fringe_fix" { e.amount = 1.0; }
+            let chain = if e.is_shadow() {
+                shadow_filter(std::slice::from_ref(&e), (w, h), "a").map(|s| format!("{s},scale={w}:{h}"))
+            } else if e.is_chroma_key() {
+                e.key_filter()
+            } else {
+                filter_at(std::slice::from_ref(&e), (w, h), (10, 1), 0.0, "a")
+            };
+            let Some(chain) = chain else { continue };
+            for alpha in [false, true] {
+                let src = if alpha { "format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,W/3),0,255)'," } else { "" };
+                let graph = format!("[0:v]setsar=1,{src}{chain},format=rgba[out]");
+                let out = Command::new("ffmpeg")
+                    .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", &format!("testsrc2=s={w}x{h}:r=10:d=0.5"), "-filter_complex", &graph,
+                        "-map", "[out]", "-frames:v", "3", "-f", "rawvideo", "-"])
+                    .stdin(Stdio::null()).output().expect("ffmpeg runs");
+                let want = (w * h * 4 * 3) as usize;
+                if out.stdout.len() != want {
+                    failed.push(format!("{id} (alpha {alpha}): {} of {want} bytes: {}", out.stdout.len(), String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")));
+                }
+                // RC_FX_SHEET=<folder> [RC_FX_SOURCE=<video>]: also save one
+                // picture of each effect there, to look at.
+                if let (false, Ok(dir)) = (alpha, std::env::var("RC_FX_SHEET")) {
+                    let src = std::env::var("RC_FX_SOURCE").ok();
+                    let input: Vec<String> = match &src {
+                        Some(p) => vec!["-i".into(), p.clone()],
+                        None => vec!["-f".into(), "lavfi".into(), "-i".into(), format!("testsrc2=s={w}x{h}:r=10:d=1")],
+                    };
+                    let graph = format!("[0:v]scale={w}:{h},setsar=1,{chain},format=rgb24[out]");
+                    Command::new("ffmpeg").args(["-v", "error", "-y", "-nostdin"]).args(&input)
+                        .args(["-filter_complex", &graph, "-map", "[out]", "-ss", "0.5", "-frames:v", "1", &format!("{dir}/{id}.png")])
+                        .stdin(Stdio::null()).status().ok();
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
     #[test]

@@ -8,10 +8,10 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 ## Top of the list (Fusion effects)
 | Resolve | AntonCut | |
 |---|---|---|
-| Slice | — | 🔨 |
-| Stretch Region | — | 🔨 |
-| Video Call | — | 🔨 (video-call window frame) |
-| Video Camera | — | 🔨 (camcorder viewfinder overlay) |
+| Slice | Slice | ✅ |
+| Stretch Region | Stretch middle | ✅ |
+| Video Call | Video call | ✅ |
+| Video Camera | Video camera | ✅ |
 | Watermark | — | 🔨 (logo in a corner) |
 | *(effects above Slice: screenshot still to come)* | | |
 
@@ -23,77 +23,77 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 | Directional Blur | Directional blur | ✅ |
 | Gaussian Blur | Gaussian blur | ✅ |
 | Lens Blur | Lens / Bokeh blur | ✅ |
-| Mosaic Blur | Pixelate (whole picture) | 🟡 a region (faces, usernames) |
+| Mosaic Blur | Pixelate, Pixelate a part, Blur a part | ✅ |
 | Radial Blur | Zoom / Radial blur | ✅ |
 | Zoom Blur | Zoom / Radial blur | ✅ |
 
 ## Color
 | Resolve | AntonCut | |
 |---|---|---|
-| ACES Transform | — | 🔨 |
-| Chromatic Adaptation | — | 🔨 (white balance from one colour temperature to another) |
-| Color Compressor | — | 🔨 |
-| Color Space Transform | — | 🔨 |
+| ACES Transform | Colour temperature, Old SD colour fix, Wide colour to normal | 🟡 no ACES pipeline (not needed for game footage) |
+| Chromatic Adaptation | Colour temperature | ✅ |
+| Color Compressor | Colour compressor | ✅ |
+| Color Space Transform | Old SD colour fix (601→709), Wide colour to normal (2020→709) | ✅ |
 | Color Stabilizer | Deflicker | 🟡 colour too |
-| Contrast Pop | — | 🔨 |
+| Contrast Pop | Contrast pop | ✅ |
 | DCTL | — | 🔨 (as a .cube LUT loader) |
-| Dehaze | — | 🔨 |
-| Despill | — | 🔨 |
-| False Color | — | 🔨 |
-| Gamut Limiter | — | 🔨 |
-| Gamut Mapping | — | 🔨 |
+| Dehaze | Dehaze | ✅ |
+| Despill | Despill (green), Despill (blue) | ✅ |
+| False Color | False colour | ✅ |
+| Gamut Limiter | Broadcast safe | ✅ |
+| Gamut Mapping | Wide colour to normal | ✅ |
 | Invert Color | Invert | ✅ |
 
 ## Film Emulation
 | Resolve | AntonCut | |
 |---|---|---|
 | Camera Shake | Camera shake | ✅ |
-| ColorTone Diffuser | Soft glow | 🟡 tinted |
+| ColorTone Diffuser | ColorTone glow | ✅ |
 | Film Damage | Old film | ✅ |
 | Film Grain | Film grain | ✅ |
-| Film Look Creator | — | 🔨 |
-| Flicker Addition | — | 🔨 |
-| Halation | — | 🔨 |
-| Split Tone | — | 🔨 |
+| Film Look Creator | Film look | ✅ |
+| Flicker Addition | Flicker | ✅ |
+| Halation | Halation | ✅ |
+| Split Tone | Split tone | ✅ |
 | Vignette | Vignette | ✅ |
 
 ## Generate
 | Resolve | AntonCut | |
 |---|---|---|
-| Color Generator | Backgrounds | 🟡 a plain colour / gradient effect |
+| Color Generator | Colour fill (effect), Backgrounds | ✅ |
 | Color Palette | — | 🔨 |
-| Grid | — | 🔨 |
+| Grid | Grid | ✅ |
 
 ## Key
 | Resolve | AntonCut | |
 |---|---|---|
-| 3D Keyer | Green screen, Blue screen | 🟡 pick any colour |
-| Alpha Matte Shrink and Grow | — | 🔨 |
-| HSL Keyer | — | 🔨 |
-| Luma Keyer | — | 🔨 |
+| 3D Keyer | Green screen, Blue screen, Colour key (any colour) | ✅ |
+| Alpha Matte Shrink and Grow | Matte shrink, Matte grow | ✅ |
+| HSL Keyer | Colour key | 🟡 |
+| Luma Keyer | Luma key | ✅ |
 
 ## Light
 | Resolve | AntonCut | |
 |---|---|---|
-| Aperture Diffraction | — | 🔨 |
-| Cinematic Haze | — | 🔨 |
+| Aperture Diffraction | Star glints | ✅ |
+| Cinematic Haze | Cinematic haze | ✅ |
 | Glow | Soft glow, Bloom | ✅ |
-| Lens Flare | — | 🔨 |
-| Lens Reflections | — | 🔨 |
-| Light Rays | — | 🔨 |
+| Lens Flare | Lens flare | ✅ |
+| Lens Reflections | Lens reflections | ✅ |
+| Light Rays | Light rays | ✅ |
 
 ## OpenColorIO
 | Resolve | AntonCut | |
 |---|---|---|
 | OCIO CDL Transform | — | 🔨 |
-| OCIO Color Space | — | 🔨 |
+| OCIO Color Space | Old SD colour fix, Wide colour to normal | 🟡 |
 | OCIO Display | — | 🔨 |
 | OCIO File Transform | — | 🔨 |
 
 ## Refine
 | Resolve | AntonCut | |
 |---|---|---|
-| Beauty | — | 🔨 |
+| Beauty | Beauty | ✅ |
 | Blemish Removal | — | 🔨 |
 | Depth Map | — | 🔨 (AI pack) |
 | Relight | — | 🔨 |
@@ -101,12 +101,12 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 ## Revival
 | Resolve | AntonCut | |
 |---|---|---|
-| Automatic Dirt Removal | — | 🔨 |
-| Chromatic Aberration Removal | — | 🔨 |
-| Dead Pixel Fixer | — | 🔨 |
-| Deband | — | 🔨 |
+| Automatic Dirt Removal | Dust and dirt removal | ✅ |
+| Chromatic Aberration Removal | Colour fringe removal | ✅ |
+| Dead Pixel Fixer | Dead pixel fixer | ✅ |
+| Deband | Deband | ✅ |
 | Deflicker | Deflicker | ✅ |
-| Dust Buster | — | 🔨 |
+| Dust Buster | Dust and dirt removal | ✅ |
 | Frame Replacer | — | 🔨 |
 | Noise Reduction | Denoise | ✅ |
 | Patch Replacer | — | 🔨 |
@@ -115,46 +115,46 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 | Resolve | AntonCut | |
 |---|---|---|
 | Sharpen | Sharpen | ✅ |
-| Sharpen Edges | — | 🔨 |
-| Soften and Sharpen | — | 🔨 |
-| UltraSharpen | — | 🔨 |
+| Sharpen Edges | Sharpen edges | ✅ |
+| Soften and Sharpen | Soften and sharpen | ✅ |
+| UltraSharpen | Ultra sharpen | ✅ |
 
 ## Stylize
 | Resolve | AntonCut | |
 |---|---|---|
-| Abstraction | — | 🔨 |
+| Abstraction | Abstraction | ✅ |
 | Blanking Fill | Blurred backdrop, Show as 4:3 | ✅ |
 | Drop Shadow | Drop shadow | ✅ |
 | Edge Detect | Edge detect | ✅ |
 | Emboss | Emboss | ✅ |
 | Mirrors | Mirror, Kaleidoscope | ✅ |
-| Pencil Sketch | — | 🔨 |
-| Prism Blur | — | 🔨 |
+| Pencil Sketch | Pencil sketch | ✅ |
+| Prism Blur | Prism blur | ✅ |
 | Scanlines | Arcade scanlines | ✅ |
 | Stylize | Posterize, Halftone | 🟡 |
 | Tilt-Shift Blur | Tilt-shift | ✅ |
-| Watercolor | — | 🔨 |
+| Watercolor | Watercolour | ✅ |
 
 ## Temporal
 | Resolve | AntonCut | |
 |---|---|---|
 | Motion Blur | Motion blur | ✅ |
-| Motion Trails | — | 🔨 |
-| Smear | — | 🔨 |
+| Motion Trails | Motion trails | ✅ |
+| Smear | Smear | ✅ |
 | Stop Motion | Stop motion | ✅ |
 
 ## Texture
 | Resolve | AntonCut | |
 |---|---|---|
 | Analog Damage | VHS, Camcorder tape | ✅ |
-| Fast Noise | — | 🔨 |
-| JPEG Damage | — | 🔨 |
-| Texture Pop | — | 🔨 |
+| Fast Noise | Fast noise | ✅ |
+| JPEG Damage | JPEG damage | ✅ |
+| Texture Pop | Texture pop | ✅ |
 
 ## Transform
 | Resolve | AntonCut | |
 |---|---|---|
-| PanoMap | — | 🔨 |
+| PanoMap | 360° video view | ✅ |
 | Picture In Picture | Motion corner presets | ✅ |
 | Transform | Motion | ✅ |
 | Video Collage | Split screen | ✅ |
@@ -168,7 +168,7 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 ## Add-ons Anthony installed (not Resolve's own)
 | Add-on | Effect | |
 |---|---|---|
-| Krokodove | Bevel, Duplicate, Extrude, Generate, Pack, Rasterize, Spherize | 🔨 (Bevel, Duplicate, Spherize first) |
+| Krokodove | Bevel, Duplicate, Extrude, Generate, Pack, Rasterize, Spherize | 🟡 Duplicate done; Spherize = Fisheye; Bevel to come |
 | MagicAnimate | MagicAnimate V3 | AntonCut's motion presets and title animations cover it |
 
 ## Generators
