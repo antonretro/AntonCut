@@ -799,6 +799,26 @@ Double-click: add 5 s from here to the end of the storyline", h.path.display()))
         }
     }
 
+    /// File > Quick Export: export now with the last settings (the same
+    /// file name, encoder and size as the Export page), no questions asked.
+    /// The Export page opens to show the progress.
+    pub(crate) fn quick_export(&mut self, ctx: &egui::Context) {
+        if self.x.export_rx.is_some() {
+            self.status = "An export is already running.".into();
+            return;
+        }
+        if self.project.timeline.clips.is_empty() {
+            self.status = "Nothing to export yet: put a clip on the timeline first.".into();
+            return;
+        }
+        if self.x.out.trim().is_empty() {
+            self.x.out = self.default_output();
+        }
+        self.page = crate::Page::Ship;
+        self.start_export(ctx);
+        self.status = format!("Quick Export to {}", self.x.out.trim());
+    }
+
     fn start_export(&mut self, ctx: &egui::Context) {
         self.stop_playback();
         // The Ship page starts in this folder next time.

@@ -46,6 +46,18 @@ impl App {
             "Shortcuts",
             "AI packs",
         ];
+        // What each tab holds, for the search box (its headings and the
+        // words people look for).
+        const FINDS: [&str; 6] = [
+            "general saving autosave save backup start-up startup sound jingle editing copies proxies proxy cache projects folder library footage updates mcp ai assistant claude",
+            "timeline behaviour snapping ripple magnetic presets element presets",
+            "preview quality fast proxy full viewer scale playback",
+            "appearance theme colour accent ui animations motion buddy",
+            "shortcuts keys keyboard",
+            "ai packs models download",
+        ];
+        let search_id = egui::Id::new("prefs_search");
+        let mut search: String = ctx.data(|d| d.get_temp(search_id)).unwrap_or_default();
 
         egui::Window::new("Preferences")
             .open(&mut open)
@@ -54,11 +66,20 @@ impl App {
             .default_width(580.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search settings").desired_width(f32::INFINITY));
+                let q = search.trim().to_lowercase();
+                let hit = |i: usize| q.is_empty() || TABS[i].to_lowercase().contains(&q) || FINDS[i].split(' ').any(|w| w.starts_with(&q) || q.split(' ').all(|part| FINDS[i].contains(part)));
+                if !hit(tab) {
+                    if let Some(first) = (0..TABS.len()).find(|i| hit(*i)) {
+                        tab = first;
+                    }
+                }
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(150.0);
                         for (i, label) in TABS.iter().enumerate() {
-                            if ui.selectable_label(tab == i, *label).clicked() {
+                            if ui.add_enabled(hit(i), egui::SelectableLabel::new(tab == i, *label)).clicked() {
                                 tab = i;
                             }
                         }
@@ -83,7 +104,10 @@ impl App {
                     });
                 });
             });
-        ctx.data_mut(|d| d.insert_temp(tab_id, tab));
+        ctx.data_mut(|d| {
+            d.insert_temp(tab_id, tab);
+            d.insert_temp(search_id, search);
+        });
         self.h.prefs = open;
     }
 

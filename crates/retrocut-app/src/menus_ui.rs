@@ -152,6 +152,14 @@ impl App {
                 ui.close_menu();
                 self.import_timeline_dialog(ctx);
             }
+            if ui
+                .button("Quick Export")
+                .on_hover_text("Export the video now with the last export settings (file, size, encoder), like Resolve's Quick Export")
+                .clicked()
+            {
+                ui.close_menu();
+                self.quick_export(ctx);
+            }
             if ui.button("Export timeline (FCPXML / OTIO / EDL)…").clicked() {
                 ui.close_menu();
                 self.export_timeline_dialog();

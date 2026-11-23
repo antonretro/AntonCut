@@ -342,7 +342,6 @@ impl App {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
-                let cols = (((width - 16.0 + 8.0) / 138.0).floor() as usize).max(1);
                 // Search, then AntonCut's own titles and Resolve's in groups that fold.
                 let search_id = egui::Id::new("title-search");
                 let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -360,6 +359,7 @@ impl App {
                     .default_open(group == "AntonCut titles");
                 let header = if q.is_empty() { header } else { header.open(Some(true)) };
                 header.show(ui, |ui| {
+                let cols = (((ui.available_width() + 8.0) / 138.0).floor() as usize).max(1);
                 for row in list.chunks(cols) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
@@ -403,7 +403,7 @@ impl App {
                                 }
                                 let edge = if resp.hovered() { Stroke::new(1.5_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(70)) };
                                 p.rect_stroke(thumb, 4.0, edge, StrokeKind::Inside);
-                                p.text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
+                                p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, *name, FontId::proportional(10.5), TEXT);
                                 resp
                             });
                             if tile.inner.double_clicked() {

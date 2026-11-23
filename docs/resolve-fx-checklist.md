@@ -223,14 +223,14 @@ on/off switch, never baked into a clip, title or preset.
 - 🔨 The volume change shown on each audio clip
 - 🔨 Track names you can rename, and how many clips each track holds
 - 🔨 Auto-select switch on track headers
-- 🔨 In / Out marks on the ruler (I and O)
+- ✅ In / Out marks (I and O set a range on the timeline; Alt+X clears)
 - 🔨 Source viewer next to the timeline viewer
 - 🔨 Inspector File tab (codec, frame rate, size, path) and Image tab (scaling)
 - 🔨 Smart bins (folders that fill themselves)
-- 🔨 Quick Export (one click, last settings)
+- ✅ Quick Export (File > Quick Export: one click, last settings)
 - 🔨 DIM on the volume meter
 - 🔨 A link icon on linked clips
-- 🔨 Settings window with search and Reset per group
+- 🟡 Settings window with search (done); Reset per group still to do
 - 🔨 Subtitle rules as settings (characters per line, shortest caption, characters per second)
 - 🔨 Transcription language (Auto or chosen)
 - 🔨 Soft fades at audio cuts (no clicks)

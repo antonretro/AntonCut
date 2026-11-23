@@ -312,11 +312,11 @@ impl App {
             ] {
                 ui.selectable_value(&mut self.fx.tab, tab, label).on_hover_text(tip);
             }
-            if self.fx.tab != FxTab::Generators {
+            if self.fx.tab == FxTab::Video {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
-                    ui.selectable_value(&mut self.fx.list, true, "☰").on_hover_text("List: one row per effect");
-                    ui.selectable_value(&mut self.fx.list, false, "▦").on_hover_text("Tiles with a preview");
+                    ui.selectable_value(&mut self.fx.list, true, "List").on_hover_text("One row per effect");
+                    ui.selectable_value(&mut self.fx.list, false, "Tiles").on_hover_text("Tiles with a preview");
                 });
             }
         });
@@ -347,7 +347,6 @@ impl App {
             let matches = |e: &(&str, &str, &str, &str)| query.is_empty() || [e.1, e.2, e.3].iter().any(|s| s.to_lowercase().contains(&query));
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
-                let cols = (((width - 16.0 + 8.0) / 108.0).floor() as usize).max(1);
                 if query.is_empty() || "fx layer adjustment".contains(&query) {
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new("Layer").color(TEXT).strong());
@@ -419,6 +418,8 @@ impl App {
                             row.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click. ☆ stars it"));
                         }
                     } else {
+                    // Narrower than the panel: the group is indented.
+                    let cols = (((ui.available_width() + 8.0) / 108.0).floor() as usize).max(1);
                     for row in list.chunks(cols) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
