@@ -1097,6 +1097,16 @@ impl App {
                     self.make_short(id);
                     done = true;
                 }
+                ui.menu_button("3DS screens", |ui| {
+                    let two = crate::split_screen_ui::picture_size(&self.project, id).and_then(retrocut_core::three_ds::screens).is_some();
+                    ui.label(egui::RichText::new(if two { "A recording with both 3DS screens." } else { "Needs a recording with both 3DS screens (stacked or side by side)." }).small().color(crate::DIM));
+                    for (layout, name, _) in retrocut_core::three_ds::Layout::ALL {
+                        if ui.add_enabled(two, egui::Button::new(name)).clicked() {
+                            self.make_three_ds(id, layout);
+                            ui.close_menu();
+                        }
+                    }
+                });
                 ui.menu_button("Split screen", |ui| {
                     ui.label(egui::RichText::new("This clip and the video stacked above it, side by side. Missing pieces are copied from later in this footage.").small().color(crate::DIM));
                     for (layout, name, _) in retrocut_core::split_screen::Layout::ALL {

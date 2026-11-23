@@ -6,6 +6,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod upload_ui;
+mod thumbnail_ui;
+mod sponsor_ui;
 mod avatars_ui;
 mod backgrounds_ui;
 mod blocks_ui;
@@ -375,6 +378,8 @@ struct App {
     viewer_fullscreen: bool,
     /// Show where YouTube's player controls (or the Shorts buttons) sit over the video.
     yt_guide: bool,
+    /// The TikTok (1) or Reels (2) guide over the picture, 0 for none (see `viewer_ui.rs`).
+    phone_guide: u8,
     confirm_close: bool,
     /// File > Close Project asked for: shows the save prompt before going back to Home.
     confirm_close_project: bool,
@@ -409,6 +414,10 @@ struct App {
     toast: toasts::State,
     /// Edit ▸ History… is open (see `history_ui.rs`).
     history_open: bool,
+    /// The Thumbnail window (see `thumbnail_ui.rs`).
+    thumb: thumbnail_ui::State,
+    /// The Sponsors window (see `sponsor_ui.rs`).
+    sponsor: sponsor_ui::State,
     /// File ▸ Versions… is open (see `autosave.rs`).
     versions_open: bool,
     /// When the first save not yet kept as a version happened.
@@ -624,6 +633,7 @@ impl App {
         viewer_scale: ViewerScale::Fit,
         viewer_fullscreen: false,
         yt_guide: false,
+        phone_guide: 0,
         confirm_close: false,
         confirm_close_project: false,
         allow_close: false,
@@ -643,6 +653,8 @@ impl App {
             cmds: Default::default(),
             toast: Default::default(),
             history_open: false,
+            thumb: Default::default(),
+            sponsor: Default::default(),
             versions_open: false,
             version_since: None,
             meter: Default::default(),
@@ -2385,6 +2397,7 @@ impl App {
             Page::Captions => self.captions_page(ctx),
             Page::Check => self.check_page(ctx),
             Page::Ship => {
+                self.upload_panel(ctx);
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
             }
         }
@@ -2479,6 +2492,8 @@ impl App {
         }
         self.history_window(ctx);
         self.versions_window(ctx);
+        self.thumbnail_window(ctx);
+        self.sponsors_window(ctx);
         self.footage_download_window(ctx);
         self.autosave(ctx);
         self.exit_confirm(ctx);

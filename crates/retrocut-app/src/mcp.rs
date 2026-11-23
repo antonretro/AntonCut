@@ -122,6 +122,13 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("three_ds_layout", "Show a two-screen 3DS recording (both screens stacked, 400x480, or side by side, 720x240, any size) in a layout: stacked (top over bottom, as big as fits), top (top screen only, zoomed) or side (top left, bottom right, same height). When the bottom screen needs a place of its own it is a copy of the clip (same moment, sound off) on the row above; choosing again replaces it. One undo step.", &["clip_id:number", "layout:string"]),
+    ("sponsors", "The saved sponsors (name, read, logo, link, description line, lower third), saved once and put into any video with add_sponsor_block.", &[]),
+    ("save_sponsor", "Save a sponsor for every video (replaces one with the same name; fields left out are kept): name, read (what is said; it goes into the script), logo (picture path), link, line (for the description), lower (the lower third's words; default the name over the link).", &["name:string", "read?:string", "logo?:string", "link?:string", "line?:string", "lower?:string"]),
+    ("add_sponsor_block", "Put a saved sponsor into this video as its own section \"Sponsor: Name\" at the section edge nearest `at` (seconds): a placeholder as long as the read, a chapter marker, the logo in the top right corner and the lower third. What comes after moves later; nothing is cut. Its read goes into the script before the next section's heading, its link and line into the upload text if empty.", &["name:string", "at:number"]),
+    ("three_shorts", "3 Shorts from this video: picks strong moments of the finished video (a list video's top-ranked sections first, else its sections or stretches with the most talk; intro, outro, sponsor and honourable mentions left out), each 15 to 58 s ending in a pause, and saves each as a 9:16 draft project (footage centred over its blurred copy, captions on) in a Shorts folder beside the project. Nothing is exported. count defaults to 3. Returns the picks and files.", &["count?:number"]),
+    ("upload_text", "The YouTube upload text made from the project: title, description draft (summary, sponsor line with link, chapters), chapters (one per section in order, 0:00 first, M:SS, each 10 s or longer) and tags (under 500 characters). Give any of title, summary, sponsor_line, sponsor_link, tags (extra, comma separated) to change what is kept in the project first.", &["title?:string", "summary?:string", "sponsor_line?:string", "sponsor_link?:string", "tags?:string"]),
+    ("thumbnail", "Make the YouTube thumbnail as a 1280x720 PNG: the video's frame at `time` (seconds; default the one kept in the project, else 0), big outlined `text` (1 to 3 words; a word a line when long, \n for your own lines), an optional second picture `image` (a PNG path; it goes on the other side). side: left, centre or right; colour: white, yellow, red or green; font: Gilroy Black, Arial Black or Impact; titles: keep the video's own titles. What is given is kept in the project for the Thumbnail window. Returns the picture.", &["path:string", "text?:string", "time?:number", "image?:string", "side?:string", "colour?:string", "font?:string", "caps?:boolean", "titles?:boolean"]),
     ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
     ("plan_add", "Put a video or Short on the Plan calendar. date is YYYY-MM-DD. steps (list of strings) default to the usual ones for a video or Short; hours to 6 for a video, 0.5 for a Short. Returns its id.", &["title:string", "date:string", "short?:boolean", "hours?:number", "notes?:string", "steps?:array"]),
     ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board), thumb (path of its thumbnail picture), project (path of its .acproj, for the Go buttons).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean", "thumb?:string", "project?:string", "seconds?:number"]),
@@ -132,6 +139,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("remove_marker", "Remove a timeline marker by `marker_id`, or `all=true` to clear all markers.", &["marker_id?:number", "all?:boolean"]),
     ("export_chapters", "Return the timeline's markers formatted as YouTube chapter timestamps (`0:00 Intro`).", &[]),
     ("create_graphic", "Generate a custom transparent PNG graphic/banner (or run a custom Pillow/Python drawing `script` that writes to `OUT_PATH`), import it into the project, and optionally place it as an overlay at timeline time `at` with an entrance animation (`preset`: \"Slide in from left\", \"Pop in\", \"Fade in\", \"Top left\", \"Bottom left\", etc.). Built-in styles (`style`): \"metacritic\" (Critics badge + Players badge + title + subtitle), \"switch_banner\" (Nintendo Switch red/white lower third with rank badge), \"pill_banner\" (glass pill banner with accent stripe). Or pass `script` (Python/Pillow code using `OUT_PATH`, `WIDTH`, `HEIGHT`) so Claude/ChatGPT can design any custom graphic from scratch!", &["name?:string", "style?:string", "title?:string", "subtitle?:string", "rank?:string", "critics?:string", "players?:string", "accent?:string", "script?:string", "at?:number", "duration?:number", "lane?:number", "preset?:string", "x?:number", "y?:number", "scale?:number"]),
+    ("export_for_phones", "Export for YouTube Shorts, TikTok and Instagram Reels: one clean 1080x1920 video (captions burned in and lifted clear of the apps' buttons, sound at -14 LUFS, no watermark) saved as \"<project> - Shorts.mp4\", \" - TikTok.mp4\" and \" - Reels.mp4\" in `folder` (default: beside the project). The project itself is not changed.", &["folder?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: the fastest this PC has by default (the graphics card's), or \"x264\" for the processor's.", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
 ];
@@ -1451,6 +1459,29 @@ impl Server {
                 self.last_export = Some((report.path.clone(), self.project.clone()));
                 text(json!(format!("Exported and checked {} ({}; {})", report.path.display(), report.summary(), f.name)))
             }
+            "export_for_phones" => {
+                let dir = match a["folder"].as_str() {
+                    Some(d) => PathBuf::from(d),
+                    None => self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).ok_or("give a folder (the project isn't saved yet)")?,
+                };
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                crate::clean_ui::clean_now(&self.project);
+                let proj = crate::pages::phone_project(&self.project);
+                let f = proj.format();
+                let job = ExportJob {
+                    plan: retrocut_playback::plan(&proj),
+                    size: (f.width, f.height),
+                    backdrop: proj.backdrop.clone(),
+                    captions: retrocut_core::captions::script(&proj, (f.width, f.height), &crate::fonts::ass_info),
+                    overlay_from: Time::ZERO,
+                    out: crate::pages::phone_file(&dir, &self.project.name),
+                    encoder: retrocut_playback::hw::system_profile().fastest_h264(),
+                };
+                let report = export(&job, |_, _| true)?;
+                let files = crate::pages::copy_for_platforms(&report.path)?;
+                let secs = proj.timeline.effective_duration().secs();
+                text(json!({ "folder": dir, "files": files, "seconds": secs, "too_long_for": retrocut_core::platforms::too_long_for(secs), "checked": report.summary() }))
+            }
             "quality_check" => text(self.quality_check(a)?),
             "list_transition_kinds" => {
                 let kinds: Vec<Value> = retrocut_core::transitions::KINDS.iter().map(|(id, name, group)| json!({ "kind": id, "name": name, "group": group })).collect();
@@ -2410,6 +2441,142 @@ impl Server {
                 text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
             }
             "get_script" => text(json!({ "script": self.project.script })),
+            "thumbnail" => {
+                use retrocut_core::thumbnail::{Side, COLOURS};
+                let before = self.project.thumbnail.clone();
+                let th = &mut self.project.thumbnail;
+                if let Some(t) = a["text"].as_str() {
+                    th.text = t.to_string();
+                }
+                if let Some(t) = a["time"].as_f64() {
+                    th.at = Some(t.max(0.0));
+                }
+                match a["image"].as_str() {
+                    Some("") => th.image = None,
+                    Some(p) if Path::new(p).is_file() => th.image = Some(PathBuf::from(p)),
+                    Some(p) => return Err(format!("no picture at {p}")),
+                    None => {}
+                }
+                if let Some(s) = a["side"].as_str() {
+                    th.side = match s.to_lowercase().as_str() {
+                        "left" => Side::Left,
+                        "right" => Side::Right,
+                        "centre" | "center" | "middle" => Side::Centre,
+                        _ => return Err("side is left, centre or right".into()),
+                    };
+                }
+                if let Some(c) = a["colour"].as_str().or(a["color"].as_str()) {
+                    th.colour = COLOURS.iter().position(|(n, _)| n.eq_ignore_ascii_case(c)).ok_or("colour is white, yellow, red or green")? as u8;
+                }
+                if let Some(f) = a["font"].as_str() {
+                    th.font = retrocut_core::thumbnail::FONTS.iter().find(|n| n.eq_ignore_ascii_case(f)).ok_or("font is Gilroy Black, Arial Black or Impact")?.to_string();
+                }
+                if let Some(b) = a["caps"].as_bool() {
+                    th.caps = b;
+                }
+                if let Some(b) = a["titles"].as_bool() {
+                    th.titles = b;
+                }
+                let th = self.project.thumbnail.clone();
+                let out = PathBuf::from(string(a, "path")?);
+                let at = Time::from_secs(th.at.unwrap_or(0.0));
+                crate::thumbnail_ui::make(&self.project, &th, at, &out)?;
+                let png = std::fs::read(&out).map_err(|e| e.to_string())?;
+                let said = format!("Saved the 1280x720 thumbnail to {} (frame at {:.1} s)", out.display(), at.secs());
+                if self.project.thumbnail != before {
+                    self.changed(said.clone())?;
+                }
+                Ok(json!([
+                    { "type": "text", "text": said },
+                    { "type": "image", "data": base64(&png), "mimeType": "image/png" },
+                ]))
+            }
+            "three_ds_layout" => {
+                let clip = a["clip_id"].as_u64().ok_or("clip_id is needed")?;
+                let layout = retrocut_core::three_ds::Layout::from_name(&string(a, "layout")?).ok_or("layout is stacked, top or side")?;
+                let pic = crate::split_screen_ui::picture_size(&self.project, clip).ok_or("no clip with a picture by that id")?;
+                if retrocut_core::three_ds::screens(pic).is_none() {
+                    return Err(format!("this recording ({}x{}) isn't a two-screen 3DS one", pic.0, pic.1));
+                }
+                let f = self.project.format();
+                let frame = (f.width, f.height);
+                let copy = self.edit(|t| t.three_ds_layout(clip, pic, frame, layout))?;
+                self.changed(json!({ "layout": format!("{layout:?}"), "bottom_screen_copy": copy }).to_string())
+            }
+            "sponsors" => text(json!(crate::sponsor_ui::load())),
+            "save_sponsor" => {
+                let name = string(a, "name")?;
+                let mut list = crate::sponsor_ui::load();
+                let i = match list.iter().position(|s| s.name.trim().eq_ignore_ascii_case(name.trim())) {
+                    Some(i) => i,
+                    None => {
+                        list.push(retrocut_core::sponsor::Sponsor { name: name.trim().to_string(), ..Default::default() });
+                        list.len() - 1
+                    }
+                };
+                let s = &mut list[i];
+                for (key, field) in [("read", &mut s.read), ("link", &mut s.link), ("line", &mut s.line), ("lower", &mut s.lower)] {
+                    if let Some(v) = a[key].as_str() {
+                        *field = v.trim().to_string();
+                    }
+                }
+                match a["logo"].as_str() {
+                    Some("") => s.logo = None,
+                    Some(p) if Path::new(p).is_file() => s.logo = Some(PathBuf::from(p)),
+                    Some(p) => return Err(format!("no picture at {p}")),
+                    None => {}
+                }
+                let saved = s.clone();
+                crate::sponsor_ui::save(&list)?;
+                text(json!({ "saved": saved }))
+            }
+            "add_sponsor_block" => {
+                let name = string(a, "name")?;
+                let s = crate::sponsor_ui::find(&name).ok_or(format!("no saved sponsor called {name}: save_sponsor first"))?;
+                let at = Time::from_secs(num(a, "at")?.max(0.0));
+                let parts = crate::sponsor_ui::parts(&mut self.project, &s)?;
+                let index = self.project.timeline.sponsor_index(at);
+                let next = crate::sponsor_ui::section_at(&self.project, index);
+                let made = self.edit(|t| t.insert_sponsor(index, &s, &parts))?;
+                crate::sponsor_ui::after(&mut self.project, &s, next.as_deref());
+                self.changed(json!({ "section": s.section_name(), "group_id": made.group, "slot_clip_id": made.slot, "start": secs(made.start), "length": secs(made.len), "before_section": next }).to_string())
+            }
+            "three_shorts" => {
+                let file = self.path.clone().ok_or("save the project first: the Shorts go in a folder beside it")?;
+                let count = a["count"].as_u64().unwrap_or(3).clamp(1, 10) as usize;
+                let shorts = crate::shorts_ui::shorts_from_video(&self.project, count)?;
+                let paths = crate::shorts_ui::save_shorts(&file, &shorts)?;
+                let made: Vec<Value> = shorts
+                    .iter()
+                    .zip(&paths)
+                    .map(|((p, _), path)| json!({ "name": p.name, "from": p.start, "to": p.end, "seconds": (p.end - p.start), "why": p.why, "file": path }))
+                    .collect();
+                text(json!({ "shorts": made, "said": "Saved as draft projects; nothing exported" }))
+            }
+            "upload_text" => {
+                let before = self.project.upload.clone();
+                let u = &mut self.project.upload;
+                for (key, field) in [("title", &mut u.title), ("summary", &mut u.summary), ("sponsor_line", &mut u.sponsor_line), ("sponsor_link", &mut u.sponsor_link), ("tags", &mut u.tags)] {
+                    if let Some(v) = a[key].as_str() {
+                        *field = v.trim().to_string();
+                    }
+                }
+                let p = &self.project;
+                let chapters: Vec<String> = retrocut_core::upload::chapters(&p.timeline).iter().map(|(at, n)| format!("{} {n}", retrocut_core::upload::stamp(*at))).collect();
+                let out = json!({
+                    "title": retrocut_core::upload::title(p),
+                    "description": retrocut_core::upload::description(p),
+                    "chapters": chapters,
+                    "tags": retrocut_core::upload::tags(p),
+                    "sponsor": retrocut_core::upload::sponsor(&p.timeline),
+                    "warning": (chapters.len() < 3).then_some("YouTube needs 3 or more chapters, each 10 s or longer"),
+                });
+                if self.project.upload != before {
+                    self.changed(out.to_string())
+                } else {
+                    text(out)
+                }
+            }
             "plan" => {
                 let board = crate::ideas::Board::load();
                 let mut items: Vec<&crate::ideas::Idea> = board.ideas.iter().filter(|i| !i.due.is_empty()).collect();

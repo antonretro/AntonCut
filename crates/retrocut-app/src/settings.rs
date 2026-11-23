@@ -11,6 +11,11 @@ const MAX_RECENT: usize = 12;
 static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Stop `Settings::save` writing anything, for the rest of this run.
+/// Whether this process never writes the user's files (the windowless mode).
+pub fn is_read_only() -> bool {
+    READ_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn read_only() {
     READ_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }

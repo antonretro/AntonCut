@@ -22,6 +22,8 @@ wgpu = { version = "24", default-features = false, features = ["dx12", "wgsl"] }
 rfd = "0.15"
 # Pictures from the windowless mode (windowless.rs).
 png = "0.18"
+# Measures the thumbnail words with the font itself (thumbnail_ui.rs).
+ab_glyph = "0.2"
 tempfile = "3"
 serde.workspace = true
 serde_json.workspace = true
