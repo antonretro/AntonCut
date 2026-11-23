@@ -65,6 +65,12 @@ pub struct Idea {
     pub hours: f32,
     /// What to do, in order, ticked off as it is done.
     pub steps: Vec<Step>,
+    /// The thumbnail picture (made in Photoshop or anywhere), "" for none.
+    pub thumb: String,
+    /// The project file, for the calendar's Go buttons ("" = not linked).
+    pub path: String,
+    /// The video's length in seconds, last time its project was open (0 = unknown).
+    pub secs: f64,
 }
 
 /// One thing to do for a video.
@@ -157,6 +163,13 @@ pub struct State {
     /// The month the Calendar shows, as months since year 0 (None = this month).
     pub(crate) month: Option<i64>,
     pub(crate) new_due: String,
+    /// The card the calendar shows big (a picture or project dropped on the
+    /// Calendar goes to it).
+    pub(crate) shown: Option<u64>,
+    /// Thumbnail pictures, loaded off the main thread.
+    pub(crate) thumbs: std::collections::HashMap<String, Option<eframe::egui::TextureHandle>>,
+    pub(crate) thumb_tx: std::sync::mpsc::Sender<(String, Option<(u32, u32, Vec<u8>)>)>,
+    pub(crate) thumb_rx: std::sync::mpsc::Receiver<(String, Option<(u32, u32, Vec<u8>)>)>,
     pub(crate) new_title: String,
     pub(crate) new_short: bool,
     /// The card opened for editing.
@@ -184,7 +197,8 @@ impl State {
 
 impl Default for State {
     fn default() -> Self {
-        State { board: Board::load(), stamp: Board::modified(), focus: None, month: None, new_due: String::new(), new_title: String::new(), new_short: false, open: None, deleting: None }
+        let (thumb_tx, thumb_rx) = std::sync::mpsc::channel();
+        State { board: Board::load(), stamp: Board::modified(), focus: None, month: None, new_due: String::new(), shown: None, thumbs: Default::default(), thumb_tx, thumb_rx, new_title: String::new(), new_short: false, open: None, deleting: None }
     }
 }
 

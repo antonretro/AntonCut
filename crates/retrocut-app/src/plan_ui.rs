@@ -72,6 +72,40 @@ enum Act {
     Open(String),
     Month(i64),
     Add,
+    /// Choose a thumbnail picture for it.
+    PickThumb(u64),
+    /// Link its project file.
+    PickProject(u64),
+    /// Open its project and go where its step is done.
+    Go(u64, Go),
+}
+
+/// Where a step is done in AntonCut.
+#[derive(Clone, Copy)]
+pub(crate) enum Go {
+    Voice,
+    Page(crate::Page),
+    Thumb,
+}
+
+/// Where the step `text` is done, if AntonCut does it.
+fn go_for(text: &str) -> Option<(Go, &'static str)> {
+    let t = text.to_lowercase();
+    if t.contains("voice") {
+        Some((Go::Voice, "Voice it"))
+    } else if t.contains("thumbnail") {
+        Some((Go::Thumb, "Add thumbnail"))
+    } else if t.contains("script") {
+        Some((Go::Page(crate::Page::Script), "Open script"))
+    } else if t.contains("quality") || t.contains("export") {
+        Some((Go::Page(crate::Page::Check), "Check it"))
+    } else if t.contains("upload") {
+        Some((Go::Page(crate::Page::Ship), "Export"))
+    } else if t.contains("edit") || t.contains("fit") || t.contains("cut it") || t.contains("moment") || t.contains("card") {
+        Some((Go::Page(crate::Page::Edit), "Edit"))
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -83,6 +117,12 @@ impl App {
         let mut queue: Vec<(i64, u64)> = self.h.ideas.board.ideas.iter().filter(|i| i.stage != Stage::Published).filter_map(|i| day_of(&i.due).map(|d| (d, i.id))).collect();
         queue.sort();
         let focus = self.h.ideas.focus.filter(|id| self.h.ideas.board.ideas.iter().any(|i| i.id == *id)).or(queue.first().map(|q| q.1));
+        self.h.ideas.shown = focus;
+        // Thumbnails finished loading.
+        while let Ok((path, img)) = self.h.ideas.thumb_rx.try_recv() {
+            let tex = img.map(|(w, h, rgba)| ctx.load_texture(format!("plan-thumb-{path}"), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
+            self.h.ideas.thumbs.insert(path, tex);
+        }
         let (ty, tm, _) = crate::library::civil(now);
         let month = self.h.ideas.month.unwrap_or(ty * 12 + tm - 1);
 
@@ -126,8 +166,58 @@ impl App {
                     }
                     Some(idea) => {
                         let is_next = queue.first().map(|q| q.1) == Some(idea.id);
+                        let tex = self.thumb(ctx, &idea.thumb);
+                        // Its length, when its project is the one open.
+                        let open_len = (!idea.path.is_empty() && self.path.as_deref() == Some(std::path::Path::new(&idea.path))).then(|| self.project.timeline.duration().secs());
+                        if let Some(l) = open_len.filter(|l| (l - idea.secs).abs() > 0.5) {
+                            if let Some(i) = self.h.ideas.board.get(idea.id) {
+                                i.secs = l;
+                            }
+                            self.h.ideas.save();
+                        }
+                        let length = open_len.or(Some(idea.secs));
                         egui::Frame::new().fill(BG1).corner_radius(14).inner_margin(24.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            // The thumbnail, 16:9, or a place to put one.
+                            let w = ui.available_width();
+                            let (bx, resp) = ui.allocate_exact_size(Vec2::new(w, (w * 9.0 / 16.0).min(240.0)), Sense::click());
+                            let bx = Rect::from_center_size(bx.center(), Vec2::new(bx.height() * 16.0 / 9.0, bx.height()));
+                            let p = ui.painter();
+                            let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+                            match &tex {
+                                Some(t) => {
+                                    // As YouTube shows it: rounded corners, "New" and the length.
+                                    egui::Image::new((t.id(), bx.size())).corner_radius(12).paint_at(ui, bx);
+                                    let badge = |p: &egui::Painter, text: String, at: Pos2, align: Align2| {
+                                        let g = p.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
+                                        let r = align.anchor_size(at, g.size() + Vec2::new(10.0, 4.0));
+                                        p.rect_filled(r, 4.0, Color32::from_black_alpha(200));
+                                        p.galley(r.min + Vec2::new(5.0, 2.0), g, Color32::WHITE);
+                                    };
+                                    if idea.stage != Stage::Published {
+                                        badge(p, "New".into(), bx.min + Vec2::new(8.0, 8.0), Align2::LEFT_TOP);
+                                    }
+                                    if let Some(len) = length.filter(|l| *l > 0.0) {
+                                        let s = len.round() as u64;
+                                        let text = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+                                        badge(p, text, bx.max - Vec2::new(8.0, 8.0), Align2::RIGHT_BOTTOM);
+                                    }
+                                    if resp.hovered() || dragging {
+                                        p.rect_filled(bx, 10.0, Color32::from_black_alpha(140));
+                                        p.text(bx.center(), Align2::CENTER_CENTER, if dragging { "Drop to replace" } else { "Change thumbnail" }, FontId::proportional(15.0), Color32::WHITE);
+                                    }
+                                }
+                                None => {
+                                    p.rect_filled(bx, 10.0, if resp.hovered() || dragging { BG2 } else { BG0 });
+                                    p.rect_stroke(bx, 10.0, Stroke::new(1.5_f32, if dragging { accent() } else { DIM.gamma_multiply(0.5) }), StrokeKind::Inside);
+                                    p.text(bx.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, "Thumbnail", FontId::proportional(17.0), TEXT);
+                                    p.text(bx.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Drop your picture here, or click to choose", FontId::proportional(12.5), DIM);
+                                }
+                            }
+                            if resp.clicked() {
+                                acts.push(Act::PickThumb(idea.id));
+                            }
+                            ui.add_space(14.0);
                             let label = if idea.stage == Stage::Published { "OUT" } else if is_next { "UP NEXT" } else { "PLANNED" };
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(label).size(12.0).strong().color(accent()));
@@ -171,11 +261,46 @@ impl App {
                                         p.circle_stroke(c, 8.0, Stroke::new(1.5_f32, if Some(k) == now_step { accent() } else { DIM }));
                                     }
                                     let colour = if s.done { DIM } else if Some(k) == now_step { Color32::WHITE } else { TEXT };
-                                    p.text(Pos2::new(row.min.x + 32.0, row.center().y), Align2::LEFT_CENTER, &s.text, FontId::proportional(15.0), colour);
-                                    if Some(k) == now_step {
-                                        p.text(Pos2::new(row.max.x - 8.0, row.center().y), Align2::RIGHT_CENTER, "do this now", FontId::proportional(12.0), accent());
+                                    // Long steps fade out before the Go button rather than run under it.
+                                    let right = if Some(k) == now_step && go_for(&s.text).is_some() { row.max.x - 124.0 } else { row.max.x - 6.0 };
+                                    let g = p.layout_no_wrap(s.text.clone(), FontId::proportional(15.0), colour);
+                                    let clip = Rect::from_min_max(Pos2::new(row.min.x + 32.0, row.min.y), Pos2::new(right, row.max.y));
+                                    let long = g.size().x > clip.width();
+                                    p.with_clip_rect(clip).galley(Pos2::new(clip.min.x, row.center().y - g.size().y / 2.0), g, colour);
+                                    if long {
+                                        let fade = Rect::from_min_max(Pos2::new(right - 28.0, row.min.y), Pos2::new(right, row.max.y));
+                                        let bg = if resp.hovered() { BG2 } else { BG1 };
+                                        let mut mesh = egui::Mesh::default();
+                                        mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
+                                        mesh.colored_vertex(fade.right_top(), bg);
+                                        mesh.colored_vertex(fade.right_bottom(), bg);
+                                        mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
+                                        mesh.add_triangle(0, 1, 2);
+                                        mesh.add_triangle(0, 2, 3);
+                                        p.add(mesh);
                                     }
-                                    if resp.clicked() {
+                                    if long && resp.hovered() {
+                                        resp.clone().on_hover_text(&s.text);
+                                    }
+                                    let mut go_hit = false;
+                                    if Some(k) == now_step {
+                                        match go_for(&s.text) {
+                                            Some((go, label)) => {
+                                                let b = Rect::from_min_size(Pos2::new(row.max.x - 116.0, row.min.y + 3.0), Vec2::new(112.0, row.height() - 6.0));
+                                                let r = ui.interact(b, ui.id().with(("plan-go", idea.id, k)), Sense::click()).on_hover_text("Go and do it now");
+                                                p.rect_filled(b, 7.0, if r.hovered() { accent() } else { accent().gamma_multiply(0.85) });
+                                                p.text(b.center(), Align2::CENTER_CENTER, format!("{label}  →"), FontId::proportional(13.0), Color32::WHITE);
+                                                if r.clicked() {
+                                                    acts.push(Act::Go(idea.id, go));
+                                                }
+                                                go_hit = r.hovered();
+                                            }
+                                            None => {
+                                                p.text(Pos2::new(row.max.x - 8.0, row.center().y), Align2::RIGHT_CENTER, "do this now", FontId::proportional(12.0), accent());
+                                            }
+                                        }
+                                    }
+                                    if resp.clicked() && !go_hit {
                                         acts.push(Act::Tick(idea.id, k));
                                     }
                                 }
@@ -184,8 +309,25 @@ impl App {
                                 ui.add_space(8.0);
                                 ui.add(egui::Label::new(egui::RichText::new(idea.notes.trim()).color(DIM)).wrap());
                             }
-                            ui.add_space(14.0);
+                            ui.add_space(10.0);
                             ui.horizontal(|ui| {
+                                let name = std::path::Path::new(&idea.path).file_stem().map(|s| s.to_string_lossy().to_string());
+                                ui.label(egui::RichText::new("Project:").color(DIM));
+                                match &name {
+                                    Some(n) => ui.label(egui::RichText::new(n).color(TEXT)),
+                                    None => ui.label(egui::RichText::new("not linked").color(DIM)),
+                                };
+                                if ui.small_button(if name.is_some() { "Change" } else { "Link…" }).on_hover_text("Choose this video's project file (or drop it on the Calendar)").clicked() {
+                                    acts.push(Act::PickProject(idea.id));
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if !idea.path.is_empty() {
+                                    if ui.add(egui::Button::new(egui::RichText::new("Open project").color(Color32::WHITE)).fill(accent()).min_size(Vec2::new(130.0, 30.0))).clicked() {
+                                        acts.push(Act::Go(idea.id, Go::Page(crate::Page::Edit)));
+                                    }
+                                } else {
                                 match &idea.project {
                                     Some(name) => {
                                         if ui.add(egui::Button::new(egui::RichText::new("Open project").color(Color32::WHITE)).fill(accent()).min_size(Vec2::new(130.0, 30.0))).clicked() {
@@ -197,6 +339,7 @@ impl App {
                                             acts.push(Act::Start(idea.id));
                                         }
                                     }
+                                }
                                 }
                                 if idea.stage != Stage::Published && ui.add(egui::Button::new("It's out").min_size(Vec2::new(90.0, 30.0))).on_hover_text("Mark it published").clicked() {
                                     acts.push(Act::Publish(idea.id));
@@ -220,6 +363,15 @@ impl App {
                         p.text(Pos2::new(row.min.x + 14.0, row.center().y), Align2::LEFT_CENTER, short_date(d), FontId::proportional(13.0), DIM);
                         let dot = Pos2::new(row.min.x + 104.0, row.center().y);
                         p.circle_filled(dot, 4.0, if idea.short { SHORT_BLUE } else { accent() });
+                        let thumb_tex = self.h.ideas.thumbs.get(&idea.thumb).cloned().flatten();
+                        let dot = match thumb_tex {
+                            Some(t) => {
+                                let r = Rect::from_min_size(Pos2::new(dot.x + 10.0, row.min.y + 6.0), Vec2::new(28.0 * 16.0 / 9.0, 28.0));
+                                p.add(egui::Shape::image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE));
+                                Pos2::new(r.max.x, dot.y)
+                            }
+                            None => dot,
+                        };
                         let title = p.layout_no_wrap(idea.title.clone(), FontId::proportional(14.5), TEXT);
                         let clip = Rect::from_min_max(Pos2::new(dot.x + 12.0, row.min.y), Pos2::new(row.max.x - 60.0, row.max.y));
                         p.with_clip_rect(clip).galley(Pos2::new(clip.min.x, row.center().y - title.size().y / 2.0), title, TEXT);
@@ -258,6 +410,17 @@ impl App {
                     ideas.focus = None;
                     ideas.save();
                 }
+                Act::PickThumb(id) => {
+                    if let Some(f) = rfd::FileDialog::new().set_title("Choose the thumbnail").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
+                        self.set_plan_thumb(id, f);
+                    }
+                }
+                Act::PickProject(id) => {
+                    if let Some(f) = rfd::FileDialog::new().set_title("Choose this video's project").add_filter("AntonCut project", &["acproj", "rcproj"]).pick_file() {
+                        self.set_plan_project(id, f);
+                    }
+                }
+                Act::Go(id, go) => self.plan_go(id, go),
                 Act::Start(id) => self.start_idea(id),
                 Act::Open(name) => self.open_idea_project(&name),
                 Act::Add => {
@@ -276,6 +439,93 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// The thumbnail's texture, loading it in the background the first time.
+    fn thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+        if path.is_empty() {
+            return None;
+        }
+        if let Some(t) = self.h.ideas.thumbs.get(path) {
+            return t.clone();
+        }
+        self.h.ideas.thumbs.insert(path.to_string(), None);
+        let (tx, ctx, path) = (self.h.ideas.thumb_tx.clone(), ctx.clone(), path.to_string());
+        std::thread::spawn(move || {
+            let size = (640, 360);
+            let img = retrocut_media::thumbs::thumbnail(std::path::Path::new(&path), true, 0.0, size).map(|rgba| (size.0, size.1, rgba));
+            tx.send((path, img)).ok();
+            ctx.request_repaint();
+        });
+        None
+    }
+
+    /// Puts a picture on a card as its thumbnail.
+    pub(crate) fn set_plan_thumb(&mut self, id: u64, file: std::path::PathBuf) {
+        let ideas = &mut self.h.ideas;
+        if let Some(i) = ideas.board.get(id) {
+            i.thumb = file.to_string_lossy().to_string();
+            // Making the thumbnail is a step: tick it.
+            if let Some(s) = i.steps.iter_mut().find(|s| s.text.to_lowercase().contains("thumbnail")) {
+                s.done = true;
+            }
+            self.status = format!("Thumbnail added to \"{}\".", i.title);
+        }
+        ideas.thumbs.remove(&file.to_string_lossy().to_string());
+        ideas.save();
+    }
+
+    /// Links a card to its project file.
+    pub(crate) fn set_plan_project(&mut self, id: u64, file: std::path::PathBuf) {
+        let ideas = &mut self.h.ideas;
+        if let Some(i) = ideas.board.get(id) {
+            i.path = file.to_string_lossy().to_string();
+            self.status = format!("\"{}\" is linked to its project.", i.title);
+        }
+        ideas.save();
+    }
+
+    /// A picture or a project dropped on the Calendar goes to the card on show.
+    pub(crate) fn plan_dropped(&mut self, files: &[std::path::PathBuf]) {
+        let Some(id) = self.h.ideas.shown else { return };
+        let ext = |p: &std::path::PathBuf| p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if let Some(pic) = files.iter().find(|p| ["png", "jpg", "jpeg", "webp", "bmp"].contains(&ext(p).as_str())) {
+            self.set_plan_thumb(id, pic.clone());
+        }
+        if let Some(proj) = files.iter().find(|p| ["acproj", "rcproj"].contains(&ext(p).as_str())) {
+            self.set_plan_project(id, proj.clone());
+        }
+    }
+
+    /// Opens the card's project and goes where the step is done.
+    fn plan_go(&mut self, id: u64, go: Go) {
+        if let Go::Thumb = go {
+            if let Some(f) = rfd::FileDialog::new().set_title("Choose the thumbnail").add_filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp"]).pick_file() {
+                self.set_plan_thumb(id, f);
+            }
+            return;
+        }
+        let Some(idea) = self.h.ideas.board.ideas.iter().find(|i| i.id == id).cloned() else { return };
+        if !idea.path.is_empty() {
+            let path = std::path::PathBuf::from(&idea.path);
+            if self.path.as_deref() != Some(path.as_path()) {
+                self.save_now();
+                self.open(path);
+            }
+        } else if let Some(name) = &idea.project {
+            self.open_idea_project(name);
+        } else {
+            self.status = "Link this video's project first: click Link… on the card, or drop the project file on the Calendar.".into();
+            return;
+        }
+        match go {
+            Go::Voice => {
+                self.page = crate::Page::Script;
+                self.open_prompter();
+            }
+            Go::Page(page) => self.page = page,
+            Go::Thumb => {}
         }
     }
 

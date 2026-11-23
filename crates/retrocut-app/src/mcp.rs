@@ -124,7 +124,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("get_script", "Read the project's script text from the Script tab.", &[]),
     ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
     ("plan_add", "Put a video or Short on the Plan calendar. date is YYYY-MM-DD. steps (list of strings) default to the usual ones for a video or Short; hours to 6 for a video, 0.5 for a Short. Returns its id.", &["title:string", "date:string", "short?:boolean", "hours?:number", "notes?:string", "steps?:array"]),
-    ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean"]),
+    ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board), thumb (path of its thumbnail picture), project (path of its .acproj, for the Go buttons).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean", "thumb?:string", "project?:string", "seconds?:number"]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
     ("render_frame", "Render the finished frame at a time (`time` in seconds, or exact `frame` number) to a PNG and return it, to check an edit by eye. full=true renders at native project resolution instead of half size.", &["time?:number", "frame?:number", "path?:string", "full?:boolean"]),
     ("viewer_control", "Inspect or control the open AntonCut window: read its active project, playhead time/frame, selected clips/title, and preview quality, or seek to `time` (seconds) or exact `frame`, toggle `play` (true/false), switch preview `quality` (\"fast\", \"high\" / \"720p\", \"full\" / \"1080p\"), or trigger `undo` / `redo`.", &["time?:number", "frame?:number", "play?:boolean", "quality?:string", "undo?:boolean", "redo?:boolean"]),
@@ -2416,7 +2416,7 @@ impl Server {
                 items.sort_by(|x, y| x.due.cmp(&y.due));
                 let list: Vec<Value> = items
                     .iter()
-                    .map(|i| json!({ "id": i.id, "title": i.title, "date": i.due, "short": i.short, "hours": i.hours, "stage": format!("{:?}", i.stage), "notes": i.notes, "steps": i.steps.iter().map(|s| json!({ "text": s.text, "done": s.done })).collect::<Vec<_>>() }))
+                    .map(|i| json!({ "id": i.id, "title": i.title, "date": i.due, "short": i.short, "hours": i.hours, "stage": format!("{:?}", i.stage), "notes": i.notes, "thumb": i.thumb, "project": i.path, "steps": i.steps.iter().map(|s| json!({ "text": s.text, "done": s.done })).collect::<Vec<_>>() }))
                     .collect();
                 text(json!({ "today": crate::plan_ui::date_of(crate::plan_ui::today()), "plan": list }))
             }
@@ -2463,6 +2463,15 @@ impl Server {
                 }
                 if a["remove"].as_bool() == Some(true) {
                     idea.due.clear();
+                }
+                if let Some(t) = a["thumb"].as_str() {
+                    idea.thumb = t.to_string();
+                }
+                if let Some(p) = a["project"].as_str() {
+                    idea.path = p.to_string();
+                }
+                if let Some(l) = a["seconds"].as_f64() {
+                    idea.secs = l;
                 }
                 board.save();
                 text(json!({ "id": id, "said": if fresh { "Added to the plan" } else { "Plan updated" } }))

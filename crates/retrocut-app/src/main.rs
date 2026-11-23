@@ -2172,7 +2172,10 @@ impl App {
         self.refresh_captions();
         self.collect_footage_download(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && self.page == Page::Calendar {
+            // On the Calendar: a thumbnail or project for the card on show.
+            self.plan_dropped(&dropped);
+        } else if !dropped.is_empty() {
             if self.page == Page::Home {
                 // Footage dropped on Home: open the project it belongs to, or start one.
                 match dropped.iter().find(|p| is_project_file(p)) {
