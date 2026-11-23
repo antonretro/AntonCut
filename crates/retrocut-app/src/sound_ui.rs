@@ -521,6 +521,7 @@ One undo step; every setting stays on this page to change.")
                 SoundPart::Fades => sound_fades(ui, &mut s, half),
                 SoundPart::CleanUp => sound_clean_up(ui, &mut s),
                 SoundPart::Ducking => sound_ducking(ui, &mut s),
+                SoundPart::Effects => sound_effects(ui, &mut s),
             });
             if reset {
                 part.reset(&mut s);
@@ -579,10 +580,11 @@ pub(crate) enum SoundPart {
     Fades,
     CleanUp,
     Ducking,
+    Effects,
 }
 
 impl SoundPart {
-    pub(crate) const ALL: [SoundPart; 4] = [SoundPart::Volume, SoundPart::Fades, SoundPart::CleanUp, SoundPart::Ducking];
+    pub(crate) const ALL: [SoundPart; 5] = [SoundPart::Volume, SoundPart::Fades, SoundPart::CleanUp, SoundPart::Ducking, SoundPart::Effects];
 
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -590,6 +592,7 @@ impl SoundPart {
             SoundPart::Fades => "Fades",
             SoundPart::CleanUp => "Voice and clean-up",
             SoundPart::Ducking => "Ducking",
+            SoundPart::Effects => "Sound effects",
         }
     }
 
@@ -601,6 +604,7 @@ impl SoundPart {
             SoundPart::Fades => (s.fade_in, s.fade_out) = (d.fade_in, d.fade_out),
             SoundPart::CleanUp => (s.denoise, s.voice, s.bass, s.treble) = (d.denoise, d.voice, d.bass, d.treble),
             SoundPart::Ducking => s.duck = d.duck,
+            SoundPart::Effects => s.fx.clear(),
         }
     }
 
@@ -692,6 +696,40 @@ fn sound_clean_up(ui: &mut egui::Ui, s: &mut Sound) {
     crate::theme::prop_row(ui, "Treble", s.treble != 0.0, |ui| ui.add(egui::Slider::new(&mut s.treble, -12.0..=12.0).custom_formatter(|v, _| format!("{v:+.1} dB"))));
 }
 
+/// The clip's sound effects (Reverb, Echo, Pitch...): each with its own
+/// switch, strength and remove button, run top to bottom.
+fn sound_effects(ui: &mut egui::Ui, s: &mut Sound) {
+    use retrocut_core::sound::{audio_fx_name, AudioFx, AUDIO_FX};
+    let mut remove = None;
+    for (i, fx) in s.fx.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut fx.on, "").on_hover_text("Switch this effect on or off (it stays in the list)");
+            let name = audio_fx_name(&fx.kind);
+            ui.label(egui::RichText::new(if name.is_empty() { fx.kind.as_str() } else { name }).color(if fx.on { TEXT } else { DIM }));
+            let text = fx.clone();
+            ui.add_enabled(fx.on, egui::Slider::new(&mut fx.amount, 0.0..=1.0).custom_formatter(move |v, _| AudioFx { amount: v as f32, ..text.clone() }.amount_text()));
+            if ui.small_button("✕").on_hover_text("Remove this effect").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        s.fx.remove(i);
+    }
+    egui::ComboBox::from_id_salt("add-sound-fx").selected_text("+ Add a sound effect").width(200.0).show_ui(ui, |ui| {
+        let mut group = "";
+        for (id, name, g, hint) in AUDIO_FX {
+            if *g != group {
+                group = g;
+                ui.label(egui::RichText::new(*g).color(DIM).small());
+            }
+            if ui.selectable_label(false, *name).on_hover_text(*hint).clicked() {
+                s.fx.push(AudioFx::new(id));
+            }
+        }
+    });
+}
+
 fn sound_ducking(ui: &mut egui::Ui, s: &mut Sound) {
     ui.checkbox(&mut s.duck, "Lower under voices").on_hover_text("This clip dips while any other sound plays (set how far in the mixer). Use it on music.");
 }
@@ -720,5 +758,53 @@ mod tests {
         let s = Sound { duck: true, ..Sound::default() };
         assert!(SoundPart::Ducking.differs(&s));
         assert!(!SoundPart::CleanUp.differs(&s));
+    }
+}
+
+impl App {
+    /// The Effects library's Audio tab: every sound effect by group.
+    /// Double-click (or +) adds it to the selected clip's sound.
+    pub(crate) fn audio_fx_browser(&mut self, ui: &mut egui::Ui) {
+        use retrocut_core::sound::{AudioFx, AUDIO_FX};
+        let target = self.sound_target();
+        let mut add: Option<&'static str> = None;
+        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+            let label = match target {
+                Some(_) => "Double-click to add to the selected clip's sound. Set them in the Inspector's Audio tab, under Sound effects.",
+                None => "Select a clip with sound first, then double-click an effect to add it.",
+            };
+            ui.add(egui::Label::new(egui::RichText::new(label).color(DIM).small()).wrap());
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                let mut group = "";
+                for (id, name, g, hint) in AUDIO_FX {
+                    if *g != group {
+                        group = g;
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(*g).color(TEXT).strong());
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(target.is_some(), egui::Button::new("+").small()).on_hover_text("Add to the selected clip").clicked() {
+                            add = Some(id);
+                        }
+                        let r = ui.add(egui::Label::new(egui::RichText::new(*name).color(TEXT)).sense(egui::Sense::click())).on_hover_text(*hint);
+                        if r.double_clicked() && target.is_some() {
+                            add = Some(id);
+                        }
+                        ui.label(egui::RichText::new(*hint).color(DIM).small());
+                    });
+                }
+            });
+        });
+        if let (Some(kind), Some(id)) = (add, target) {
+            let name = retrocut_core::sound::audio_fx_name(kind);
+            self.edit(&format!("Added {name}"), |t| {
+                if let Some(s) = t.sound_mut(id) {
+                    s.fx.push(AudioFx::new(kind));
+                }
+                Ok(())
+            });
+            self.status = format!("Added {name} to the clip's sound");
+        }
     }
 }

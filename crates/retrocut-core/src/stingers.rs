@@ -33,8 +33,6 @@ enum Extra {
     Label,
 }
 
-const RADIUS: &str = "hypot(X/W-0.5,(Y/H-0.5)*H/W)";
-
 const STINGERS: &[Stinger] = &[
     Stinger { id: "st-wipe", name: "Stinger Wipe", field: "X/W", colours: [[230, 0, 18], [255, 255, 255], [24, 24, 32]], extra: Extra::None },
     Stinger { id: "st-band-wipe", name: "Band Wipe", field: "X/W*0.75+Y/H*0.25", colours: [[255, 196, 0], [255, 92, 40], [130, 30, 160]], extra: Extra::None },

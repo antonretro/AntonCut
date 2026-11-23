@@ -28,6 +28,139 @@ pub struct Sound {
     /// Duck: turn this clip down while other sound (a voice) plays. For
     /// music.
     pub duck: bool,
+    /// Sound effects (Echo, Reverb, Chorus...), run in list order after the
+    /// clean-up. Each can be switched off and stays in the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<AudioFx>,
+}
+
+/// One sound effect on a clip, from DaVinci Resolve's Fairlight FX list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioFx {
+    /// Its id in [`AUDIO_FX`].
+    pub kind: String,
+    /// How strong, 0 to 1 (for Pitch, 0.5 is unchanged).
+    pub amount: f32,
+    pub on: bool,
+}
+
+impl Default for AudioFx {
+    fn default() -> Self {
+        AudioFx { kind: String::new(), amount: 0.5, on: true }
+    }
+}
+
+/// Every sound effect: (id, name, group, what it does).
+pub const AUDIO_FX: &[(&str, &str, &str, &str)] = &[
+    ("reverb", "Reverb", "Space", "Room sound: the voice or sound rings on in a space"),
+    ("echo", "Echo", "Space", "Repeats that fade away, like a canyon"),
+    ("delay", "Delay", "Space", "One clear repeat a moment later"),
+    ("chorus", "Chorus", "Modulation", "Thicker sound, as if several played at once"),
+    ("flanger", "Flanger", "Modulation", "Sweeping jet-plane whoosh"),
+    ("tremolo", "Tremolo", "Modulation", "The volume wobbles up and down"),
+    ("vibrato", "Vibrato", "Modulation", "The pitch wobbles up and down"),
+    ("pitch", "Pitch", "Modulation", "Higher or lower without changing the speed (middle = unchanged)"),
+    ("distortion", "Distortion", "Colour", "Overdriven, crunchy sound"),
+    ("soft_clip", "Soft clipper", "Colour", "Rounds off the loudest peaks warmly instead of crackling"),
+    ("telephone", "Telephone", "Colour", "Thin, boxed-in sound, like a phone call or radio"),
+    ("presence", "Presence", "EQ", "Lifts the 3-5 kHz range so a voice cuts through"),
+    ("low_cut", "Low cut", "EQ", "Takes away rumble and boom below a frequency"),
+    ("high_cut", "High cut", "EQ", "Takes away hiss and harshness above a frequency; muffled when strong"),
+    ("lfe", "LFE filter", "EQ", "Keeps only the deep bass, for a sub-woofer track"),
+    ("de_esser", "De-esser", "Voice", "Tames sharp S and SH sounds"),
+    ("de_hum", "De-hummer", "Voice", "Takes out mains hum (50 Hz and its harmonics)"),
+    ("de_hum60", "De-hummer (60 Hz)", "Voice", "Takes out American mains hum (60 Hz and its harmonics)"),
+    ("gate", "Noise gate", "Voice", "Silences the quiet bits between words"),
+    ("voice_polish", "Voice polish", "Voice", "Rumble cut, de-ess, presence and gentle compression: Resolve's Vocal Channel"),
+    ("limiter", "Limiter", "Dynamics", "Nothing gets louder than a ceiling, so it never clips"),
+    ("multiband", "Multiband compressor", "Dynamics", "Evens out lows, mids and highs separately"),
+    ("stereo_width", "Stereo width", "Stereo", "Wider (or, low, narrower) stereo"),
+    ("mono_fix", "Stereo fixer", "Stereo", "Sound on one side only: puts it in both ears"),
+];
+
+pub fn audio_fx_name(kind: &str) -> &'static str {
+    AUDIO_FX.iter().find(|f| f.0 == kind).map_or("", |f| f.1)
+}
+
+impl AudioFx {
+    pub fn new(kind: &str) -> AudioFx {
+        AudioFx { kind: kind.to_string(), ..AudioFx::default() }
+    }
+
+    /// The semitones for Pitch (-12 to +12).
+    pub fn semitones(&self) -> i32 {
+        ((self.amount.clamp(0.0, 1.0) - 0.5) * 24.0).round() as i32
+    }
+
+    /// What the amount means, for the slider.
+    pub fn amount_text(&self) -> String {
+        let a = self.amount.clamp(0.0, 1.0);
+        match self.kind.as_str() {
+            "pitch" => format!("{:+} semitones", self.semitones()),
+            "low_cut" => format!("{:.0} Hz", 40.0 + 260.0 * a),
+            "high_cut" => format!("{:.0} Hz", 16000.0 - 13000.0 * a),
+            "limiter" => format!("{:.1} dB", -1.0 - 8.0 * a),
+            _ => format!("{:.0}%", a * 100.0),
+        }
+    }
+
+    /// The ffmpeg audio filters, or `None` when off or doing nothing.
+    pub fn filter(&self) -> Option<String> {
+        if !self.on {
+            return None;
+        }
+        let a = self.amount.clamp(0.0, 1.0);
+        let f = |x: f32| format!("{x:.3}");
+        let hum = |base: f32| (1..=4).map(|k| format!("bandreject=f={}:width_type=q:w={}:m={}", base * k as f32, 12.0 + 6.0 * k as f32, f(a))).collect::<Vec<_>>().join(",");
+        Some(match self.kind.as_str() {
+            "reverb" => {
+                let taps = [29, 43, 61, 79, 97, 131, 167, 211];
+                let ms: Vec<String> = taps.iter().map(|t| format!("{}", (*t as f32 * (1.0 + a)) as u32)).collect();
+                let decays: Vec<String> = (0..taps.len()).map(|i| f((0.55 - 0.05 * i as f32) * (0.3 + 0.5 * a))).collect();
+                format!("aecho=0.9:{}:{}:{}", f(0.85), ms.join("|"), decays.join("|"))
+            }
+            "echo" => format!("aecho=0.9:0.9:{}|{}|{}:{}|{}|{}", 350, 700, 1050, f(0.02 + 0.5 * a), f(0.02 + 0.3 * a), f(0.02 + 0.15 * a)),
+            "delay" => format!("aecho=0.9:0.9:{}:{}", (180.0 + 220.0 * a) as u32, f(0.25 + 0.4 * a)),
+            "chorus" => format!("chorus=0.7:0.9:45|55|65:{}|{}|{}:0.25|0.35|0.3:2|2.3|1.3", f(0.2 + 0.3 * a), f(0.18 + 0.25 * a), f(0.15 + 0.2 * a)),
+            "flanger" => format!("flanger=delay=1:depth={}:regen={}:width=70:speed=0.4", f(1.0 + 7.0 * a), f(10.0 + 50.0 * a)),
+            "tremolo" => format!("tremolo=f=6:d={}", f(0.05 + 0.9 * a)),
+            "vibrato" => format!("vibrato=f=6:d={}", f(0.05 + 0.6 * a)),
+            "pitch" => {
+                let st = self.semitones();
+                if st == 0 {
+                    return None;
+                }
+                format!("rubberband=pitch={:.5}:formant=preserved", 2f32.powf(st as f32 / 12.0))
+            }
+            "distortion" => format!("volume={},asoftclip=type=atan,volume={}", f(1.0 + 15.0 * a), f(1.0 / (1.0 + 2.0 * a))),
+            "soft_clip" => format!("asoftclip=type=tanh:threshold={}", f(1.0 - 0.6 * a)),
+            "telephone" => format!("highpass=f=300:m={m},lowpass=f=3400:m={m},volume={}", f(1.0 + 0.6 * a), m = f(0.4 + 0.6 * a)),
+            "presence" => format!("equalizer=f=4000:width_type=o:w=1.5:g={}", f(9.0 * a)),
+            "low_cut" => format!("highpass=f={:.0}:poles=2", 40.0 + 260.0 * a),
+            "high_cut" => format!("lowpass=f={:.0}:poles=2", 16000.0 - 13000.0 * a),
+            "lfe" => format!("lowpass=f=120:m={}", f(a)),
+            "de_esser" => format!("deesser=i={}:m=0.5:f=0.5", f(a)),
+            "de_hum" => hum(50.0),
+            "de_hum60" => hum(60.0),
+            "gate" => format!("agate=threshold={}:ratio=4:attack=5:release=150:range={}", f(0.005 + 0.06 * a), f(0.06 - 0.05 * a)),
+            "voice_polish" => format!(
+                "highpass=f=90,deesser=i={},equalizer=f=3500:width_type=o:w=1.5:g={},acompressor=threshold={}:ratio={}:attack=10:release=200:makeup={}",
+                f(0.3 * a), f(4.0 * a), f(0.25 - 0.15 * a), f(1.5 + 2.5 * a), f(1.0 + 1.5 * a)
+            ),
+            "limiter" => format!("alimiter=limit={}:level=false", f(db(-1.0 - 8.0 * a))),
+            "multiband" => format!(
+                "mcompand=args='0.005,0.1 6 -47/-40,-34/-34,-17/{k},0/{k} 250 | 0.003,0.05 6 -47/-40,-34/-34,-17/{k},0/{k} 4000 | 0.001,0.025 6 -47/-40,-34/-34,-15/{k},0/{k} 22000'",
+                k = f(-17.0 + 8.0 * (1.0 - a))
+            ),
+            "stereo_width" => format!("extrastereo=m={}", f(0.2 + 2.3 * a)),
+            "mono_fix" => {
+                let k = 0.5 * a;
+                format!("pan=stereo|c0={}*c0+{}*c1|c1={}*c0+{}*c1", f(1.0 - k), f(k), f(k), f(1.0 - k))
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl Sound {
@@ -62,6 +195,7 @@ impl Sound {
         if self.treble.abs() > 0.05 {
             f.push(format!("treble=g={:.1}:f=4000", self.treble.clamp(-12.0, 12.0)));
         }
+        f.extend(self.fx.iter().filter_map(AudioFx::filter));
         (!f.is_empty()).then(|| f.join(","))
     }
 }
@@ -311,6 +445,45 @@ pub fn auto_youtube_master(timeline: &mut crate::Timeline) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_effects_join_the_chain_in_order_and_switch_off() {
+        let mut s = Sound { fx: vec![AudioFx::new("echo"), AudioFx::new("limiter")], ..Sound::default() };
+        let f = s.filter().unwrap();
+        assert!(f.starts_with("aecho=") && f.contains(",alimiter="), "{f}");
+        s.fx[0].on = false;
+        assert!(s.filter().unwrap().starts_with("alimiter="));
+        s.fx[1].on = false;
+        assert_eq!(s.filter(), None);
+        // Pitch in the middle is no change.
+        assert_eq!(AudioFx::new("pitch").filter(), None);
+        assert_eq!(Sound::default().fx, Vec::new());
+    }
+
+    /// Every sound effect runs in the real ffmpeg (when on the PATH) the
+    /// way a clip is read: `-af` then stereo at the mixer's rate.
+    #[test]
+    fn every_sound_effect_runs_in_ffmpeg() {
+        use std::process::{Command, Stdio};
+        if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            return;
+        }
+        let mut failed = Vec::new();
+        for (id, name, _, hint) in AUDIO_FX {
+            assert!(!name.is_empty() && !hint.is_empty());
+            for amount in [0.0, 0.8] {
+                let fx = AudioFx { amount, ..AudioFx::new(id) };
+                let Some(f) = fx.filter() else { continue };
+                let out = Command::new("ffmpeg")
+                    .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=f=440:d=0.5,aformat=channel_layouts=stereo", "-af", &f, "-ac", "2", "-ar", "48000", "-f", "f32le", "-"])
+                    .stdin(Stdio::null()).output().expect("ffmpeg runs");
+                if out.stdout.len() < 48000 * 2 * 4 * 4 / 10 {
+                    failed.push(format!("{id} at {amount}: {} bytes: {}", out.stdout.len(), String::from_utf8_lossy(&out.stderr)));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
 
     #[test]
     fn neutral_sound_adds_no_filters_and_full_volume() {
