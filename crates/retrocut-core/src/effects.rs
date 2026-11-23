@@ -222,6 +222,8 @@ pub const EFFECTS: &[(&str, &str, &str, &str)] = &[
     ("invert", "Invert", "Colour", "Swap light and dark, like a negative"),
     ("tint", "Tint", "Colour", "Wash the picture in one colour"),
     ("vivid", "Vivid", "Colour", "Richer colour and a little more punch"),
+    ("auto_color", "Auto colour", "Colour", "Fixes light and contrast by itself, and keeps fixing them as the video changes"),
+    ("auto_white", "Auto white balance", "Colour", "Takes out a colour cast by itself (a screen gone blue or orange), following it through the video"),
     ("vignette", "Vignette", "Colour", "Darker corners to draw the eye in"),
     ("spotlight", "Spotlight focus", "Colour", "Dim the outer screen to spotlight the middle"),
     ("night_vision", "Night vision", "Colour", "Green phosphor night-vision look with subtle grain"),
@@ -815,6 +817,18 @@ fn one(e: &Effect, size: (u32, u32), fps: (u32, u32), start: f64, tag: &str) -> 
             format!("lutyuv=u={}:v={}", chroma(1.0 - a, cb * a), chroma(1.0 - a, cr * a))
         }
         "vivid" => format!("eq=saturation={}:contrast={}", n(1.0 + a), n(1.0 + 0.2 * a)),
+        "auto_color" => {
+            // Levels stretched to full range, all channels together so the
+            // colours stay true, eased over about a second so a change in
+            // the shot is followed without flicker.
+            let second = (fps.0.max(1) as f32 / fps.1.max(1) as f32).round().max(1.0) as u32;
+            format!("normalize=blackpt=black:whitept=white:smoothing={second}:independence=0:strength={},eq=saturation={}", n((0.2 + 0.8 * a).min(1.0)), n(1.0 + 0.16 * a))
+        }
+        "auto_white" => {
+            // Grey-world white balance, mixed in by the amount: takes out a
+            // colour cast (a screen gone blue) without bleaching game colours.
+            format!("split{}{};{}grayworld{};{}{}blend=all_opacity={}", l("o"), l("g"), l("g"), l("w"), l("o"), l("w"), n(a.clamp(0.0, 1.0)))
+        }
         "vignette" => shade(&format!("vignette=angle={}", n(0.15 + a * 0.75))),
         "fisheye" => format!("lenscorrection=k1={}:k2={}:i=bilinear", n(0.35 * a), n(0.15 * a)),
         "pinch" => format!("lenscorrection=k1={}:k2={}:i=bilinear", n(-0.3 * a), n(0.05 * a)),

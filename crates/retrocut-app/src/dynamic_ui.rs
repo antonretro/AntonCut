@@ -215,3 +215,42 @@ mod rank_tests {
         assert_eq!(super::rank_badges(&b), ["#3", "HM", "#2", "#1", "HM"]);
     }
 }
+
+impl App {
+    /// The Auto button: Auto colour on every selected clip with a picture,
+    /// or on every one in the video when nothing is selected. Each gets the
+    /// effect once, with its own switch; clips that have it are left alone.
+    /// Once a frame: run an Auto colour asked for by a button.
+    pub(crate) fn take_auto_colour_request(&mut self, ctx: &eframe::egui::Context) {
+        if ctx.data_mut(|d| d.remove_temp::<bool>(eframe::egui::Id::new("auto-colour-request"))).unwrap_or(false) {
+            self.auto_colour();
+        }
+    }
+
+    pub(crate) fn auto_colour(&mut self) {
+        let picked = self.selection();
+        let tl = &self.project.timeline;
+        let has_picture = |media| self.project.media(media).is_some_and(|m: &retrocut_core::MediaItem| m.has_video && !retrocut_media::background::is_generated(&m.path) && !retrocut_core::effects::is_layer(&m.path));
+        let mut ids: Vec<ClipId> = tl.clips.iter().filter(|c| c.name != "Gap" && has_picture(c.media)).map(|c| c.id).collect();
+        ids.extend(tl.connected.iter().filter(|c| retrocut_core::timeline::is_picture_lane(c.lane) && has_picture(c.media)).map(|c| c.id));
+        let all = picked.is_empty();
+        if !all {
+            ids.retain(|id| picked.contains(id));
+        }
+        ids.retain(|id| !tl.effects(*id).is_some_and(|fx| fx.iter().any(|e| e.kind == "auto_color")));
+        if ids.is_empty() {
+            self.status = "Those clips already have Auto colour (switch it on or off in each clip's Effects).".into();
+            return;
+        }
+        let n = ids.len();
+        self.edit("Auto colour", |t| {
+            for id in &ids {
+                if let Some(fx) = t.effects_mut(*id) {
+                    fx.push(retrocut_core::effects::Effect::new("auto_color"));
+                }
+            }
+            Ok::<(), retrocut_core::EditError>(())
+        });
+        self.status = format!("Auto colour on {n} clip{}{}. Each has its own switch in the clip's Effects.", if n == 1 { "" } else { "s" }, if all { " (the whole video)" } else { "" });
+    }
+}

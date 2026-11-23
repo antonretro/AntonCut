@@ -904,7 +904,7 @@ impl App {
                                         p.line_segment([ws.left_top(), ws.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(20, 74, 52)));
                                         if !c.sound.mute {
                                             if let Some(peaks) = self.waves.get(&c.media) {
-                                                paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE);
+                                                paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE, Some(&c.sound));
                                             }
                                         }
                                         if !c.sound.is_neutral() {
@@ -916,7 +916,7 @@ impl App {
                                         paint_freeze_area(rect, c.duration.secs(), on);
                                     }
                                 } else if let Some(peaks) = self.waves.get(&c.media) {
-                                    paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
+                                    paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE, Some(&c.sound));
                                 }
                                 if story_locked {
                                     sublayers::paint_locked(&p, rect.shrink2(Vec2::new(0.5, 2.0)));
@@ -1013,7 +1013,7 @@ impl App {
                                 p.line_segment([ws.left_top(), ws.right_top()], Stroke::new(1.0_f32, Color32::from_rgb(20, 74, 52)));
                                 if !c.sound.mute {
                                     if let Some(peaks) = self.waves.get(&c.media) {
-                                        paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE);
+                                        paint_wave(&p, ws, view, peaks, c.source_in.secs(), pps, WAVE, Some(&c.sound));
                                     }
                                 }
                                 if !c.sound.is_neutral() {
@@ -1024,7 +1024,7 @@ impl App {
                                 paint_freeze_area(rect, c.duration.secs(), on);
                             }
                         } else if let Some(peaks) = self.waves.get(&c.media) {
-                            paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE);
+                            paint_wave(&p, body, view, peaks, c.source_in.secs(), pps, WAVE, Some(&c.sound));
                         }
                         let x = rect.left() + 3.0;
                         let v1_rect = lane_rect(tracks::Track::V1, start, start + c.duration);
@@ -1061,7 +1061,7 @@ impl App {
                             sound_marks(rect, &c.sound);
                         }
                         if let Some(peaks) = self.waves.get(&c.media) {
-                            paint_wave(&p, clip_body(rect), view, peaks, c.source_in.secs(), pps, WAVE);
+                            paint_wave(&p, clip_body(rect), view, peaks, c.source_in.secs(), pps, WAVE, Some(&c.sound));
                         }
                         if rect.width() > 30.0 {
                             let mark = Rect::from_min_size(Pos2::new(rect.right() - 20.0, rect.top() + 3.0), Vec2::new(14.0, 10.0));

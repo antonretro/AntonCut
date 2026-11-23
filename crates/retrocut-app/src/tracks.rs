@@ -1281,6 +1281,13 @@ impl App {
                         self.move_on_beats(crate::dynamic_ui::BeatMove::Shake);
                         ui.close_menu();
                     }
+                    if ui.button("✨ Auto colour").on_hover_text("Fixes light and contrast by itself, following the video (the selected clips)").clicked() {
+                        if self.selection().is_empty() {
+                            self.selected = Some(id);
+                        }
+                        self.auto_colour();
+                        ui.close_menu();
+                    }
                     ui.separator();
                     for name in ["Bounce in", "Whip in", "Glitch in", "Zoom punch", "Pop in", "Slide in from left"] {
                         if ui.button(name).clicked() {
@@ -1514,6 +1521,13 @@ impl App {
                     if ui.button("Shake on the beat").on_hover_text("A quick jolt on every beat of the music under it").clicked() {
                         self.selected = Some(id);
                         self.move_on_beats(crate::dynamic_ui::BeatMove::Shake);
+                        ui.close_menu();
+                    }
+                    if ui.button("✨ Auto colour").on_hover_text("Fixes light and contrast by itself, following the video (the selected clips)").clicked() {
+                        if self.selection().is_empty() {
+                            self.selected = Some(id);
+                        }
+                        self.auto_colour();
                         ui.close_menu();
                     }
                     ui.separator();

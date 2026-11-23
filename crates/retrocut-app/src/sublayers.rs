@@ -1003,7 +1003,7 @@ impl App {
                             }
                             if !muted {
                                 if let Some(peaks) = self.waves.get(&c.media) {
-                                    crate::paint_wave(p, bar, rows_view, peaks, source_in.secs(), pps, crate::WAVE);
+                                    crate::paint_wave(p, bar, rows_view, peaks, source_in.secs(), pps, crate::WAVE, None);
                                 }
                             }
                             hits.push((bar, Hit::Effects(c.id)));

@@ -232,7 +232,7 @@ impl App {
                                 } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
                                     let body = thumb.shrink2(Vec2::new(6.0, 8.0));
                                     let pps = body.width() / (m.duration.secs() as f32).max(0.01);
-                                    paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5));
+                                    paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5), None);
                                 } else {
                                     paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(24.0)), tint.linear_multiply(1.3));
                                 }
@@ -292,7 +292,7 @@ impl App {
                                 } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
                                     let body = thumb.shrink2(Vec2::new(3.0, 4.0));
                                     let pps = body.width() / (m.duration.secs() as f32).max(0.01);
-                                    paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5));
+                                    paint_wave(p, body, body, peaks, 0.0, pps, tint.linear_multiply(1.5), None);
                                 } else {
                                     paint_icon(p, icon, Rect::from_center_size(thumb.center(), Vec2::splat(16.0)), tint.linear_multiply(1.3));
                                 }

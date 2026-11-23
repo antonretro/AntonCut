@@ -2147,6 +2147,7 @@ impl App {
         self.collect_proxies();
         self.collect_cleaned();
         self.collect_resolve_send(ctx);
+        self.take_auto_colour_request(ctx);
         self.poll_broll_fill();
         // Auto Top 10: the next section waiting for footage.
         self.next_queued_fill(ctx);
@@ -2921,7 +2922,9 @@ fn paint_filmstrip(
 
 /// Draws a waveform one pixel column at a time. Levels are shown on a
 /// square-root scale so quiet speech is still visible.
-fn paint_wave(p: &egui::Painter, body: Rect, view: Rect, peaks: &[f32], source_in: f64, pps: f32, colour: Color32) {
+/// `level`: the clip's sound settings, so the wave shrinks when the clip is
+/// turned down and slopes with its fades (as it will be heard).
+fn paint_wave(p: &egui::Painter, body: Rect, view: Rect, peaks: &[f32], source_in: f64, pps: f32, colour: Color32, level: Option<&retrocut_core::Sound>) {
     let visible = body.intersect(view);
     if visible.width() <= 0.0 || body.height() < 4.0 {
         return;
@@ -2934,7 +2937,19 @@ fn paint_wave(p: &egui::Painter, body: Rect, view: Rect, peaks: &[f32], source_i
         let a = (source_in + ((x - body.left()) / pps) as f64) * rate;
         let (a, b) = (a.max(0.0) as usize, ((a + per_px).max(0.0) as usize).min(peaks.len()));
         if a < b {
-            let peak = peaks[a..b].iter().fold(0f32, |m, v| m.max(*v));
+            let mut peak = peaks[a..b].iter().fold(0f32, |m, v| m.max(*v));
+            if let Some(snd) = level {
+                let t = (x - body.left()) / pps;
+                let len = body.width() / pps;
+                let mut k = snd.gain();
+                if snd.fade_in > 0.0 {
+                    k *= (t / snd.fade_in).clamp(0.0, 1.0);
+                }
+                if snd.fade_out > 0.0 {
+                    k *= ((len - t) / snd.fade_out).clamp(0.0, 1.0);
+                }
+                peak = (peak * k).min(1.0);
+            }
             let h = (peak.sqrt() * half).max(0.5);
             p.line_segment([Pos2::new(x + 0.5, mid - h), Pos2::new(x + 0.5, mid + h)], Stroke::new(1.0_f32, colour));
         }

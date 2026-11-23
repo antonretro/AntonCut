@@ -542,6 +542,14 @@ impl App {
                     if ui.add_enabled(!g.is_neutral(), egui::Button::new("Reset")).on_hover_text("Remove this clip's whole look").clicked() {
                         g = Grade::default();
                     }
+                    if ui
+                        .button("✨ Auto")
+                        .on_hover_text("Auto colour: fixes light and contrast by itself, following the video.
+On the selected clips, or the whole video when nothing is selected. Each clip gets its own switch in its Effects.")
+                        .clicked()
+                    {
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("auto-colour-request"), true));
+                    }
                     let copied = self.lk.copied.clone();
                     if ui.add_enabled(copied.is_some(), egui::Button::new("Paste")).on_hover_text("Give this clip the copied look").clicked() {
                         if let Some(c) = copied {
