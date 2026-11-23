@@ -131,6 +131,9 @@ pub struct CardStyle {
     pub border_opacity: f32,
     /// Corner radius as a fraction of the main letter size.
     pub radius: f32,
+    /// A small label in a tab above the card ("HONORABLE MENTION"); empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kicker: String,
 }
 
 impl Default for CardStyle {
@@ -147,6 +150,7 @@ impl Default for CardStyle {
             border_colour: [255, 255, 255],
             border_opacity: 0.18,
             radius: 0.45,
+            kicker: String::new(),
         }
     }
 }
@@ -430,7 +434,8 @@ pub fn presets() -> Vec<(&'static str, &'static str, &'static str, TitleLook)> {
             "METROID PRIME REMASTERED\nNintendo / Retro Studios · 2023",
             TitleLook {
                 card: Some(CardStyle {
-                    badge: "HM".into(),
+                    badge: String::new(),
+                    kicker: "HONORABLE MENTION".into(),
                     badge_colour: [42, 114, 224],
                     ..CardStyle::default()
                 }),
@@ -947,6 +952,16 @@ fn ass_card_events(start: Time, t: &Title, card: &CardStyle, size: (u32, u32), f
     let full_path = ass_rounded_rect(card_w, card_h, r, r, r, r);
     let br = r.min(badge_w * 0.98);
     let badge_path = ass_rounded_rect(badge_w, card_h, br, 0.0, 0.0, br);
+    // The tab above the card, with its label.
+    let kicker = card.kicker.trim();
+    let kick_px = letter * 0.62;
+    let kick_h = letter * 1.0;
+    let kick_pad = letter * 0.4;
+    let kick_gap = letter * 0.14;
+    let kick_w = ass_est_text_width(kicker, kick_px, true) + kick_pad * 2.0;
+    let kr = (kick_h * 0.35).min(r);
+    let kick_path = ass_rounded_rect(kick_w, kick_h, kr, kr, kr, kr);
+    let kick_fs = kick_px * badge_scale;
 
     let a_num = l.anchor.clamp(1, 9);
     let (col, row) = ((a_num - 1) % 3, (a_num - 1) / 3);
@@ -1004,6 +1019,21 @@ fn ass_card_events(start: Time, t: &Title, card: &CardStyle, size: (u32, u32), f
             out.push_str(&format!(
                 "Dialogue: 3,{ts},{te},Title,,0,0,0,,{{\\an7{p}{fade_tag}\\1a&HFF&\\3c{}{bord_a}\\bord1.5\\shad0\\p1}}{full_path}{{\\p0}}\n",
                 colour(card.border_colour)
+            ));
+        }
+        if !kicker.is_empty() {
+            let kp = place(0.0, -kick_h - kick_gap);
+            let ka = step(1.0, "\\1a");
+            out.push_str(&format!(
+                "Dialogue: 2,{ts},{te},Title,,0,0,0,,{{\\an7{kp}{fade_tag}\\1c{}{ka}\\bord0\\shad0\\p1}}{kick_path}{{\\p0}}\n",
+                colour(card.badge_colour)
+            ));
+            let tp = place(kick_pad, -kick_h * 0.5 - kick_gap);
+            out.push_str(&format!(
+                "Dialogue: 4,{ts},{te},Title,,0,0,0,,{{\\an4{tp}{fade_tag}{}\\fs{kick_fs:.1}\\1c{}{ka}\\bord0\\shad0}}{}\n",
+                ass_font_tag(&badge_font),
+                colour(card.badge_text),
+                clean(kicker)
             ));
         }
         if has_badge {

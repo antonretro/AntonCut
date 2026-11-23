@@ -144,3 +144,74 @@ mod tests {
         assert!(shake[0].value.pos[0] > 0.0 && shake[2].value.pos[0] < 0.0);
     }
 }
+
+/// The rank badges for cards in time order: "HM" cards keep "HM"; the
+/// rest count down to #1 ("#10", "#9" ... "#1").
+pub(crate) fn rank_badges(badges: &[String]) -> Vec<String> {
+    let is_hm = |b: &str| b.trim().eq_ignore_ascii_case("hm");
+    let mut left = badges.iter().filter(|b| !is_hm(b)).count();
+    badges
+        .iter()
+        .map(|b| {
+            if is_hm(b) {
+                "HM".to_string()
+            } else {
+                let n = left;
+                left -= 1;
+                format!("#{n}")
+            }
+        })
+        .collect()
+}
+
+impl App {
+    /// Number every card title in time order: #N down to #1, HM kept.
+    pub(crate) fn number_rank_cards(&mut self) {
+        let tl = &self.project.timeline;
+        // An honourable mention is a card marked HM or with a tab above it.
+        let mut cards: Vec<(Time, retrocut_core::TitleId, String)> = tl
+            .titles
+            .iter()
+            .filter_map(|t| {
+                let c = t.look.card.as_ref()?;
+                let hm = c.badge.trim().eq_ignore_ascii_case("hm") || c.kicker.to_lowercase().contains("honorable") || c.kicker.to_lowercase().contains("honourable");
+                Some((tl.title_start(t)?, t.id, if hm { "HM".to_string() } else { c.badge.clone() }))
+            })
+            .collect();
+        if cards.is_empty() {
+            self.status = "No card titles to number: add a Switch Rank Card from Titles first.".into();
+            return;
+        }
+        cards.sort_by_key(|c| c.0);
+        let badges = rank_badges(&cards.iter().map(|c| c.2.clone()).collect::<Vec<_>>());
+        let ranked = badges.iter().filter(|b| b.starts_with('#')).count();
+        let n = cards.len();
+        self.edit("Number the rank cards", |t| {
+            for (c, badge) in cards.iter().zip(&badges) {
+                t.update_title(c.1, |x| {
+                    if let Some(card) = x.look.card.as_mut() {
+                        if badge == "HM" {
+                            // No badge: a "HONORABLE MENTION" tab above the card.
+                            card.badge = String::new();
+                            card.kicker = "HONORABLE MENTION".into();
+                        } else {
+                            card.badge = badge.clone();
+                            card.kicker = String::new();
+                        }
+                    }
+                })?;
+            }
+            Ok(())
+        });
+        self.status = format!("Numbered {n} cards: #{ranked} to #1 in timeline order, honourable mentions get a HONORABLE MENTION tab.");
+    }
+}
+
+#[cfg(test)]
+mod rank_tests {
+    #[test]
+    fn cards_count_down_and_hm_stays() {
+        let b: Vec<String> = ["#3", "HM", "x", "", "hm"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(super::rank_badges(&b), ["#3", "HM", "#2", "#1", "HM"]);
+    }
+}

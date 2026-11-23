@@ -226,6 +226,15 @@ fn draw_card_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook
         let bpos = badge_rect.center() - bg.size() * 0.5;
         p.galley_with_override_text_color(bpos, bg, rgb(card.badge_text, alpha));
     }
+    // The tab above the card ("HONORABLE MENTION").
+    let kicker = card.kicker.trim();
+    if !kicker.is_empty() {
+        let kg = p.layout_no_wrap(kicker.to_string(), FontId::new((letter * 0.62).max(1.0), fonts::family(&card.badge_font)), Color32::WHITE);
+        let (kh, kpad, kgap) = (letter * 1.0, letter * 0.4, letter * 0.14);
+        let tab = Rect::from_min_size(Pos2::new(card_rect.left(), card_rect.top() - kgap - kh), Vec2::new(kg.size().x + kpad * 2.0, kh));
+        p.rect_filled(tab, (kh * 0.35).min(r), rgb(card.badge_colour, alpha));
+        p.galley_with_override_text_color(Pos2::new(tab.left() + kpad, tab.center().y - kg.size().y * 0.5), kg, rgb(card.badge_text, alpha));
+    }
 
     let mut ty = card_rect.center().y - text_block_h * 0.5;
     let tx = card_rect.left() + badge_w + pad_x;
@@ -645,6 +654,9 @@ impl App {
 
     /// The selected title as folding sections, for the Inspector's Text tab.
     pub(crate) fn title_sections(&mut self, ui: &mut egui::Ui, id: TitleId) {
+        if ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::new("number-rank-cards"))).unwrap_or(false) {
+            self.number_rank_cards();
+        }
         let Some(title) = self.project.timeline.title(id).cloned() else {
             self.ti.selected = None;
             return;
@@ -886,6 +898,14 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
             ui.add(egui::TextEdit::singleline(&mut card.badge).desired_width(58.0).hint_text("#10 / HM"));
             ui.color_edit_button_srgb(&mut card.badge_colour).on_hover_text("Badge fill colour");
             ui.color_edit_button_srgb(&mut card.badge_text).on_hover_text("Badge text colour");
+            ui.add(egui::TextEdit::singleline(&mut card.kicker).desired_width(120.0).hint_text("Tab above (optional)"));
+            if ui
+                .small_button("Number all")
+                .on_hover_text("Number every card on the timeline in order: #10 down to #1 (HM cards keep HM)")
+                .clicked()
+            {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("number-rank-cards"), true));
+            }
         });
         font_picker_row(ui, "Badge font", "title-badge-font", &mut card.badge_font);
         font_picker_row(ui, "Subtitle font", "title-sub-font", &mut card.sub_font);

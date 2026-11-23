@@ -13,6 +13,7 @@ use eframe::egui::{self, Color32, Key, Sense, Vec2};
 pub(crate) enum Cmd {
     Go(Page),
     PunchIn,
+    NumberCards,
     PulseOnBeat,
     ShakeOnBeat,
     NewProject,
@@ -128,6 +129,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Go to Cutting Board", "", "page", Cmd::Go(Page::Cutting)),
     c("Go to Script", "", "page voice", Cmd::Go(Page::Script)),
     c("Go to Captions", "", "page subtitles", Cmd::Go(Page::Captions)),
+    c("Number the rank cards (#10 to #1)", "", "top 10 rank badge hm honorable renumber", Cmd::NumberCards),
     c("Punch in at the playhead", "", "zoom in punch-in youtube emphasis", Cmd::PunchIn),
     c("Pulse on the beat", "", "music beat zoom bump rhythm", Cmd::PulseOnBeat),
     c("Shake on the beat", "", "music beat camera shake rhythm", Cmd::ShakeOnBeat),
@@ -441,6 +443,7 @@ impl App {
             Cmd::ZoomIn => self.zoom_timeline(1.25, None),
             Cmd::ZoomOut => self.zoom_timeline(1.0 / 1.25, None),
             Cmd::PunchIn => self.punch_in_at_playhead(),
+            Cmd::NumberCards => self.number_rank_cards(),
             Cmd::PulseOnBeat => self.move_on_beats(crate::dynamic_ui::BeatMove::Pulse),
             Cmd::ShakeOnBeat => self.move_on_beats(crate::dynamic_ui::BeatMove::Shake),
             Cmd::MediaPool => self.show_pool = !self.show_pool,
