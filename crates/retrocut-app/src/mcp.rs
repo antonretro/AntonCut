@@ -49,6 +49,7 @@ struct Server {
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("drop_in_voice", "Voice drop-in: cut one long voiceover recording (media_id, already transcribed: use transcribe first) into the script's sections by finding where each # heading's first words are said, put each part on the voice row (A3) of its section a second in, and make each section as long as its voice. Headings are matched to sections by rank (\"10. X\" goes in \"#10 ...\") or name. Sections that already have a voice are left alone. One undo step.", &["media_id:number"]),
+    ("fill_offline", "Fill the offline clips of a section (their files are missing) with good moments from `paths` (that game's videos in the library): each offline clip keeps its place, length, row, motion and effects; only its footage changes. Moments are picked like fill_section (no black, menus or still frames). Slow: looks at the footage.", &["section:string", "paths:strings"]),
     ("fill_section", "Fill a section (group_id from list_timeline's sections) with good moments from the videos in a media pool folder (folder: its name as the pool shows it, usually the game's folder on disk, e.g. \"Metroid Dread\"): about a shot every 3 s, quick cuts mixed with holds, picked for brightness, detail and movement (no black, menus or still frames). They go on V2 over the section, replacing what is there; one undo step. Slow: it looks at the footage (about a minute).", &["group_id:number", "folder:string"]),
     ("show_as_4_3", "For an old console game (GameCube, Wii, N64, SNES...) captured stretched to fill 16:9: crops its black border, brings the picture back to its true 4:3 shape filling the height (a copy on the row above), and turns the clip itself into the blurred, zoomed background. One undo step. Returns the copy's clip id.", &["clip_id:number"]),
     ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
@@ -977,6 +978,68 @@ impl Server {
                 }
                 let changed = self.edit(|t| t.ease_keys(&keys, retrocut_core::Ease::SMOOTH))?;
                 text(json!({ "keyframes": keys.len(), "changed": changed, "said": format!("Smoothed {changed} of {} keyframe(s)", keys.len()) }))
+            }
+            "fill_offline" => {
+                let want = string(a, "section")?;
+                let gid = self
+                    .project
+                    .timeline
+                    .groups
+                    .iter()
+                    .find(|g| g.name.eq_ignore_ascii_case(&want))
+                    .or_else(|| self.project.timeline.groups.iter().find(|g| g.name.to_lowercase().contains(&want.to_lowercase())))
+                    .map(|g| g.id)
+                    .ok_or(format!("no section called \"{want}\""))?;
+                let span = self.project.timeline.group_span(gid).ok_or("empty section")?;
+                let tl = &self.project.timeline;
+                let offline: Vec<(retrocut_core::ClipId, Time)> = tl
+                    .connected
+                    .iter()
+                    .filter(|c| retrocut_core::timeline::is_picture_lane(c.lane))
+                    .filter(|c| tl.connected_start(c).is_some_and(|s| s >= span.start && s < span.end))
+                    .filter(|c| self.project.media(c.media).is_some_and(|m| m.has_video && !m.path.is_file() && !retrocut_media::background::is_generated(&m.path)))
+                    .map(|c| (c.id, c.duration))
+                    .collect();
+                if offline.is_empty() {
+                    return text(json!({ "filled": 0, "said": "No offline clips in that section" }));
+                }
+                let mut files: Vec<(PathBuf, retrocut_core::MediaId, f64)> = Vec::new();
+                for p in a["paths"].as_array().ok_or("`paths` (that game's videos) is required")?.iter().filter_map(Value::as_str) {
+                    if let Ok(item) = crate::media_item(p.into()) {
+                        if item.has_video && !item.still && item.duration.secs() > 20.0 {
+                            let (path, len) = (item.path.clone(), item.duration.secs());
+                            let id = self.project.add_media(item);
+                            files.push((path, id, len));
+                        }
+                    }
+                }
+                if files.is_empty() {
+                    return Err("none of `paths` is a video longer than 20 s".into());
+                }
+                files.sort_by(|x, y| y.2.total_cmp(&x.2));
+                files.truncate(6);
+                let shots = crate::broll_fill::pick_shots(&files, offline.len());
+                if shots.is_empty() {
+                    return Err("no good moments found in those videos".into());
+                }
+                let lens: std::collections::HashMap<retrocut_core::MediaId, (Time, String)> =
+                    self.project.media.iter().map(|m| (m.id, (m.duration, m.name.clone()))).collect();
+                let mut filled = 0;
+                self.edit(|t| {
+                    for (k, (id, dur)) in offline.iter().enumerate() {
+                        let (media, from) = shots[k % shots.len()];
+                        let Some((len, name)) = lens.get(&media) else { continue };
+                        let from = Time::from_secs(from).min((*len - *dur).max(Time::ZERO));
+                        if let Some(c) = t.connected.iter_mut().find(|c| c.id == *id) {
+                            c.media = media;
+                            c.source_in = from;
+                            c.name = name.clone();
+                            filled += 1;
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.changed(json!({ "filled": filled, "offline_left": offline.len() - filled }).to_string())
             }
             "fill_section" => {
                 let gid = a["group_id"].as_u64().ok_or("group_id is needed")?;
