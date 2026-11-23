@@ -1686,6 +1686,14 @@ impl App {
     /// The plan for the viewer: with the grades, unless the Look page's
     /// before / after is showing the original.
     fn view_plan(&self) -> retrocut_playback::Plan {
+        // Trying an effect from the Effects tab on the selected clip.
+        if let (Some(kind), Some(id)) = (self.fx.trying, self.selected) {
+            let mut p = self.project.clone();
+            if let Some(list) = p.timeline.effects_mut(id) {
+                list.push(retrocut_core::effects::Effect::new(kind));
+                return self.view_plan_for(&p);
+            }
+        }
         self.view_plan_for(&self.project)
     }
 

@@ -347,6 +347,19 @@ impl App {
                                 let p = ui.painter();
                                 let thumb = Rect::from_min_size(rect.min, Vec2::new(130.0, 73.0));
                                 p.rect_filled(thumb, 4.0, Color32::from_rgb(34, 38, 52));
+                                // Hovered, the tile plays the title's animation on a loop.
+                                let now = ui.input(|i| i.time);
+                                let key = egui::Id::new(("title-tile-hover", id));
+                                let (local, len) = if resp.hovered() {
+                                    let since = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
+                                    ui.ctx().request_repaint();
+                                    let len = (look.anim_secs as f64 * 2.0 + 1.6).max(2.2);
+                                    (((now - since) % (len + 0.4)).min(len - 0.01), len)
+                                } else {
+                                    ui.ctx().data_mut(|d| d.remove::<f64>(key));
+                                    (30.0, 60.0)
+                                };
+                                let shown_text = |t: &str| if local < 30.0 { titles::animated_text(t, look.anim, local, look.anim_secs) } else { t.to_string() };
                                 if look.card.is_some() {
                                     let mut parts = text.split('\n');
                                     let l1 = short_preview_line(parts.next().unwrap_or(""), 12);
@@ -355,15 +368,15 @@ impl App {
                                         Some(s) => format!("{l1}\n{s}"),
                                         None => l1,
                                     };
-                                    let big = TitleLook { anchor: 5, pos: [0.5, 0.5], size: 0.115, anim: Anim::None, ..look.clone() };
-                                    draw_title(p, thumb.shrink(1.0), &preview, &big, 30.0, 60.0);
+                                    let big = TitleLook { anchor: 5, pos: [0.5, 0.5], size: 0.115, anim: if local < 30.0 { look.anim } else { Anim::None }, ..look.clone() };
+                                    draw_title(p, thumb.shrink(1.0), &shown_text(&preview), &big, local, len);
                                 } else {
                                     // The look itself, at rest, enlarged so it reads on a small tile.
                                     let longest = text.split('\n').map(|l| l.chars().count()).max().unwrap_or(1).max(1) as f32;
                                     // Pixel fonts are about twice as wide per letter as normal ones.
                                     let fit = if look.font.contains("Press Start") { 1.5 } else { 2.6 };
                                     let big = TitleLook { size: (look.size * 2.6).min(0.32).min(fit / longest), ..look.clone() };
-                                    draw_title(p, thumb.shrink(1.0), text, &big, 30.0, 60.0);
+                                    draw_title(p, thumb.shrink(1.0), &shown_text(text), &big, local, len);
                                 }
                                 let edge = if resp.hovered() { Stroke::new(1.5_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_gray(70)) };
                                 p.rect_stroke(thumb, 4.0, edge, StrokeKind::Inside);

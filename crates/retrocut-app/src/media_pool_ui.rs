@@ -212,8 +212,23 @@ impl App {
                                 let p = ui.painter();
                                 let thumb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), thumb_h));
                                 p.rect_filled(thumb, 3.0, tint.linear_multiply(0.22));
-                                if let Some(tex) = poster {
+                                // Moving over a video scrubs through it (from its filmstrip).
+                                let hover_x = resp.hover_pos().filter(|_| m.has_video && !m.still).map(|h| ((h.x - thumb.left()) / thumb.width()).clamp(0.0, 1.0));
+                                let scrub = hover_x.and_then(|f| {
+                                    let strip = self.strips.get(&m.id)?;
+                                    let i = ((f * strip.len() as f32) as usize).min(strip.len().saturating_sub(1));
+                                    strip.get(i)?.as_ref()
+                                });
+                                if let Some(tex) = scrub.or(poster) {
                                     paint_cover(p, tex, thumb.shrink(1.0));
+                                    if let Some(f) = hover_x {
+                                        // Where in the video, as a thin line and a time.
+                                        let x = thumb.left() + thumb.width() * f;
+                                        p.line_segment([Pos2::new(x, thumb.top() + 1.0), Pos2::new(x, thumb.bottom() - 1.0)], Stroke::new(1.0_f32, accent()));
+                                        let at = retrocut_core::Time::from_secs(m.duration.secs() * f as f64).timecode();
+                                        p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(2.0, 2.0), Vec2::new(56.0, 15.0)), 2.0, Color32::from_black_alpha(170));
+                                        p.text(thumb.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, at, FontId::monospace(10.0), Color32::WHITE);
+                                    }
                                 } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
                                     let body = thumb.shrink2(Vec2::new(6.0, 8.0));
                                     let pps = body.width() / (m.duration.secs() as f32).max(0.01);
@@ -257,8 +272,23 @@ impl App {
                                 }
                                 let thumb = Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(48.0, 30.0));
                                 p.rect_filled(thumb, 2.0, tint.linear_multiply(0.22));
-                                if let Some(tex) = poster {
+                                // Moving over a video scrubs through it (from its filmstrip).
+                                let hover_x = resp.hover_pos().filter(|_| m.has_video && !m.still).map(|h| ((h.x - thumb.left()) / thumb.width()).clamp(0.0, 1.0));
+                                let scrub = hover_x.and_then(|f| {
+                                    let strip = self.strips.get(&m.id)?;
+                                    let i = ((f * strip.len() as f32) as usize).min(strip.len().saturating_sub(1));
+                                    strip.get(i)?.as_ref()
+                                });
+                                if let Some(tex) = scrub.or(poster) {
                                     paint_cover(p, tex, thumb.shrink(1.0));
+                                    if let Some(f) = hover_x {
+                                        // Where in the video, as a thin line and a time.
+                                        let x = thumb.left() + thumb.width() * f;
+                                        p.line_segment([Pos2::new(x, thumb.top() + 1.0), Pos2::new(x, thumb.bottom() - 1.0)], Stroke::new(1.0_f32, accent()));
+                                        let at = retrocut_core::Time::from_secs(m.duration.secs() * f as f64).timecode();
+                                        p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(2.0, 2.0), Vec2::new(56.0, 15.0)), 2.0, Color32::from_black_alpha(170));
+                                        p.text(thumb.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, at, FontId::monospace(10.0), Color32::WHITE);
+                                    }
                                 } else if let (false, Some(peaks)) = (m.has_video, self.waves.get(&m.id)) {
                                     let body = thumb.shrink2(Vec2::new(3.0, 4.0));
                                     let pps = body.width() / (m.duration.secs() as f32).max(0.01);

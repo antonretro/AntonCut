@@ -44,6 +44,10 @@ pub struct State {
     /// Named multi-effect attribute presets (e.g. "YouTube Subscribe").
     presets: std::collections::BTreeMap<String, Vec<Effect>>,
     preset_name: String,
+    /// The effect tile under the pointer and since when (seconds).
+    hover: Option<(&'static str, f64)>,
+    /// The effect being tried on the selected clip in the viewer.
+    pub trying: Option<&'static str>,
 }
 
 fn defaults_path() -> std::path::PathBuf {
@@ -90,6 +94,8 @@ impl Default for State {
             defaults: load_fx_defaults(),
             presets: load_fx_presets(),
             preset_name: String::new(),
+            hover: None,
+            trying: None,
         }
     }
 }
@@ -259,6 +265,7 @@ impl App {
             self.fx.previews.insert(kind, tex);
         }
         let mut apply: Option<&'static str> = None;
+        let mut hovered: Option<&'static str> = None;
         // The FX layer tile: dragged (with its response) or double-clicked.
         let mut layer: Option<Option<egui::Response>> = None;
         let width = ui.available_width();
@@ -323,6 +330,9 @@ impl App {
                                 if tile.inner.double_clicked() {
                                     apply = Some(kind);
                                 }
+                                if tile.response.hovered() {
+                                    hovered = Some(kind);
+                                }
                                 tile.response.on_hover_text(format!("{name}\n{hint}\nDrag onto a clip, or double-click"));
                             }
                         });
@@ -333,6 +343,21 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new("Stabilization and effect keyframes are in the selected clip’s Effects inspector.").color(DIM).small()).wrap());
             });
         });
+        // Rest on an effect for a moment: the viewer shows the selected clip with it.
+        let now = ui.input(|i| i.time);
+        match (hovered, self.fx.hover) {
+            (Some(k), Some((was, _))) if k == was => {}
+            (Some(k), _) => self.fx.hover = Some((k, now)),
+            (None, _) => self.fx.hover = None,
+        }
+        let want = self.fx.hover.filter(|(_, since)| now - since > 0.3).map(|(k, _)| k).filter(|_| self.selected.is_some() && !self.player.is_playing());
+        if self.fx.hover.is_some() && want.is_none() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if want != self.fx.trying {
+            self.fx.trying = want;
+            self.rev += 1;
+        }
         match layer {
             // The timeline takes it like a media file from the pool.
             Some(Some(resp)) => {
