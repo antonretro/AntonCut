@@ -66,6 +66,7 @@ mod multicam_ui;
 mod split_screen_ui;
 mod auto_top10;
 mod clean_ui;
+mod dynamic_ui;
 mod packs_ui;
 mod shorts_ui;
 mod shot_search_ui;
@@ -659,7 +660,7 @@ impl App {
 
     /// Run an edit. If it works it becomes one undo step; if not, the
     /// timeline is untouched and the reason shows in the status bar.
-    fn edit<R>(&mut self, what: &str, f: impl FnOnce(&mut Timeline) -> Result<R, EditError>) -> Option<R> {
+    pub(crate) fn edit<R>(&mut self, what: &str, f: impl FnOnce(&mut Timeline) -> Result<R, EditError>) -> Option<R> {
         self.stop_playback();
         let before = self.project.timeline.clone();
         match f(&mut self.project.timeline) {

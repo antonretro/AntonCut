@@ -47,8 +47,7 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
     if let Some(card) = &look.card {
         return draw_card_title(p, canvas, text, look, card, local, duration);
     }
-    let letters = text.chars().filter(|c| *c != '\n').count();
-    let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
+    let (alpha, scale, lift, shown) = titles::anim_state_text(look, local, duration, text);
     let anim_p = (local / look.anim_secs.max(0.001) as f64).clamp(0.0, 1.0) as f32;
     // Keyframed zoom / fade / move (Resolve transitions on the title's edges).
     let key = titles::key_state(look, local);
@@ -156,8 +155,7 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
 /// Renders a live rounded lower-third / badge card title in the viewer and
 /// returns its outer card rectangle for selection and dragging.
 fn draw_card_title(p: &egui::Painter, canvas: Rect, text: &str, look: &TitleLook, card: &CardStyle, local: f64, duration: f64) -> Rect {
-    let letters = text.chars().filter(|c| *c != '\n').count();
-    let (alpha, scale, lift, shown) = anim_state(look, local, duration, letters);
+    let (alpha, scale, lift, shown) = titles::anim_state_text(look, local, duration, text);
     let anim_p = (local / look.anim_secs.max(0.001) as f64).clamp(0.0, 1.0) as f32;
     let key = titles::key_state(look, local);
     let alpha = alpha * key.opacity;

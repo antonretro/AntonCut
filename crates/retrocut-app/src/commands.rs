@@ -12,6 +12,9 @@ use eframe::egui::{self, Color32, Key, Sense, Vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Cmd {
     Go(Page),
+    PunchIn,
+    PulseOnBeat,
+    ShakeOnBeat,
     NewProject,
     Open,
     OpenResolve,
@@ -125,6 +128,9 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Go to Cutting Board", "", "page", Cmd::Go(Page::Cutting)),
     c("Go to Script", "", "page voice", Cmd::Go(Page::Script)),
     c("Go to Captions", "", "page subtitles", Cmd::Go(Page::Captions)),
+    c("Punch in at the playhead", "", "zoom in punch-in youtube emphasis", Cmd::PunchIn),
+    c("Pulse on the beat", "", "music beat zoom bump rhythm", Cmd::PulseOnBeat),
+    c("Shake on the beat", "", "music beat camera shake rhythm", Cmd::ShakeOnBeat),
     c("Go to Edit", "", "page timeline", Cmd::Go(Page::Edit)),
     c("Go to Look", "", "page colour color grade", Cmd::Go(Page::Look)),
     c("Go to Motion", "", "page", Cmd::Go(Page::Motion)),
@@ -434,6 +440,9 @@ impl App {
             Cmd::ZoomFit => self.zoom_to_fit(),
             Cmd::ZoomIn => self.zoom_timeline(1.25, None),
             Cmd::ZoomOut => self.zoom_timeline(1.0 / 1.25, None),
+            Cmd::PunchIn => self.punch_in_at_playhead(),
+            Cmd::PulseOnBeat => self.move_on_beats(crate::dynamic_ui::BeatMove::Pulse),
+            Cmd::ShakeOnBeat => self.move_on_beats(crate::dynamic_ui::BeatMove::Shake),
             Cmd::MediaPool => self.show_pool = !self.show_pool,
             Cmd::Sections => self.s.show = !self.s.show,
             Cmd::FullScreen => {

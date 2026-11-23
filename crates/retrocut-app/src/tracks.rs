@@ -1265,6 +1265,38 @@ impl App {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
+                ui.menu_button("Move it", |ui| {
+                    if ui.button("Punch in at the playhead").on_hover_text("Zooms in fast at the playhead and stays in").clicked() {
+                        self.selected = Some(id);
+                        self.punch_in_at_playhead();
+                        ui.close_menu();
+                    }
+                    if ui.button("Pulse on the beat").on_hover_text("A small zoom on every beat of the music under it").clicked() {
+                        self.selected = Some(id);
+                        self.move_on_beats(crate::dynamic_ui::BeatMove::Pulse);
+                        ui.close_menu();
+                    }
+                    if ui.button("Shake on the beat").on_hover_text("A quick jolt on every beat of the music under it").clicked() {
+                        self.selected = Some(id);
+                        self.move_on_beats(crate::dynamic_ui::BeatMove::Shake);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    for name in ["Bounce in", "Whip in", "Glitch in", "Zoom punch", "Pop in", "Slide in from left"] {
+                        if ui.button(name).clicked() {
+                            if let Some((_, len)) = crate::tracking_ui::span(&self.project, id) {
+                                if let Some(m) = retrocut_core::motion::Motion::preset(name, len) {
+                                    self.edit(name, |t| {
+                                        *t.motion_mut(id).ok_or(retrocut_core::EditError::NoSuchClip(id))? = m;
+                                        Ok(())
+                                    });
+                                    self.status = format!("{name} on the clip.");
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
                 let is_freeze = self.project.timeline.clip(id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_freeze {
                     ui.menu_button("Adjust freeze duration", |ui| {
@@ -1468,6 +1500,38 @@ impl App {
                     self.freeze_frame_for_clip(Some(id), self.playhead, 2.0);
                     done = true;
                 }
+                ui.menu_button("Move it", |ui| {
+                    if ui.button("Punch in at the playhead").on_hover_text("Zooms in fast at the playhead and stays in").clicked() {
+                        self.selected = Some(id);
+                        self.punch_in_at_playhead();
+                        ui.close_menu();
+                    }
+                    if ui.button("Pulse on the beat").on_hover_text("A small zoom on every beat of the music under it").clicked() {
+                        self.selected = Some(id);
+                        self.move_on_beats(crate::dynamic_ui::BeatMove::Pulse);
+                        ui.close_menu();
+                    }
+                    if ui.button("Shake on the beat").on_hover_text("A quick jolt on every beat of the music under it").clicked() {
+                        self.selected = Some(id);
+                        self.move_on_beats(crate::dynamic_ui::BeatMove::Shake);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    for name in ["Bounce in", "Whip in", "Glitch in", "Zoom punch", "Pop in", "Slide in from left"] {
+                        if ui.button(name).clicked() {
+                            if let Some((_, len)) = crate::tracking_ui::span(&self.project, id) {
+                                if let Some(m) = retrocut_core::motion::Motion::preset(name, len) {
+                                    self.edit(name, |t| {
+                                        *t.motion_mut(id).ok_or(retrocut_core::EditError::NoSuchClip(id))? = m;
+                                        Ok(())
+                                    });
+                                    self.status = format!("{name} on the clip.");
+                                }
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
                 let is_conn_freeze = self.project.timeline.connected.iter().find(|c| c.id == id).is_some_and(|c| c.name.starts_with("❄ "));
                 if is_conn_freeze {
                     ui.menu_button("Adjust freeze duration", |ui| {

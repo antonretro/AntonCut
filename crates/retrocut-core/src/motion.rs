@@ -289,7 +289,10 @@ impl Motion {
 
     /// Ready-made moves. `length` is the clip's length.
     pub fn presets() -> Vec<&'static str> {
-        vec!["Top left", "Top right", "Bottom left", "Bottom right", "Ken Burns zoom", "Slide in from left", "Pop in", "Fade in", "Spin in", "Reset"]
+        vec![
+            "Top left", "Top right", "Bottom left", "Bottom right", "Ken Burns zoom", "Slide in from left", "Pop in", "Fade in", "Spin in", "Bounce in", "Whip in", "Glitch in",
+            "Zoom punch", "Punch in", "Reset",
+        ]
     }
 
     pub fn preset(name: &str, length: Time) -> Option<Motion> {
@@ -308,6 +311,44 @@ impl Motion {
             "Pop in" => Motion { base: id, keys: vec![key(Time::ZERO, Transform { scale: 0.05, ..id }, Ease::Bezier([0.34, 1.56, 0.64, 1.0])), key(quick, id, Ease::EaseOut)] },
             "Fade in" => Motion { base: id, keys: vec![key(Time::ZERO, Transform { opacity: 0.0, ..id }, Ease::Linear), key(quick, id, Ease::Linear)] },
             "Spin in" => Motion { base: id, keys: vec![key(Time::ZERO, Transform { scale: 0.05, rotation: -360.0, ..id }, Ease::EaseOut), key(t(0.8).min(length), id, Ease::EaseOut)] },
+            // Drops in from above and settles with two small bounces.
+            "Bounce in" => Motion {
+                base: id,
+                keys: vec![
+                    key(Time::ZERO, Transform { pos: [0.0, -1.1], ..id }, Ease::EaseIn),
+                    key(t(0.35).min(length), id, Ease::EaseOut),
+                    key(t(0.47).min(length), Transform { pos: [0.0, -0.06], ..id }, Ease::EaseIn),
+                    key(t(0.58).min(length), id, Ease::EaseOut),
+                    key(t(0.65).min(length), Transform { pos: [0.0, -0.015], ..id }, Ease::EaseIn),
+                    key(t(0.72).min(length), id, Ease::Linear),
+                ],
+            },
+            // A fast slide in from the right that overshoots a touch.
+            "Whip in" => Motion {
+                base: id,
+                keys: vec![key(Time::ZERO, Transform { pos: [1.2, 0.0], rotation: 6.0, ..id }, Ease::Bezier([0.2, 1.25, 0.35, 1.0])), key(t(0.28).min(length), id, Ease::Linear)],
+            },
+            // Jumps about for a moment, like a bad signal, then settles.
+            "Glitch in" => Motion {
+                base: id,
+                keys: vec![
+                    key(Time::ZERO, Transform { pos: [0.05, 0.0], scale: 1.06, opacity: 0.3, ..id }, Ease::Hold),
+                    key(t(0.05).min(length), Transform { pos: [-0.06, 0.02], scale: 0.97, opacity: 0.8, ..id }, Ease::Hold),
+                    key(t(0.1).min(length), Transform { pos: [0.03, -0.02], scale: 1.04, opacity: 0.5, ..id }, Ease::Hold),
+                    key(t(0.15).min(length), Transform { pos: [-0.02, 0.0], scale: 1.0, opacity: 1.0, ..id }, Ease::Hold),
+                    key(t(0.2).min(length), id, Ease::Linear),
+                ],
+            },
+            // A quick punch of zoom at the start that eases back.
+            "Zoom punch" => Motion {
+                base: id,
+                keys: vec![key(Time::ZERO, Transform { scale: 1.25, ..id }, Ease::EaseOut), key(t(0.3).min(length), id, Ease::Linear)],
+            },
+            // Zooms in fast and stays in, like a YouTube punch-in.
+            "Punch in" => Motion {
+                base: id,
+                keys: vec![key(Time::ZERO, id, Ease::EaseOut), key(t(0.15).min(length), Transform { scale: 1.3, ..id }, Ease::Linear)],
+            },
             "Reset" => Motion::default(),
             _ => return None,
         })

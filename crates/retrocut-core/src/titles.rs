@@ -34,10 +34,12 @@ pub enum Anim {
     CrashZoom,
     /// Animated `#10 -> #1` ranking number countdown during entry.
     CountDown,
+    /// Words pop in one after another.
+    Words,
 }
 
 impl Anim {
-    pub const ALL: [Anim; 12] = [
+    pub const ALL: [Anim; 13] = [
         Anim::None,
         Anim::Fade,
         Anim::Pop,
@@ -50,6 +52,7 @@ impl Anim {
         Anim::GlitchIn,
         Anim::CrashZoom,
         Anim::CountDown,
+        Anim::Words,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -65,6 +68,7 @@ impl Anim {
             Anim::GlitchIn => "Glitch in",
             Anim::CrashZoom => "Crash zoom",
             Anim::CountDown => "Count Down",
+            Anim::Words => "Word by word",
         }
     }
 }
@@ -809,6 +813,24 @@ fn ass_body(t: &Title, fs: f32, from_ms: i64, len_ms: i64) -> String {
                 body += &format!("{{{tags}}}{w}");
                 word += 1;
             }
+        } else if l.anim == Anim::Words {
+            // Each word turns visible at its moment.
+            let words = word_count(&t.text) as i64;
+            for (k, w) in line.split(' ').enumerate() {
+                if k > 0 {
+                    body.push(' ');
+                }
+                if w.is_empty() {
+                    continue;
+                }
+                let at = ms * word as i64 / words.max(1) - from_ms;
+                if at <= 0 {
+                    body += w;
+                } else {
+                    body += &format!("{{\\alpha&HFF&\\t({at},{},\\alpha&H00&)}}{w}", at + 1);
+                }
+                word += 1;
+            }
         } else if l.anim == Anim::Typewriter {
             // Each letter turns visible at its moment.
             for ch in line.chars() {
@@ -1193,6 +1215,49 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
 /// How a title looks at `local` seconds after it starts, for the viewer:
 /// (opacity, scale, upward offset as a fraction of the letter size,
 /// letters shown).
+/// [`anim_state`] for a title's text: word-by-word shows whole words.
+pub fn anim_state_text(look: &TitleLook, local: f64, duration: f64, text: &str) -> (f32, f32, f32, usize) {
+    let letters = text.chars().filter(|c| *c != '\n').count();
+    let (a, s, l, shown) = anim_state(look, local, duration, letters);
+    if look.anim != Anim::Words || shown >= letters {
+        return (a, s, l, shown);
+    }
+    let words = word_count(text);
+    let p = (local / look.anim_secs.max(0.001) as f64).clamp(0.0, 1.0);
+    let k = ((words as f64 * p).floor() as usize + 1).min(words);
+    (a, s, l, letters_through_word(text, k))
+}
+
+/// How many words `text` has.
+pub fn word_count(text: &str) -> usize {
+    text.split(|c: char| c == ' ' || c == '\n').filter(|w| !w.is_empty()).count().max(1)
+}
+
+/// How many letters (newlines left out) up to the end of the `k`-th word.
+pub fn letters_through_word(text: &str, k: usize) -> usize {
+    let mut seen = 0;
+    let mut letters = 0;
+    let mut end = 0;
+    let mut in_word = false;
+    for c in text.chars() {
+        let gap = c == ' ' || c == '\n';
+        if !gap && !in_word {
+            if seen == k {
+                return end;
+            }
+            seen += 1;
+        }
+        in_word = !gap;
+        if c != '\n' {
+            letters += 1;
+        }
+        if !gap {
+            end = letters;
+        }
+    }
+    letters
+}
+
 pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -> (f32, f32, f32, usize) {
     let secs = look.anim_secs.max(0.001) as f64;
     let p = (local / secs).clamp(0.0, 1.0) as f32;
@@ -1247,6 +1312,12 @@ pub fn anim_state(look: &TitleLook, local: f64, duration: f64, letters: usize) -
             scale = 0.6 + 0.4 * ease;
         }
         Anim::Typewriter => shown = ((letters as f32) * p).floor() as usize + usize::from(p >= 1.0) * letters,
+        Anim::Words => {
+            // Letters as a share for now; `anim_state_text` rounds up to whole words.
+            shown = ((letters as f32) * p).ceil() as usize;
+            let k = (p * 8.0).fract();
+            scale = if p < 1.0 { 1.0 + 0.04 * (1.0 - k) } else { 1.0 };
+        }
     }
     (alpha * fade_out, scale, lift, shown.min(letters))
 }
@@ -1497,5 +1568,24 @@ mod tests {
         let old_json = r##"{"font":"Open Sans ExtraBold","size":0.09}"##;
         let parsed: TitleLook = serde_json::from_str(old_json).unwrap();
         assert_eq!(parsed.card, None);
+    }
+}
+
+#[cfg(test)]
+mod word_anim_tests {
+    use super::*;
+
+    #[test]
+    fn word_by_word_shows_whole_words() {
+        assert_eq!(word_count("TOP TEN\nSWITCH GAMES"), 4);
+        assert_eq!(letters_through_word("TOP TEN\nSWITCH GAMES", 1), 3);
+        assert_eq!(letters_through_word("TOP TEN\nSWITCH GAMES", 2), 7);
+        let look = TitleLook { anim: Anim::Words, anim_secs: 1.0, ..TitleLook::default() };
+        let (.., shown) = anim_state_text(&look, 0.0, 4.0, "TOP TEN GAMES");
+        assert_eq!(shown, 3);
+        let (.., shown) = anim_state_text(&look, 0.5, 4.0, "TOP TEN GAMES");
+        assert_eq!(shown, 7);
+        let (.., shown) = anim_state_text(&look, 2.0, 4.0, "TOP TEN GAMES");
+        assert_eq!(shown, 13);
     }
 }
