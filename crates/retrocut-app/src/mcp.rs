@@ -122,6 +122,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
+    ("plan_add", "Put a video or Short on the Plan calendar. date is YYYY-MM-DD. steps (list of strings) default to the usual ones for a video or Short; hours to 6 for a video, 0.5 for a Short. Returns its id.", &["title:string", "date:string", "short?:boolean", "hours?:number", "notes?:string", "steps?:array"]),
+    ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean"]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
     ("render_frame", "Render the finished frame at a time (`time` in seconds, or exact `frame` number) to a PNG and return it, to check an edit by eye. full=true renders at native project resolution instead of half size.", &["time?:number", "frame?:number", "path?:string", "full?:boolean"]),
     ("viewer_control", "Inspect or control the open AntonCut window: read its active project, playhead time/frame, selected clips/title, and preview quality, or seek to `time` (seconds) or exact `frame`, toggle `play` (true/false), switch preview `quality` (\"fast\", \"high\" / \"720p\", \"full\" / \"1080p\"), or trigger `undo` / `redo`.", &["time?:number", "frame?:number", "play?:boolean", "quality?:string", "undo?:boolean", "redo?:boolean"]),
@@ -2407,6 +2410,63 @@ impl Server {
                 text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
             }
             "get_script" => text(json!({ "script": self.project.script })),
+            "plan" => {
+                let board = crate::ideas::Board::load();
+                let mut items: Vec<&crate::ideas::Idea> = board.ideas.iter().filter(|i| !i.due.is_empty()).collect();
+                items.sort_by(|x, y| x.due.cmp(&y.due));
+                let list: Vec<Value> = items
+                    .iter()
+                    .map(|i| json!({ "id": i.id, "title": i.title, "date": i.due, "short": i.short, "hours": i.hours, "stage": format!("{:?}", i.stage), "notes": i.notes, "steps": i.steps.iter().map(|s| json!({ "text": s.text, "done": s.done })).collect::<Vec<_>>() }))
+                    .collect();
+                text(json!({ "today": crate::plan_ui::date_of(crate::plan_ui::today()), "plan": list }))
+            }
+            "plan_add" | "plan_update" => {
+                let steps_of = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(|t| crate::ideas::Step { text: t.to_string(), done: false }).collect::<Vec<_>>());
+                let mut board = crate::ideas::Board::load();
+                let id = if name == "plan_add" {
+                    let short = a["short"].as_bool().unwrap_or(false);
+                    board.add(&string(a, "title")?, short).ok_or("The title is empty")?
+                } else {
+                    num(a, "id")? as u64
+                };
+                let fresh = name == "plan_add";
+                let idea = board.get(id).ok_or(format!("No plan item {id}"))?;
+                if fresh {
+                    let (steps, hours) = crate::ideas::usual_steps(idea.short);
+                    idea.steps = steps;
+                    idea.hours = hours;
+                }
+                if let Some(d) = a["date"].as_str() {
+                    let day = crate::plan_ui::day_of(d).ok_or(format!("{d} is not a YYYY-MM-DD date"))?;
+                    idea.due = crate::plan_ui::date_of(day);
+                }
+                if let Some(t) = a["title"].as_str().filter(|t| !t.trim().is_empty()) {
+                    idea.title = t.trim().to_string();
+                }
+                if let Some(h) = a["hours"].as_f64() {
+                    idea.hours = h as f32;
+                }
+                if let Some(n) = a["notes"].as_str() {
+                    idea.notes = n.to_string();
+                }
+                if let Some(st) = steps_of(&a["steps"]) {
+                    idea.steps = st;
+                }
+                if let Some(k) = a["tick"].as_u64() {
+                    if let Some(s) = idea.steps.get_mut(k as usize) {
+                        s.done = !s.done;
+                    }
+                }
+                if a["published"].as_bool() == Some(true) {
+                    idea.stage = crate::ideas::Stage::Published;
+                    idea.steps.iter_mut().for_each(|s| s.done = true);
+                }
+                if a["remove"].as_bool() == Some(true) {
+                    idea.due.clear();
+                }
+                board.save();
+                text(json!({ "id": id, "said": if fresh { "Added to the plan" } else { "Plan updated" } }))
+            }
             "set_script" => {
                 self.project.script = string(a, "text")?;
                 self.changed(format!("Script updated ({} chars)", self.project.script.len()))

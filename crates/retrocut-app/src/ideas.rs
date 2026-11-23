@@ -59,6 +59,30 @@ pub struct Idea {
     pub links: BTreeMap<String, String>,
     /// The name of the project started from this idea.
     pub project: Option<String>,
+    /// The day it is to come out, "YYYY-MM-DD" ("" = not on the calendar).
+    pub due: String,
+    /// About how many hours of work it is.
+    pub hours: f32,
+    /// What to do, in order, ticked off as it is done.
+    pub steps: Vec<Step>,
+}
+
+/// One thing to do for a video.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub text: String,
+    pub done: bool,
+}
+
+/// The usual steps for a video or a Short, with rough hours.
+pub fn usual_steps(short: bool) -> (Vec<Step>, f32) {
+    let list: &[&str] = if short {
+        &["Pick the moment", "Cut it 9:16 with captions", "Upload"]
+    } else {
+        &["Script: AI draft, then fix it", "Footage", "Voice with the Prompter", "Edit in AntonCut", "Thumbnail and title", "Upload"]
+    };
+    (list.iter().map(|t| Step { text: t.to_string(), done: false }).collect(), if short { 0.5 } else { 6.0 })
 }
 
 impl Idea {
@@ -76,12 +100,17 @@ pub struct Board {
 }
 
 impl Board {
-    fn file() -> PathBuf {
+    pub(crate) fn file() -> PathBuf {
         Settings::file().with_file_name("ideas.json")
     }
 
     pub fn load() -> Board {
         std::fs::read_to_string(Self::file()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// When ideas.json last changed.
+    pub(crate) fn modified() -> Option<std::time::SystemTime> {
+        std::fs::metadata(Self::file()).and_then(|m| m.modified()).ok()
     }
 
     pub fn save(&self) {
@@ -105,12 +134,12 @@ impl Board {
         Some(self.next_id)
     }
 
-    fn get(&mut self, id: u64) -> Option<&mut Idea> {
+    pub(crate) fn get(&mut self, id: u64) -> Option<&mut Idea> {
         self.ideas.iter_mut().find(|i| i.id == id)
     }
 
     /// A video with a link is out: it belongs in Published.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for idea in &mut self.ideas {
             if !idea.platforms().0.is_empty() {
                 idea.stage = Stage::Published;
@@ -120,18 +149,42 @@ impl Board {
 }
 
 pub struct State {
-    board: Board,
-    new_title: String,
-    new_short: bool,
+    pub(crate) board: Board,
+    /// When ideas.json was last read or written here (the AI tools change it too).
+    stamp: Option<std::time::SystemTime>,
+    /// The video picked on the Calendar (else the next one due).
+    pub(crate) focus: Option<u64>,
+    /// The month the Calendar shows, as months since year 0 (None = this month).
+    pub(crate) month: Option<i64>,
+    pub(crate) new_due: String,
+    pub(crate) new_title: String,
+    pub(crate) new_short: bool,
     /// The card opened for editing.
     open: Option<u64>,
     /// The card whose Delete was pressed once; a second press deletes it.
     deleting: Option<u64>,
 }
 
+impl State {
+    /// Reads ideas.json again if something else (the AI tools) changed it.
+    pub(crate) fn fresh(&mut self) {
+        let now = Board::modified();
+        if now != self.stamp {
+            self.board = Board::load();
+            self.stamp = now;
+        }
+    }
+
+    /// Saves the board and notes the file's new time.
+    pub(crate) fn save(&mut self) {
+        self.board.save();
+        self.stamp = Board::modified();
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
-        State { board: Board::load(), new_title: String::new(), new_short: false, open: None, deleting: None }
+        State { board: Board::load(), stamp: Board::modified(), focus: None, month: None, new_due: String::new(), new_title: String::new(), new_short: false, open: None, deleting: None }
     }
 }
 
@@ -149,7 +202,7 @@ enum Act {
 impl App {
     /// Make a project from an idea: its title is the project's name and its
     /// notes start the script.
-    fn start_idea(&mut self, id: u64) {
+    pub(crate) fn start_idea(&mut self, id: u64) {
         let Some(idea) = self.h.ideas.board.get(id).cloned() else { return };
         // Whatever was open is saved first.
         self.save_now();
@@ -169,12 +222,12 @@ impl App {
                 card.stage = Stage::Writing;
             }
         }
-        self.h.ideas.board.save();
+        self.h.ideas.save();
     }
 
     /// Open the project that was started from an idea, if it can be found
     /// among the recent projects.
-    fn open_idea_project(&mut self, name: &str) {
+    pub(crate) fn open_idea_project(&mut self, name: &str) {
         let found = self.x.settings.recent.iter().find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy() == name)).cloned();
         match found {
             Some(path) => {
@@ -187,6 +240,7 @@ impl App {
     }
 
     pub(crate) fn ideas_page(&mut self, ctx: &egui::Context) {
+        self.h.ideas.fresh();
         let mut acts: Vec<Act> = Vec::new();
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG0).inner_margin(16.0)).show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -255,7 +309,7 @@ impl App {
                 Act::Changed => {}
             }
             self.h.ideas.board.settle();
-            self.h.ideas.board.save();
+            self.h.ideas.save();
         }
     }
 }

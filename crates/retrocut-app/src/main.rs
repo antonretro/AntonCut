@@ -69,6 +69,7 @@ mod clean_ui;
 mod resolve_send;
 mod dynamic_ui;
 mod packs_ui;
+mod plan_ui;
 mod shorts_ui;
 mod shot_search_ui;
 mod beats_ui;
@@ -107,6 +108,7 @@ const STILL_SECS: f64 = 5.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Home,
+    Calendar,
     Ideas,
     Library,
     Cutting,
@@ -121,8 +123,9 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [(Page, &'static str, &'static str); 12] = [
+    const ALL: [(Page, &'static str, &'static str); 13] = [
         (Page::Home, "Home", ""),
+        (Page::Calendar, "Calendar", ""),
         (Page::Ideas, "Ideas", ""),
         (Page::Library, "Library", ""),
         (Page::Cutting, "Cutting Board", ""),
@@ -142,6 +145,7 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Home => Icon::Home,
+            Page::Calendar => Icon::Group,
             Page::Ideas => Icon::Group,
             Page::Library => Icon::Pool,
             Page::Cutting => Icon::Blade,
@@ -198,7 +202,7 @@ impl Space {
     /// Its pages, with the names their tabs show.
     fn pages(self) -> &'static [(Page, &'static str)] {
         match self {
-            Space::Plan => &[(Page::Ideas, "Ideas"), (Page::Script, "Script")],
+            Space::Plan => &[(Page::Calendar, "Calendar"), (Page::Ideas, "Ideas"), (Page::Script, "Script")],
             Space::Media => &[(Page::Library, "Library"), (Page::Cutting, "Cutting Board")],
             Space::Edit => &[(Page::Edit, "Timeline"), (Page::Captions, "Captions"), (Page::Motion, "Motion")],
             Space::Color => &[(Page::Look, "Color")],
@@ -2370,6 +2374,7 @@ impl App {
                 egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
             }
             Page::Home => self.home_page(ctx),
+            Page::Calendar => self.calendar_page(ctx),
             Page::Ideas => self.ideas_page(ctx),
             Page::Library => self.library_page(ctx),
             Page::Cutting => self.cutting_page(ctx),
