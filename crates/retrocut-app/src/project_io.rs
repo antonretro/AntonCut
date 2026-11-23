@@ -59,6 +59,9 @@ impl App {
             self.cmds.show_pinned("exprot");
         }
         self.history_open = flag("--history");
+        if flag("--thumbnail") {
+            self.open_thumbnail();
+        }
         self.versions_open = flag("--versions");
         for (name, page) in [("--library", Page::Library), ("--ship", Page::Ship), ("--captions", Page::Captions), ("--look", Page::Look), ("--sound", Page::Sound), ("--motion", Page::Motion), ("--ideas", Page::Ideas), ("--cutting", Page::Cutting), ("--script", Page::Script), ("--check", Page::Check)] {
             if flag(name) {

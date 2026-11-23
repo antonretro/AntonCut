@@ -53,7 +53,7 @@ const WANTED: &[(&str, &[&str])] = &[
     ("Open Sans", &["OpenSans-Regular.ttf"]),
 ];
 
-fn font_dirs() -> Vec<PathBuf> {
+pub(crate) fn font_dirs() -> Vec<PathBuf> {
     [("WINDIR", "Fonts"), ("LOCALAPPDATA", "Microsoft/Windows/Fonts")]
         .iter()
         .filter_map(|(var, sub)| std::env::var_os(var).map(|b| PathBuf::from(b).join(sub)))

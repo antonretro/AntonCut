@@ -55,6 +55,7 @@ pub(crate) enum Cmd {
     Sections,
     FullScreen,
     ExportVideo,
+    Thumbnail,
     Record,
     Preferences,
     WhatsNew,
@@ -105,6 +106,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Zoom in", "Ctrl+=", "timeline bigger", Cmd::ZoomIn),
     c("Zoom out", "Ctrl+−", "timeline smaller", Cmd::ZoomOut),
     c("Export the video", "", "render ship mp4 save video", Cmd::ExportVideo),
+    c("Make a thumbnail…", "", "youtube picture png cover frame text", Cmd::Thumbnail),
     c("New project", "", "start", Cmd::NewProject),
     c("Open…", "Ctrl+O", "open project file", Cmd::Open),
     c("Open DaVinci Resolve project…", "", "import", Cmd::OpenResolve),
@@ -456,6 +458,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.viewer_fullscreen));
             }
             Cmd::ExportVideo => self.page = Page::Ship,
+            Cmd::Thumbnail => self.open_thumbnail(),
             Cmd::Record => self.toggle_game_recording(),
             Cmd::Preferences => self.h.prefs = true,
             Cmd::WhatsNew => self.show_whats_new(),

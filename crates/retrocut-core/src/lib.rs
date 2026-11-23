@@ -32,6 +32,7 @@ pub mod shorts;
 pub mod beats;
 pub mod bring;
 pub mod transitions;
+pub mod thumbnail;
 pub mod upload;
 
 pub use captions::{CaptionAnim, CaptionOptions, CaptionRules, CaptionStyle, CustomLook, Word};

@@ -111,6 +111,9 @@ pub struct Project {
     /// Title, summary, sponsor line and link, extra tags for the YouTube upload.
     #[serde(default, skip_serializing_if = "crate::upload::Upload::is_empty")]
     pub upload: crate::upload::Upload,
+    /// The thumbnail's words, frame, picture and colours (the Thumbnail window).
+    #[serde(default, skip_serializing_if = "crate::thumbnail::Thumbnail::is_default")]
+    pub thumbnail: crate::thumbnail::Thumbnail,
     #[serde(default)]
     next_piece_id: u64,
     next_media_id: MediaId,
@@ -146,6 +149,7 @@ impl Default for Project {
             tracks: BTreeMap::new(),
             media_folders: BTreeMap::new(),
             upload: Default::default(),
+            thumbnail: Default::default(),
             next_piece_id: 0,
             next_media_id: 0,
         }

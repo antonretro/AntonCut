@@ -15,6 +15,10 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Make the thumbnail…")).on_hover_text("A frame, big words and a picture, saved as a 1280×720 PNG").clicked() {
+                        self.open_thumbnail();
+                    }
+                    ui.add_space(10.0);
                     self.upload_fields(ui);
                     ui.add_space(10.0);
                     self.upload_preview(ui, ctx);

@@ -123,6 +123,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
     ("upload_text", "The YouTube upload text made from the project: title, description draft (summary, sponsor line with link, chapters), chapters (one per section in order, 0:00 first, M:SS, each 10 s or longer) and tags (under 500 characters). Give any of title, summary, sponsor_line, sponsor_link, tags (extra, comma separated) to change what is kept in the project first.", &["title?:string", "summary?:string", "sponsor_line?:string", "sponsor_link?:string", "tags?:string"]),
+    ("thumbnail", "Make the YouTube thumbnail as a 1280x720 PNG: the video's frame at `time` (seconds; default the one kept in the project, else 0), big outlined `text` (1 to 3 words; a word a line when long, \n for your own lines), an optional second picture `image` (a PNG path; it goes on the other side). side: left, centre or right; colour: white, yellow, red or green; font: Gilroy Black, Arial Black or Impact; titles: keep the video's own titles. What is given is kept in the project for the Thumbnail window. Returns the picture.", &["path:string", "text?:string", "time?:number", "image?:string", "side?:string", "colour?:string", "font?:string", "caps?:boolean", "titles?:boolean"]),
     ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
     ("plan_add", "Put a video or Short on the Plan calendar. date is YYYY-MM-DD. steps (list of strings) default to the usual ones for a video or Short; hours to 6 for a video, 0.5 for a Short. Returns its id.", &["title:string", "date:string", "short?:boolean", "hours?:number", "notes?:string", "steps?:array"]),
     ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board), thumb (path of its thumbnail picture), project (path of its .acproj, for the Go buttons).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean", "thumb?:string", "project?:string", "seconds?:number"]),
@@ -2411,6 +2412,56 @@ impl Server {
                 text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
             }
             "get_script" => text(json!({ "script": self.project.script })),
+            "thumbnail" => {
+                use retrocut_core::thumbnail::{Side, COLOURS};
+                let before = self.project.thumbnail.clone();
+                let th = &mut self.project.thumbnail;
+                if let Some(t) = a["text"].as_str() {
+                    th.text = t.to_string();
+                }
+                if let Some(t) = a["time"].as_f64() {
+                    th.at = Some(t.max(0.0));
+                }
+                match a["image"].as_str() {
+                    Some("") => th.image = None,
+                    Some(p) if Path::new(p).is_file() => th.image = Some(PathBuf::from(p)),
+                    Some(p) => return Err(format!("no picture at {p}")),
+                    None => {}
+                }
+                if let Some(s) = a["side"].as_str() {
+                    th.side = match s.to_lowercase().as_str() {
+                        "left" => Side::Left,
+                        "right" => Side::Right,
+                        "centre" | "center" | "middle" => Side::Centre,
+                        _ => return Err("side is left, centre or right".into()),
+                    };
+                }
+                if let Some(c) = a["colour"].as_str().or(a["color"].as_str()) {
+                    th.colour = COLOURS.iter().position(|(n, _)| n.eq_ignore_ascii_case(c)).ok_or("colour is white, yellow, red or green")? as u8;
+                }
+                if let Some(f) = a["font"].as_str() {
+                    th.font = retrocut_core::thumbnail::FONTS.iter().find(|n| n.eq_ignore_ascii_case(f)).ok_or("font is Gilroy Black, Arial Black or Impact")?.to_string();
+                }
+                if let Some(b) = a["caps"].as_bool() {
+                    th.caps = b;
+                }
+                if let Some(b) = a["titles"].as_bool() {
+                    th.titles = b;
+                }
+                let th = self.project.thumbnail.clone();
+                let out = PathBuf::from(string(a, "path")?);
+                let at = Time::from_secs(th.at.unwrap_or(0.0));
+                crate::thumbnail_ui::make(&self.project, &th, at, &out)?;
+                let png = std::fs::read(&out).map_err(|e| e.to_string())?;
+                let said = format!("Saved the 1280x720 thumbnail to {} (frame at {:.1} s)", out.display(), at.secs());
+                if self.project.thumbnail != before {
+                    self.changed(said.clone())?;
+                }
+                Ok(json!([
+                    { "type": "text", "text": said },
+                    { "type": "image", "data": base64(&png), "mimeType": "image/png" },
+                ]))
+            }
             "upload_text" => {
                 let before = self.project.upload.clone();
                 let u = &mut self.project.upload;
