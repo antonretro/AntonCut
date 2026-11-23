@@ -122,6 +122,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("sponsors", "The saved sponsors (name, read, logo, link, description line, lower third), saved once and put into any video with add_sponsor_block.", &[]),
+    ("save_sponsor", "Save a sponsor for every video (replaces one with the same name; fields left out are kept): name, read (what is said; it goes into the script), logo (picture path), link, line (for the description), lower (the lower third's words; default the name over the link).", &["name:string", "read?:string", "logo?:string", "link?:string", "line?:string", "lower?:string"]),
+    ("add_sponsor_block", "Put a saved sponsor into this video as its own section \"Sponsor: Name\" at the section edge nearest `at` (seconds): a placeholder as long as the read, a chapter marker, the logo in the top right corner and the lower third. What comes after moves later; nothing is cut. Its read goes into the script before the next section's heading, its link and line into the upload text if empty.", &["name:string", "at:number"]),
     ("three_shorts", "3 Shorts from this video: picks strong moments of the finished video (a list video's top-ranked sections first, else its sections or stretches with the most talk; intro, outro, sponsor and honourable mentions left out), each 15 to 58 s ending in a pause, and saves each as a 9:16 draft project (footage centred over its blurred copy, captions on) in a Shorts folder beside the project. Nothing is exported. count defaults to 3. Returns the picks and files.", &["count?:number"]),
     ("upload_text", "The YouTube upload text made from the project: title, description draft (summary, sponsor line with link, chapters), chapters (one per section in order, 0:00 first, M:SS, each 10 s or longer) and tags (under 500 characters). Give any of title, summary, sponsor_line, sponsor_link, tags (extra, comma separated) to change what is kept in the project first.", &["title?:string", "summary?:string", "sponsor_line?:string", "sponsor_link?:string", "tags?:string"]),
     ("thumbnail", "Make the YouTube thumbnail as a 1280x720 PNG: the video's frame at `time` (seconds; default the one kept in the project, else 0), big outlined `text` (1 to 3 words; a word a line when long, \n for your own lines), an optional second picture `image` (a PNG path; it goes on the other side). side: left, centre or right; colour: white, yellow, red or green; font: Gilroy Black, Arial Black or Impact; titles: keep the video's own titles. What is given is kept in the project for the Thumbnail window. Returns the picture.", &["path:string", "text?:string", "time?:number", "image?:string", "side?:string", "colour?:string", "font?:string", "caps?:boolean", "titles?:boolean"]),
@@ -2462,6 +2465,44 @@ impl Server {
                     { "type": "text", "text": said },
                     { "type": "image", "data": base64(&png), "mimeType": "image/png" },
                 ]))
+            }
+            "sponsors" => text(json!(crate::sponsor_ui::load())),
+            "save_sponsor" => {
+                let name = string(a, "name")?;
+                let mut list = crate::sponsor_ui::load();
+                let i = match list.iter().position(|s| s.name.trim().eq_ignore_ascii_case(name.trim())) {
+                    Some(i) => i,
+                    None => {
+                        list.push(retrocut_core::sponsor::Sponsor { name: name.trim().to_string(), ..Default::default() });
+                        list.len() - 1
+                    }
+                };
+                let s = &mut list[i];
+                for (key, field) in [("read", &mut s.read), ("link", &mut s.link), ("line", &mut s.line), ("lower", &mut s.lower)] {
+                    if let Some(v) = a[key].as_str() {
+                        *field = v.trim().to_string();
+                    }
+                }
+                match a["logo"].as_str() {
+                    Some("") => s.logo = None,
+                    Some(p) if Path::new(p).is_file() => s.logo = Some(PathBuf::from(p)),
+                    Some(p) => return Err(format!("no picture at {p}")),
+                    None => {}
+                }
+                let saved = s.clone();
+                crate::sponsor_ui::save(&list)?;
+                text(json!({ "saved": saved }))
+            }
+            "add_sponsor_block" => {
+                let name = string(a, "name")?;
+                let s = crate::sponsor_ui::find(&name).ok_or(format!("no saved sponsor called {name}: save_sponsor first"))?;
+                let at = Time::from_secs(num(a, "at")?.max(0.0));
+                let parts = crate::sponsor_ui::parts(&mut self.project, &s)?;
+                let index = self.project.timeline.sponsor_index(at);
+                let next = crate::sponsor_ui::section_at(&self.project, index);
+                let made = self.edit(|t| t.insert_sponsor(index, &s, &parts))?;
+                crate::sponsor_ui::after(&mut self.project, &s, next.as_deref());
+                self.changed(json!({ "section": s.section_name(), "group_id": made.group, "slot_clip_id": made.slot, "start": secs(made.start), "length": secs(made.len), "before_section": next }).to_string())
             }
             "three_shorts" => {
                 let file = self.path.clone().ok_or("save the project first: the Shorts go in a folder beside it")?;

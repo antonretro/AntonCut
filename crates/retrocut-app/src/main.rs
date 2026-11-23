@@ -8,6 +8,7 @@
 mod autosave;
 mod upload_ui;
 mod thumbnail_ui;
+mod sponsor_ui;
 mod avatars_ui;
 mod backgrounds_ui;
 mod blocks_ui;
@@ -413,6 +414,8 @@ struct App {
     history_open: bool,
     /// The Thumbnail window (see `thumbnail_ui.rs`).
     thumb: thumbnail_ui::State,
+    /// The Sponsors window (see `sponsor_ui.rs`).
+    sponsor: sponsor_ui::State,
     /// File ▸ Versions… is open (see `autosave.rs`).
     versions_open: bool,
     /// When the first save not yet kept as a version happened.
@@ -648,6 +651,7 @@ impl App {
             toast: Default::default(),
             history_open: false,
             thumb: Default::default(),
+            sponsor: Default::default(),
             versions_open: false,
             version_since: None,
             meter: Default::default(),
@@ -2486,6 +2490,7 @@ impl App {
         self.history_window(ctx);
         self.versions_window(ctx);
         self.thumbnail_window(ctx);
+        self.sponsors_window(ctx);
         self.footage_download_window(ctx);
         self.autosave(ctx);
         self.exit_confirm(ctx);

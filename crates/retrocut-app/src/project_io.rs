@@ -59,6 +59,9 @@ impl App {
             self.cmds.show_pinned("exprot");
         }
         self.history_open = flag("--history");
+        if flag("--sponsors") {
+            self.open_sponsors();
+        }
         if flag("--thumbnail") {
             self.open_thumbnail();
         }

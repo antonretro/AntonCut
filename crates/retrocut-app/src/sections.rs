@@ -359,6 +359,9 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                 {
                     self.auto_top10(ui.ctx());
                 }
+                if ui.button("Sponsor…").on_hover_text("Put a saved sponsor in as its own section (read, logo, lower third, chapter) at the section edge nearest the playhead").clicked() {
+                    self.open_sponsors();
+                }
                 if ui.add_enabled(!groups.is_empty(), egui::Button::new("Fit to voice")).on_hover_text("Make each section as long as the voiceover recorded in it, so the footage lines up. Later sections move, nothing is cut.").clicked() {
                     self.fit_sections_to_voice();
                 }
