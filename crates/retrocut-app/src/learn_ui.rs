@@ -325,6 +325,155 @@ pub(crate) const TOPICS: &[DocTopic] = &[
         target: GuideTarget::Timeline,
         buddy_tip: "Don't worry about losing work. I save as you go, and I'll ask before you close with anything unsaved!",
     },
+    DocTopic {
+        id: "selecting",
+        chapter: "12",
+        category: "Timeline & Editing",
+        title: "Selecting, Snapping & Quick Fixes",
+        summary: "Pick exactly the clips you want, see what a drag snaps to, and take back any delete with one click.",
+        sections: &[
+            DocSection {
+                heading: "Selecting clips",
+                body: "Click a clip to select it. Shift+click another to select everything between them (on Main, or along one Overlay row). Ctrl+click adds or removes a single clip. Drag on empty timeline space to box-select across rows. With several clips selected, the Inspector changes all of them at once.",
+            },
+            DocSection {
+                heading: "Snapping",
+                body: "While you drag, a yellow line shows where the clip will land, with a label saying what it snapped to: Playhead, Clip edge, Title edge or Marker. N turns snapping on and off.",
+            },
+            DocSection {
+                heading: "Undo from the note",
+                body: "Deleting or removing something shows a note in the bottom-right corner with an Undo button. Ctrl+Z does the same.",
+            },
+            DocSection {
+                heading: "Typing into a title",
+                body: "Double-click a title on the viewer to type straight into it. Enter finishes, Shift+Enter starts a new line.",
+            },
+            DocSection {
+                heading: "Finding any command",
+                body: "Ctrl+K opens the command search: type a few letters (\"punch\", \"beat\", \"number\") and press Enter. Right-click menus show each command's shortcut on the right.",
+            },
+        ],
+        pro_tip: "Ctrl+mouse wheel zooms the timeline around the pointer; it eases in smoothly, and clips glide into place after a ripple or an undo.",
+        shortcut: Some("Shift+click = Range  ·  Ctrl+click = Add / remove  ·  Ctrl+K = Find a command  ·  N = Snapping"),
+        target: GuideTarget::Timeline,
+        buddy_tip: "Shift+click the first and last clip to grab everything in between!",
+    },
+    DocTopic {
+        id: "rank_cards",
+        chapter: "13",
+        category: "Titles",
+        title: "Lower-Third Cards & Top 10 Ranks",
+        summary: "Rounded cards for game names: a rank badge on the left, the name, and a smaller line for the studio and year.",
+        sections: &[
+            DocSection {
+                heading: "Adding a card",
+                body: "Open Titles in the left panel and drag Switch Rank Card, Honorable Mention Card or Clean Lower Third onto the title row. Write the game name on the first line and the studio and year on the second.",
+            },
+            DocSection {
+                heading: "Badge, tab and colours",
+                body: "Select the card and open its Card settings: the badge text (#10), an optional tab above the card (HONORABLE MENTION), and the colours of the badge, card and subtitle. Honorable Mention cards have the tab and no badge.",
+            },
+            DocSection {
+                heading: "Numbering a countdown",
+                body: "Ctrl+K \"Number the rank cards\" (or Number all in the Card settings) numbers every card in timeline order, down to #1. Honourable mentions keep their tab. Move a game and number again.",
+            },
+            DocSection {
+                heading: "Shadows",
+                body: "New titles and cards have a soft drop shadow so they read on bright footage. Switch it off, or change its size and softness, in the title's settings.",
+            },
+        ],
+        pro_tip: "Turn on the YT button over the viewer to check your cards sit clear of YouTube's play bar.",
+        shortcut: Some("Ctrl+K = Number the rank cards"),
+        target: GuideTarget::TitlesTab,
+        buddy_tip: "Reordered your countdown? Number the rank cards fixes every badge in one go!",
+    },
+    DocTopic {
+        id: "moves_beats",
+        chapter: "14",
+        category: "Motion",
+        title: "Moves, Punch-ins & Beat Effects",
+        summary: "One-click entrances and emphasis, and pictures that move with the music.",
+        sections: &[
+            DocSection {
+                heading: "Entrances",
+                body: "Right-click a clip and choose Move it: Bounce in, Whip in, Glitch in, Zoom punch, Pop in or Slide in. They are ordinary keyframes, so you can change them on the Motion page.",
+            },
+            DocSection {
+                heading: "Punch in",
+                body: "Put the playhead where something happens and choose Move it, Punch in at the playhead (or Ctrl+K \"Punch in\"). The picture zooms to 130% in a fraction of a second and stays there.",
+            },
+            DocSection {
+                heading: "Pulse or Shake on the beat",
+                body: "With a song on a sound row under the clip, choose Pulse on the beat (a small zoom on every beat) or Shake on the beat (a quick jolt). AntonCut finds the beat itself. Clips you have already animated by hand are left alone.",
+            },
+            DocSection {
+                heading: "Word by word titles",
+                body: "Give a title the Word by word animation and its words pop in one after another, in the preview and the export alike.",
+            },
+        ],
+        pro_tip: "Pulse on the beat works best on a few big moments, not the whole video.",
+        shortcut: Some("Right-click a clip → Move it  ·  Ctrl+K = Punch in / Pulse / Shake"),
+        target: GuideTarget::Timeline,
+        buddy_tip: "Try Pulse on the beat on your intro shots: they'll bump in time with the music!",
+    },
+    DocTopic {
+        id: "preview_helpers",
+        chapter: "15",
+        category: "Viewer",
+        title: "YouTube Guide & Hover Previews",
+        summary: "See what YouTube will cover, and try things before you commit to them.",
+        sections: &[
+            DocSection {
+                heading: "The YouTube guide",
+                body: "The ▶ YT button over the viewer shows where YouTube's red play bar, controls, video title and your channel watermark sit, and the safe area for end screens. On a 9:16 video it shows the Shorts buttons and caption instead. It is only in the editor; it never goes into the export.",
+            },
+            DocSection {
+                heading: "Scrubbing in the Media pool",
+                body: "Move the pointer across a video's tile to look through it, with the time in the corner.",
+            },
+            DocSection {
+                heading: "Trying an effect",
+                body: "Select a clip, open Effects, and rest the pointer on an effect: after a moment the viewer shows the clip with it. Move away and it goes back. Double-click or drag to keep it.",
+            },
+            DocSection {
+                heading: "Title previews",
+                body: "Hover a title in the Titles tab to watch its animation play.",
+            },
+        ],
+        pro_tip: "Keep the YT guide on while placing titles at the bottom of the frame.",
+        shortcut: None,
+        target: GuideTarget::Viewer,
+        buddy_tip: "Turn on ▶ YT before you place lower thirds, so the play bar never hides them!",
+    },
+    DocTopic {
+        id: "ai_packs",
+        chapter: "16",
+        category: "AI",
+        title: "AI Packs, Footage Search & Voice Clean-up",
+        summary: "Small AI models that run on this PC: nothing you edit is uploaded.",
+        sections: &[
+            DocSection {
+                heading: "Installing packs",
+                body: "Preferences → AI packs lists each model: what it does, its size, where it comes from and its licence. Click Install to download one; nothing downloads by itself.",
+            },
+            DocSection {
+                heading: "Footage search",
+                body: "On the Library page, describe a shot (\"racing karts\", \"a dark cave\") to find it in your videos. Each video is looked at once; searches afterwards take under a second.",
+            },
+            DocSection {
+                heading: "Voice clean-up",
+                body: "Turn up Noise removal on a voice clip's Sound settings. With the Voice clean-up pack, AntonCut makes a cleaned copy in the background that takes fans, hum, keyboard and game sound out from under your voice; the slider sets how much.",
+            },
+            DocSection {
+                heading: "Sound events and speech",
+                body: "Make a Short listens for laughs, cheers and explosions to pick the liveliest part, and the voice tools never cut inside a quiet word.",
+            },
+        ],
+        pro_tip: "Exports always use the original files and the cleaned voice; the editing copies only speed up the preview.",
+        shortcut: None,
+        target: GuideTarget::SoundPage,
+        buddy_tip: "Fan noise on your mic? Noise removal with the Voice clean-up pack sorts it out!",
+    },
 ];
 
 pub(crate) struct ActiveGuide {

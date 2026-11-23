@@ -95,9 +95,9 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
 
 /// The tour: (area to point at, title, text).
 const TOUR: [(&str, &str, &str); 6] = [
-    ("pool", "Your media", "Switch between ⊞ Grid and ☰ List next to Search. Drop files from File Explorer here to import—or drop directly onto the Timeline to import & add them right away. Transitions & FX sit in the tabs beside Media."),
-    ("viewer", "The viewer", "Shows the edit at the playhead, or hover any timeline clip to skim it. Space plays and pauses with sound."),
-    ("timeline", "The magnetic timeline", "Clips snap edge to edge with clip audio tucked cleanly into the bottom sublayer (toggle Sublayer anytime, or drag the audio strip down to detach to A2+). Press B to split, G to group, Ctrl+T or drag over yellow [ ] cut brackets for transitions, or right-click for freeze frames."),
+    ("pool", "Your media", "Switch between ⊞ Grid and ☰ List next to Search. Drop files from File Explorer here to import—or drop directly onto the Timeline to import & add them right away. Transitions & FX sit in the tabs beside Media. Move the pointer over a video to scrub through it, and rest on an effect to try it on the selected clip."),
+    ("viewer", "The viewer", "Shows the edit at the playhead, or hover any timeline clip to skim it. Space plays and pauses with sound. Double-click a title to type into it, and ▶ YT shows where YouTube's play bar and buttons will sit."),
+    ("timeline", "The magnetic timeline", "Clips snap edge to edge with clip audio tucked cleanly into the bottom sublayer (toggle Sublayer anytime, or drag the audio strip down to detach to A2+). Press B to split, G to group, Ctrl+T or drag over yellow [ ] cut brackets for transitions, or right-click for freeze frames and Move it (punch-ins, pulse on the beat). Shift+click selects a range, Ctrl+click adds one, and Ctrl+K finds any command."),
     ("format", "One edit, every shape", "Switch the same edit between YouTube, Shorts and Instagram here. The frame rate stays where you set it, and Backdrop puts a picture behind footage that doesn't fill the frame."),
     ("pages", "Pages", "Library lists your footage folders, Captions writes subtitles from what's said, Ship exports the video. Home brings you back to your projects."),
     ("", "You're set", "Help > Getting started brings this tour back any time. Help > Keyboard shortcuts lists every key."),
