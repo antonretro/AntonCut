@@ -170,3 +170,71 @@ screenshots), and what AntonCut has for it. Goal: AntonCut has every one.
 |---|---|---|
 | Krokodove | Bevel, Duplicate, Extrude, Generate, Pack, Rasterize, Spherize | 🔨 (Bevel, Duplicate, Spherize first) |
 | MagicAnimate | MagicAnimate V3 | AntonCut's motion presets and title animations cover it |
+
+## Generators
+AntonCut has: plain Black / White, 14 gradients (Sunset, Ocean, Aurora...),
+6 starbursts, Synthwave grid, Neon / Cyber pulse, Dotwave, Checker drift,
+Crumpled / Warm paper, Walnut drift, and the blurred copy of a clip.
+
+| Resolve | AntonCut | |
+|---|---|---|
+| Solid Color | Black / White only | 🟡 any colour |
+| Four Color Gradient | Gradients (two colours) | 🟡 four corners |
+| Grey Scale, 10 Step, 100mV Steps, YCbCr Ramp | — | 🔨 (test patterns) |
+| SMPTE / EBU / BT.2111 Color Bars | — | 🔨 (test patterns) |
+| Window (a white shape) | — | 🔨 |
+| Abstract Mesh | — | 🔨 |
+| Cartoon Cloud Sky | — | 🔨 |
+| Comic Speed Lines | Sunburst / starbursts | 🟡 speed lines |
+| Contours | — | 🔨 |
+| Cube Array | — | 🔨 |
+| Diamond Lines | — | 🔨 |
+| Disc Wall | — | 🔨 |
+| Dreamy Shapes | — | 🔨 |
+| Gradient Lines | — | 🔨 |
+| Hexagon Glow | — | 🔨 |
+| Honeycomb | — | 🔨 |
+| Neo Future | Cyber pulse | 🟡 |
+| Noise Gradient | — | 🔨 |
+| Paper | Crumpled paper, Warm paper | ✅ |
+| Polka Dots | Dotwave | 🟡 still dots |
+| Prism Wave | — | 🔨 |
+| Radial Lines | Sunburst | ✅ |
+| Soft Waves | — | 🔨 |
+| Squares | Checker drift | 🟡 nested squares |
+| Stage Curtains | — | 🔨 |
+| Starfield | — | 🔨 |
+| Texture Background | — | 🔨 |
+| Vintage Texture | — | 🔨 |
+
+## Effects library design (how Resolve's list works)
+- 🔨 A star on every effect and a Favourites tab (transitions already have it)
+- 🔨 Groups that fold up
+- 🔨 List view (one row per effect) next to the tile grid
+- 🔨 Video / Audio / Generators tabs
+- ✅ Search, and trying an effect by resting on it
+
+## Every effect stays switchable
+Every new effect is its own entry in the clip's effect list with its own
+on/off switch, never baked into a clip, title or preset.
+
+## Quality of life from Resolve
+- 🔨 Keyframe lanes under the timeline: one row per animated setting, with ◀ ◆ ▶
+- 🔨 The volume change shown on each audio clip
+- 🔨 Track names you can rename, and how many clips each track holds
+- 🔨 Auto-select switch on track headers
+- 🔨 In / Out marks on the ruler (I and O)
+- 🔨 Source viewer next to the timeline viewer
+- 🔨 Inspector File tab (codec, frame rate, size, path) and Image tab (scaling)
+- 🔨 Smart bins (folders that fill themselves)
+- 🔨 Quick Export (one click, last settings)
+- 🔨 DIM on the volume meter
+- 🔨 A link icon on linked clips
+- 🔨 Settings window with search and Reset per group
+- 🔨 Subtitle rules as settings (characters per line, shortest caption, characters per second)
+- 🔨 Transcription language (Auto or chosen)
+- 🔨 Soft fades at audio cuts (no clicks)
+- 🔨 Loudness meter in LUFS
+- 🔨 Fit / Fill / Stretch for clips of another size, and the resize filter
+- 🔨 Path mapping (footage drive moved)
+- 🔨 Custom frame size (any width x height)
