@@ -93,6 +93,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("ease_keyframes", "The Ease button: give every keyframe (picture motion and effects) on these clips the Smooth ease, a soft start and a soft landing towards the next keyframe. One undo step.", &["clip_ids:numbers"]),
     ("set_motion", "Move, size, turn, fade or crop a video clip, and animate it with keyframes. A clip with motion is drawn over what is below it, so a connected clip with motion is picture-in-picture. preset: Top left, Top right, Bottom left, Bottom right, Ken Burns zoom, Slide in from left, Pop in, Fade in, Spin in, Reset. x / y: centre from the middle of the frame as a share of it (-0.5 = left / top edge); scale 1 = fit the frame; stretch makes the height that many times the width's scale (e.g. 1.333 with scale 0.75 turns a picture squashed to 16:9 back into 4:3); rotation in degrees clockwise; opacity 0..1; crop [left, top, right, bottom] shares. With key_at (seconds from the clip's start) the values go into a keyframe there (ease: linear, ease in, ease out, ease in & out, hold, or bezier [x1, y1, x2, y2] - how it moves on to the next keyframe); without, into the keyframe at the start if animated, else the still picture. remove_key_at deletes a keyframe; clear_keys removes them all.", &["clip_id:number", "preset?:string", "x?:number", "y?:number", "scale?:number", "stretch?:number", "rotation?:number", "opacity?:number", "crop?:numbers", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("link_clip", "Link or unlink a connected clip to its clip's picture.", &["clip_id:number", "linked?:boolean"]),
+    ("bring_section", "Bring a section in from another project (e.g. last year's Top 10 imported from Resolve): the clips, cuts, motion, looks, effects and music it has from `from` to `to` seconds replace the footage of section `section` here (a section name or group id). The section's titles stay; voice recordings in the old part are left out. A section that is one main-track clip takes the old part's length. One undo step.", &["from_project:string", "from:number", "to:number", "section:string"]),
     ("group_clips", "Group storyline clips into a named section (Intro, #3, Outro). Sections stay open and can be moved as one.", &["clip_ids:numbers", "name?:string"]),
     ("build_top10", "Build the Top 10 template at the end of the storyline: one section per # heading of the project script (\"# 10. Metroid Dread\", \"# Intro\"), each with a footage slot clip, a number card title for ranked entries and a chapter marker. With no headings, a 10-entry script is written first. Record or place each section's voiceover inside it (sound rows), lay footage over the slot, then call fit_sections_to_voice.", &[]),
     ("missing_from_recording", "Compare the script with what was said in the captioned recordings on the timeline (transcribe first). Returns, per # section, the sentences not found yet (missing) and the ones said badly, with words dropped or changed in every take (redo, with the missed words). Sections may be recorded in any order.", &[]),
@@ -2161,6 +2162,29 @@ impl Server {
                 let (clip, linked) = (id(a, "clip_id")?, a["linked"].as_bool().unwrap_or(true));
                 self.edit(|t| t.set_linked(clip, linked))?;
                 self.changed(if linked { "Linked" } else { "Unlinked" })
+            }
+            "bring_section" => {
+                let src = retrocut_core::Project::load(std::path::Path::new(&string(a, "from_project")?)).map_err(|e| e.to_string())?;
+                let want = string(a, "section")?;
+                let gid = self
+                    .project
+                    .timeline
+                    .groups
+                    .iter()
+                    .find(|g| g.name.eq_ignore_ascii_case(&want) || g.id.to_string() == want)
+                    .or_else(|| self.project.timeline.groups.iter().find(|g| g.name.to_lowercase().contains(&want.to_lowercase())))
+                    .map(|g| g.id)
+                    .ok_or(format!("no section called \"{want}\""))?;
+                let (from, to) = (Time::from_secs(num(a, "from")?), Time::from_secs(num(a, "to")?));
+                let before = self.project.clone();
+                let got = match self.project.bring_section(&src, from, to, gid) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        self.project = before;
+                        return Err(e.to_string());
+                    }
+                };
+                self.changed(json!({ "brought_clips": got.clips, "removed_clips": got.removed, "old_length": got.old_len.secs(), "new_length": got.new_len.secs() }).to_string())
             }
             "group_clips" => {
                 let clips: Vec<u64> = a["clip_ids"].as_array().ok_or("`clip_ids` (a list of clip ids) is required")?.iter().filter_map(Value::as_u64).collect();
