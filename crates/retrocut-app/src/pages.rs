@@ -849,6 +849,10 @@ Double-click: add 5 s from here to the end of the storyline", h.path.display()))
 
     pub(crate) fn generate_youtube_chapters(&self) -> Vec<(retrocut_core::Time, String)> {
         let tl = &self.project.timeline;
+        // Sections make the chapters, the same as the Upload text panel.
+        if !tl.groups.is_empty() {
+            return retrocut_core::upload::chapters(tl);
+        }
         let mut chapters: Vec<(retrocut_core::Time, String)> = Vec::new();
         if !tl.markers.is_empty() {
             let non_beats: Vec<_> = tl.markers.iter().filter(|m| !m.name.starts_with("Beat ")).collect();

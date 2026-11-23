@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod upload_ui;
 mod avatars_ui;
 mod backgrounds_ui;
 mod blocks_ui;
@@ -2385,6 +2386,7 @@ impl App {
             Page::Captions => self.captions_page(ctx),
             Page::Check => self.check_page(ctx),
             Page::Ship => {
+                self.upload_panel(ctx);
                 egui::CentralPanel::default().frame(flat(BG1)).show(ctx, |ui| self.ship_page(ui, ctx));
             }
         }

@@ -122,6 +122,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
     ("get_script", "Read the project's script text from the Script tab.", &[]),
+    ("upload_text", "The YouTube upload text made from the project: title, description draft (summary, sponsor line with link, chapters), chapters (one per section in order, 0:00 first, M:SS, each 10 s or longer) and tags (under 500 characters). Give any of title, summary, sponsor_line, sponsor_link, tags (extra, comma separated) to change what is kept in the project first.", &["title?:string", "summary?:string", "sponsor_line?:string", "sponsor_link?:string", "tags?:string"]),
     ("plan", "The Plan calendar (Plan > Calendar): every video and Short with its release date (YYYY-MM-DD), hours, steps (done or not), stage and id, in date order. Use it to say what to make next.", &[]),
     ("plan_add", "Put a video or Short on the Plan calendar. date is YYYY-MM-DD. steps (list of strings) default to the usual ones for a video or Short; hours to 6 for a video, 0.5 for a Short. Returns its id.", &["title:string", "date:string", "short?:boolean", "hours?:number", "notes?:string", "steps?:array"]),
     ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board), thumb (path of its thumbnail picture), project (path of its .acproj, for the Go buttons).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean", "thumb?:string", "project?:string", "seconds?:number"]),
@@ -2410,6 +2411,30 @@ impl Server {
                 text(json!(format!("Saved {} ({} blocks)", out.display(), blocks.len())))
             }
             "get_script" => text(json!({ "script": self.project.script })),
+            "upload_text" => {
+                let before = self.project.upload.clone();
+                let u = &mut self.project.upload;
+                for (key, field) in [("title", &mut u.title), ("summary", &mut u.summary), ("sponsor_line", &mut u.sponsor_line), ("sponsor_link", &mut u.sponsor_link), ("tags", &mut u.tags)] {
+                    if let Some(v) = a[key].as_str() {
+                        *field = v.trim().to_string();
+                    }
+                }
+                let p = &self.project;
+                let chapters: Vec<String> = retrocut_core::upload::chapters(&p.timeline).iter().map(|(at, n)| format!("{} {n}", retrocut_core::upload::stamp(*at))).collect();
+                let out = json!({
+                    "title": retrocut_core::upload::title(p),
+                    "description": retrocut_core::upload::description(p),
+                    "chapters": chapters,
+                    "tags": retrocut_core::upload::tags(p),
+                    "sponsor": retrocut_core::upload::sponsor(&p.timeline),
+                    "warning": (chapters.len() < 3).then_some("YouTube needs 3 or more chapters, each 10 s or longer"),
+                });
+                if self.project.upload != before {
+                    self.changed(out.to_string())
+                } else {
+                    text(out)
+                }
+            }
             "plan" => {
                 let board = crate::ideas::Board::load();
                 let mut items: Vec<&crate::ideas::Idea> = board.ideas.iter().filter(|i| !i.due.is_empty()).collect();
