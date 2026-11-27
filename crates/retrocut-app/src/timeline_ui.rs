@@ -78,7 +78,7 @@ impl App {
         self.status = if self.tracks.snap_off {
             "Snapping off (N). Clips and edges go exactly where you drop them.".into()
         } else {
-            "Snapping on (N). Hold Shift while dragging to place something freely.".into()
+            "Snapping on (N). Hold N while dragging to flip it just for that drag; Shift keeps a clip on its row.".into()
         };
     }
 
@@ -207,7 +207,7 @@ impl App {
                         ui.add_space(6.0);
                         let on = !self.tracks.snap_off;
                         let tip = if on {
-                            "Snapping is on (N): edges, clips and the playhead line up with nearby clips, markers, titles and the playhead. Hold Shift while dragging to place freely"
+                            "Snapping is on (N): edges, clips and the playhead line up with nearby clips, markers, titles and the playhead. Hold N while dragging to flip it for that drag. Shift keeps a clip on its row; Ctrl puts it into the main track"
                         } else {
                             "Snapping is off (N): click to turn it back on"
                         };
@@ -385,7 +385,9 @@ impl App {
                     let over_rows = |pos: &Pos2| pos.y >= rows_view.top();
                     // Snapping: on unless turned off (N); holding Shift while
                     // dragging places freely. (Alt is taken: it starts a Slip.)
-                    let snapping = !self.tracks.snap_off && !ui.input(|i| i.modifiers.shift);
+                    // Holding N flips snapping just for this drag (as in Resolve and Final
+                    // Cut); Shift also places freely.
+                    let snapping = (!self.tracks.snap_off ^ ui.input(|i| i.key_down(egui::Key::N))) && !ui.input(|i| i.modifiers.shift);
                     let mut guide: Option<f64> = None;
 
                     // Lanes. Everything that needs a row's place asks `layout`.
@@ -1489,7 +1491,9 @@ impl App {
                             // A clip only changes row once the pointer has clearly gone up or
                             // down (18 px): a sideways drag that wobbles keeps it where it is.
                             let moved_y = ui.input(|i| i.pointer.press_origin()).map_or(f32::MAX, |o| (pos.y - o.y).abs());
-                            let to = if moved_y < 18.0 { Some(drag.from) } else { tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video) };
+                            // Shift keeps it on its row: it only slides in time.
+                            let row_locked = ui.input(|i| i.modifiers.shift);
+                            let to = if moved_y < 18.0 || row_locked { Some(drag.from) } else { tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video) };
                             let target_time = if drag.from_a1 {
                                 drag.orig_start
                             } else if let Some(parent_id) = reattach_parent {
@@ -1544,11 +1548,11 @@ impl App {
                             };
                             let onto_main = !drag.from_a1
                                 && reattach_parent.is_none()
-                                && ((drag.video && over == Some(tracks::Track::V1) && (in_insert_zone || ui.input(|i| i.modifiers.shift)))
+                                && ((drag.video && over == Some(tracks::Track::V1) && !row_locked && (in_insert_zone || ui.input(|i| i.modifiers.command)))
                                     || (drag.sound_part && over == Some(tracks::Track::A1))
                                     // A sound clip dropped on Main audio stays a connected clip: joining
-                                    // the main track would split V1. Shift joins it on purpose.
-                                    || (!drag.video && drag.from < 0 && over == Some(tracks::Track::A1) && ui.input(|i| i.modifiers.shift)));
+                                    // the main track would split V1. Ctrl joins it on purpose.
+                                    || (!drag.video && drag.from < 0 && over == Some(tracks::Track::A1) && ui.input(|i| i.modifiers.command)));
                             let to_main = onto_main.then(|| insert_spot(pos.x).0);
                             if let Some(d) = &mut self.tracks.drag {
                                 d.target_time = target_time;

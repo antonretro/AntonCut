@@ -58,6 +58,7 @@ pub(crate) enum Cmd {
     Thumbnail,
     ThreeShorts,
     Sponsors,
+    CloseGaps,
     Record,
     Preferences,
     WhatsNew,
@@ -111,6 +112,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Make a thumbnail…", "", "youtube picture png cover frame text", Cmd::Thumbnail),
     c("Make 3 Shorts from this video", "", "vertical 9:16 reels tiktok clips drafts", Cmd::ThreeShorts),
     c("Sponsor block…", "", "sponsored ad read logo lower third chapter saved", Cmd::Sponsors),
+    c("Close tiny gaps", "", "gap space snap tidy close up off slightly misplaced", Cmd::CloseGaps),
     c("New project", "", "start", Cmd::NewProject),
     c("Open…", "Ctrl+O", "open project file", Cmd::Open),
     c("Open DaVinci Resolve project…", "", "import", Cmd::OpenResolve),
@@ -465,6 +467,14 @@ impl App {
             Cmd::Thumbnail => self.open_thumbnail(),
             Cmd::ThreeShorts => self.make_three_shorts(),
             Cmd::Sponsors => self.open_sponsors(),
+            Cmd::CloseGaps => {
+                let mut n = 0;
+                self.edit("Closed tiny gaps", |t| {
+                    n = t.close_small_gaps(retrocut_core::Time::from_secs(0.5));
+                    Ok(())
+                });
+                self.status = if n == 0 { "No tiny gaps to close (gaps over half a second are left as they are).".into() } else { format!("Closed {n} tiny gap{} (under half a second). Undo puts them back.", if n == 1 { "" } else { "s" }) };
+            }
             Cmd::Record => self.toggle_game_recording(),
             Cmd::Preferences => self.h.prefs = true,
             Cmd::WhatsNew => self.show_whats_new(),

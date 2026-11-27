@@ -731,6 +731,41 @@ impl Timeline {
     /// rest of `ids` is ignored. Returns how many pieces there are and the
     /// row they are on. Clips that let the one below show through (keyed,
     /// faded or shrunk) will look different afterwards: this goes by time only.
+    /// Closes the small accidental gaps between clips on each row above or
+    /// below the main track: a clip that starts less than `max` after the one
+    /// before it ends moves back to meet it. Bigger gaps are left alone (they
+    /// are meant). Returns how many gaps were closed.
+    pub fn close_small_gaps(&mut self, max: Time) -> usize {
+        let mut lanes: Vec<i32> = self.connected.iter().map(|c| c.lane).collect();
+        lanes.sort();
+        lanes.dedup();
+        let mut closed = 0;
+        for lane in lanes {
+            let mut row: Vec<(ClipId, Time)> = self
+                .connected
+                .iter()
+                .filter(|c| c.lane == lane)
+                .filter_map(|c| self.connected_start(c).map(|s| (c.id, s)))
+                .collect();
+            row.sort_by_key(|r| r.1);
+            let mut prev_end: Option<Time> = None;
+            for (id, start) in row {
+                let Some(c) = self.connected.iter().find(|c| c.id == id) else { continue };
+                let dur = c.duration;
+                let mut at = start;
+                if let Some(end) = prev_end {
+                    let gap = start - end;
+                    if gap > Time::ZERO && gap < max && self.move_connected(id, end, None).is_ok() {
+                        at = end;
+                        closed += 1;
+                    }
+                }
+                prev_end = Some(prev_end.map_or(at + dur, |e| e.max(at + dur)));
+            }
+        }
+        closed
+    }
+
     /// Overwrite, as in other editors: cut away the parts of other clips on
     /// the same row that connected clip `id` now covers, so nothing sits
     /// hidden underneath it. Clips in `keep` (moved together with it) are left
@@ -764,6 +799,19 @@ impl Timeline {
     pub fn bake_to_one_row(&mut self, ids: &[ClipId]) -> Result<(usize, i32), EditError> {
         // Pictures, or else sound: the rows below the main track work the same,
         // the row nearer the main track (drawn higher) covering the one below.
+        // First, clips overlapping on the SAME row: the one drawn on top (added
+        // later) wins and the hidden parts under it go.
+        let mut tops: Vec<ClipId> = Vec::new();
+        let order: Vec<ClipId> = self.connected.iter().rev().filter(|c| ids.contains(&c.id)).map(|c| c.id).collect();
+        let mut same_row = 0;
+        for id in order {
+            if self.connected.iter().any(|c| c.id == id) {
+                same_row += self.overwrite_under(id, &tops)?;
+                tops.push(id);
+            }
+        }
+        let ids: Vec<ClipId> = ids.iter().copied().filter(|id| self.connected.iter().any(|c| c.id == *id)).collect();
+        let ids = &ids[..];
         let pictures = self.connected.iter().filter(|c| ids.contains(&c.id) && is_picture_lane(c.lane)).count();
         let sound = pictures < 2;
         // (id, lane, start, end), top row first.
@@ -774,7 +822,8 @@ impl Timeline {
             .filter_map(|c| self.connected_start(c).map(|s| (c.id, c.lane, s, s + c.duration)))
             .collect();
         if stack.len() < 2 {
-            return Err(EditError::NothingThere);
+            // Only one row: what overlapped on it is already sorted out above.
+            return if same_row > 0 { Ok((tops.len(), self.connected.iter().find(|c| Some(c.id) == tops.first().copied()).map_or(0, |c| c.lane))) } else { Err(EditError::NothingThere) };
         }
         stack.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
         // Pictures end on the lowest row used; sound on the highest (nearest the main track).
@@ -1778,6 +1827,36 @@ mod tests {
         assert_eq!(t.connected.iter().find(|c| c.media == 8 && c.source_in > Time::ZERO).unwrap().source_in, s(5.0));
         // One clip alone is nothing to bake.
         assert_eq!(t.bake_to_one_row(&[top]), Err(EditError::NothingThere));
+    }
+
+    #[test]
+    fn baking_clears_voices_hidden_under_others_on_the_same_row() {
+        let (mut t, a, _b, _c) = three();
+        let under = t.connect(a, s(0.0), 8, "voice", s(0.0), s(6.0), -2).unwrap();
+        let top = t.connect(a, s(1.0), 9, "retake", s(0.0), s(2.0), -2).unwrap();
+        t.bake_to_one_row(&[under, top]).unwrap();
+        let mut spans: Vec<(f64, f64, MediaId)> = t
+            .connected
+            .iter()
+            .map(|c| {
+                let st = t.connected_start(c).unwrap();
+                (st.secs(), (st + c.duration).secs(), c.media)
+            })
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        assert_eq!(spans, vec![(0.0, 1.0, 8), (1.0, 3.0, 9), (3.0, 6.0, 8)]);
+    }
+
+    #[test]
+    fn tiny_gaps_close_and_real_gaps_stay() {
+        let (mut t, a, _b, _c) = three();
+        t.connect(a, s(0.0), 8, "one", s(0.0), s(2.0), -1).unwrap();
+        t.connect(a, s(2.2), 8, "two", s(0.0), s(1.0), -1).unwrap();
+        t.connect(a, s(5.0), 8, "three", s(0.0), s(1.0), -1).unwrap();
+        assert_eq!(t.close_small_gaps(s(0.5)), 1);
+        let mut starts: Vec<f64> = t.connected.iter().map(|c| t.connected_start(c).unwrap().secs()).collect();
+        starts.sort_by(f64::total_cmp);
+        assert_eq!(starts, vec![0.0, 2.0, 5.0]);
     }
 
     #[test]

@@ -133,7 +133,8 @@ impl App {
             (
                 m.command && (i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus)),
                 m.command && i.key_pressed(Key::Minus),
-                !m.command && !m.alt && !m.shift && i.key_pressed(Key::N),
+                // Not while dragging: then holding N flips snapping just for that drag.
+                !m.command && !m.alt && !m.shift && i.key_pressed(Key::N) && !i.pointer.primary_down(),
             )
         });
         if zoom_in {
