@@ -2254,6 +2254,9 @@ impl App {
                                     .iter()
                                     .rev()
                                     .find(|(_, r, ..)| r.contains(pos))
+                                    // A sound clip has no picture to show: no skimming (it
+                                    // only made the viewer seek while editing voices).
+                                    .filter(|(_, _, _, video)| *video)
                                     .map(|(id, r, ..)| (*id, pos, *r))
                                     .or_else(|| {
                                         story_rects
