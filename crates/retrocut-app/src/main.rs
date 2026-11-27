@@ -497,12 +497,6 @@ fn main() -> eframe::Result {
     }
     // A crash leaves a report the next start can point at.
     crash_recovery::install_panic_report();
-    // Probing every graphics backend costs about 0.4 s at start. DirectX 12 is
-    // on every Windows 10/11 PC, so use it unless the user picked another.
-    #[cfg(windows)]
-    if std::env::var_os("WGPU_BACKEND").is_none() {
-        std::env::set_var("WGPU_BACKEND", "dx12");
-    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("AntonCut")
@@ -520,6 +514,7 @@ fn main() -> eframe::Result {
             .with_app_id("AntonCut"),
         persist_window: true,
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: gpu_setup(),
         ..Default::default()
     };
     eframe::run_native(
@@ -543,6 +538,46 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Picks the graphics card and API. Vulkan first: wgpu 24's DirectX 12
+/// backend has a fixed 2,048-sampler heap and every egui texture's bind
+/// group takes one, so a big project's thumbnails crashed the app
+/// ("Not enough memory left" at texture 2048). DirectX 12 stays as the
+/// fallback for machines without a Vulkan card. `WGPU_BACKEND` overrides. A discrete card beats a built-in
+/// or virtual one either way.
+fn gpu_setup() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    let mut new = WgpuSetupCreateNew::default();
+    if wgpu::Backends::from_env().is_none() {
+        // With both asked for, wgpu lists only the DirectX 12 adapters here,
+        // so look for a real Vulkan card on its own first.
+        let probe = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() });
+        let vulkan = probe.enumerate_adapters(wgpu::Backends::VULKAN).iter().any(|a| {
+            matches!(a.get_info().device_type, wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu)
+        });
+        new.instance_descriptor.backends = if vulkan { wgpu::Backends::VULKAN } else { wgpu::Backends::DX12 };
+    }
+    new.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+        let score = |a: &wgpu::Adapter| {
+            let i = a.get_info();
+            let api = if i.backend == wgpu::Backend::Vulkan { 2 } else { 1 };
+            let kind = match i.device_type {
+                wgpu::DeviceType::DiscreteGpu => 3,
+                wgpu::DeviceType::IntegratedGpu => 2,
+                wgpu::DeviceType::Cpu => 0,
+                _ => 1,
+            };
+            kind * 10 + api
+        };
+        adapters
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .max_by_key(|a| score(a))
+            .cloned()
+            .ok_or_else(|| "No graphics card can draw to this window".to_string())
+    }));
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(new), ..Default::default() }
 }
 
 impl App {

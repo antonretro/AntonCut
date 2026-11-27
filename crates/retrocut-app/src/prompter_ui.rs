@@ -405,7 +405,10 @@ impl App {
     /// Draws the Prompter, if it is open, over everything.
     pub(crate) fn prompter_window(&mut self, ctx: &egui::Context) {
         let Some(mut pr) = self.vo.prompter.take() else { return };
-        ctx.request_repaint();
+        // About 60 a second is plenty for scrolling text and the mic meter;
+        // redrawing at the monitor's full rate kept the graphics card (and
+        // its fan) busy the whole time the Prompter was open.
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
         pr.hear_back();
         pr.listen();
         let mut close = false;

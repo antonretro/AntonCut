@@ -98,6 +98,9 @@ pub fn mic_verdict(loudest: f32) -> (bool, String) {
 }
 
 /// "about 20 min" for a number of words read at `pace` words a minute.
+const GREEN: Color32 = Color32::from_rgb(110, 210, 120);
+const AMBER: Color32 = Color32::from_rgb(240, 190, 70);
+
 fn reading_time(words: usize, pace: f32) -> String {
     let mins = words as f32 / pace.max(1.0);
     if mins < 1.0 {
@@ -234,7 +237,18 @@ impl App {
                         }
                     });
                 });
-                ui.label(egui::RichText::new(format!("{} sections total", sections.len())).small().color(DIM));
+                match &cover {
+                    Some(c) => {
+                        let parts: Vec<_> = c.iter().filter(|s| !s.lines.is_empty()).collect();
+                        let done = parts.iter().filter(|s| s.missing().count() == 0 && s.redo().count() == 0).count();
+                        let colour = if done == parts.len() { GREEN } else { AMBER };
+                        ui.label(egui::RichText::new(format!("{done} of {} sections recorded", parts.len())).small().strong().color(colour));
+                    }
+                    None => {
+                        ui.label(egui::RichText::new(format!("{} sections total", sections.len())).small().color(DIM));
+                        ui.label(egui::RichText::new("Make captions for your recordings to see which sections are done.").small().color(DIM));
+                    }
+                }
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().id_salt("script-outline").auto_shrink(false).show(ui, |ui| {
                     for (idx, (title, body)) in sections.iter().enumerate() {
@@ -246,21 +260,29 @@ impl App {
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                if ui.add(egui::Button::new(egui::RichText::new(format!("{}. {}", idx + 1, label)).strong().color(Color32::WHITE)).frame(false)).clicked() {
-                                    scroll_to_idx = Some(idx);
-                                }
+                                let state = cover_of(title).filter(|c| !c.lines.is_empty()).map(|c| c.missing().count() == 0 && c.redo().count() == 0);
+                                ui.horizontal(|ui| {
+                                    match state {
+                                        Some(true) => ui.label(egui::RichText::new("✔").strong().color(GREEN)).on_hover_text("Every line is recorded"),
+                                        Some(false) => ui.label(egui::RichText::new("●").color(AMBER)).on_hover_text("Lines still to record"),
+                                        None => ui.label(""),
+                                    };
+                                    if ui.add(egui::Button::new(egui::RichText::new(format!("{}. {}", idx + 1, label)).strong().color(Color32::WHITE)).frame(false)).clicked() {
+                                        scroll_to_idx = Some(idx);
+                                    }
+                                });
                                 ui.label(egui::RichText::new(format!("{w} words · {}", reading_time(w, pace))).small().color(DIM));
                                 if let Some(c) = cover_of(title).filter(|c| !c.lines.is_empty()) {
                                     let missing = c.missing().count();
                                     let redo = c.redo().count();
                                     let (text, colour) = if missing == 0 && redo > 0 {
-                                        (format!("{redo} {} to record again", if redo == 1 { "line" } else { "lines" }), Color32::from_rgb(240, 190, 70))
+                                        (format!("{redo} {} to record again", if redo == 1 { "line" } else { "lines" }), AMBER)
                                     } else if missing == 0 {
-                                        ("Recorded".to_string(), Color32::from_rgb(110, 210, 120))
+                                        ("Recorded".to_string(), GREEN)
                                     } else if missing == c.lines.len() {
-                                        ("Not recorded yet".to_string(), Color32::from_rgb(240, 190, 70))
+                                        ("Not recorded yet".to_string(), AMBER)
                                     } else {
-                                        (format!("{missing} of {} lines missing", c.lines.len()), Color32::from_rgb(240, 190, 70))
+                                        (format!("{missing} of {} lines missing", c.lines.len()), AMBER)
                                     };
                                     ui.label(egui::RichText::new(text).small().color(colour));
                                 }
@@ -275,7 +297,7 @@ impl App {
                         let todo: Vec<_> = cover.iter().filter(|c| c.missing().count() > 0).collect();
                         ui.label(egui::RichText::new("Missing from your recording").size(13.0).strong().color(Color32::WHITE));
                         if todo.is_empty() {
-                            ui.label(egui::RichText::new("Every line of the script is in your recordings.").small().color(Color32::from_rgb(110, 210, 120)));
+                            ui.label(egui::RichText::new("Every line of the script is in your recordings.").small().color(GREEN));
                         } else {
                             ui.label(egui::RichText::new("Lines of the script not found in the captioned recordings on the timeline. Make captions for new recordings first.").small().color(DIM));
                         }
@@ -448,7 +470,7 @@ They export as YouTube chapters. Running it again moves them instead of adding m
         self.mic_check(ui, ctx);
         ui.add_space(8.0);
         if let Some(rec) = &self.vo.rec {
-            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
             let (level, secs) = (rec.peak_level(), rec.elapsed_secs());
             self.vo.loudest = self.vo.loudest.max(level);
             ui.label(egui::RichText::new(format!("● Recording  {secs:.1} s")).strong().color(Color32::from_rgb(245, 90, 80)));
@@ -456,7 +478,7 @@ They export as YouTube chapters. Running it again moves them instead of adding m
             if level >= PEAKING {
                 ui.label(egui::RichText::new("PEAKING: too loud right now").strong().color(Color32::from_rgb(255, 70, 60)));
             } else if self.vo.loudest >= PEAKING {
-                ui.label(egui::RichText::new("It peaked earlier in this recording. That part may sound distorted.").small().color(Color32::from_rgb(240, 190, 70)));
+                ui.label(egui::RichText::new("It peaked earlier in this recording. That part may sound distorted.").small().color(AMBER));
             }
             ui.add_space(6.0);
             if ui.add(egui::Button::new(egui::RichText::new("Stop and add to the timeline").color(Color32::WHITE)).min_size(Vec2::new(220.0, 30.0))).clicked() {
@@ -519,7 +541,7 @@ They export as YouTube chapters. Running it again moves them instead of adding m
     /// whether the level is right, before a real recording is made.
     fn mic_check(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if let Some(check) = &self.vo.check {
-            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
             let (level, secs) = (check.peak_level(), check.elapsed_secs());
             self.vo.loudest = self.vo.loudest.max(level);
             ui.label(egui::RichText::new("Say: \"Check, one, two\" in your normal voice").strong().color(Color32::WHITE));
@@ -546,7 +568,7 @@ They export as YouTube chapters. Running it again moves them instead of adding m
             }
         }
         if let Some((good, what)) = &self.vo.check_result {
-            let colour = if *good { Color32::from_rgb(110, 210, 120) } else { Color32::from_rgb(240, 190, 70) };
+            let colour = if *good { GREEN } else { AMBER };
             ui.add(egui::Label::new(egui::RichText::new(what).color(colour)).wrap());
         }
     }
