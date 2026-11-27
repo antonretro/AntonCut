@@ -1141,7 +1141,9 @@ impl App {
                     // Where a clip `len` long put at `at` lands: lined up by its
                     // start or end with a nearby point in `points` while snapping.
                     let snap_place = |at: Time, len: Time, points: &[f64], guide: &mut Option<f64>| -> Time {
-                        match tracks::snap_span(at.secs(), len.secs(), points, pps, tracks::SNAP_PX).filter(|_| snapping) {
+                        // With snapping off, `points` holds only the edges on the clip's own
+                        // row (the magnet), so it still meets them edge to edge.
+                        match tracks::snap_span(at.secs(), len.secs(), points, pps, tracks::SNAP_PX).filter(|_| snapping || !points.is_empty()) {
                             Some((start, point)) => {
                                 *guide = Some(point);
                                 Time::from_secs(start)

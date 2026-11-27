@@ -1870,7 +1870,10 @@ pub const SUB_FILL: Color32 = Color32::from_rgb(15, 15, 18);
 // ---- snapping and zoom ----------------------------------------------------
 
 /// How close, on screen, a dragged edge has to come to a point to snap to it.
-pub const SNAP_PX: f32 = 8.0;
+pub const SNAP_PX: f32 = 5.0;
+/// However far out the timeline is zoomed, a snap never moves something
+/// more than this (zoomed out, a few pixels can be seconds).
+pub const SNAP_MAX_SECS: f64 = 0.5;
 
 /// The point in `candidates` nearest to `t` (all in seconds), if one is
 /// within `tolerance_px` on screen at this zoom. Measuring in pixels keeps
@@ -1879,7 +1882,7 @@ pub fn snap(t: f64, candidates: &[f64], pixels_per_second: f32, tolerance_px: f3
     if pixels_per_second <= 0.0 {
         return None;
     }
-    let reach = (tolerance_px / pixels_per_second) as f64;
+    let reach = ((tolerance_px / pixels_per_second) as f64).min(SNAP_MAX_SECS);
     candidates
         .iter()
         .copied()
@@ -2190,10 +2193,13 @@ mod snap_tests {
     }
 
     #[test]
-    fn zoomed_out_the_same_pixels_reach_further_in_time() {
-        // At 4 px a second, 8 px is two whole seconds.
-        assert_eq!(snap(3.5, &[2.0], 4.0, 8.0), Some(2.0));
-        assert_eq!(snap(3.5, &[2.0], 40.0, 8.0), None);
+    fn zoomed_out_a_snap_never_reaches_more_than_half_a_second() {
+        // At 4 px a second, 8 px would be two whole seconds: capped at 0.5 s.
+        assert_eq!(snap(3.5, &[2.0], 4.0, 8.0), None);
+        assert_eq!(snap(2.4, &[2.0], 4.0, 8.0), Some(2.0));
+        // Zoomed in, the pixels are what count.
+        assert_eq!(snap(2.05, &[2.0], 100.0, 8.0), Some(2.0));
+        assert_eq!(snap(2.2, &[2.0], 100.0, 8.0), None);
     }
 
     #[test]
