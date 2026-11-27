@@ -2,7 +2,8 @@
 //! new" window the first time a new version is opened.
 //!
 //! The check is one web request, made in the background when the app starts.
-//! It only tells you; it never downloads or installs anything by itself.
+//! It never installs anything by itself: "Update now" downloads the new
+//! AntonCut.exe and swaps it in, and you choose when to restart.
 //! It can be switched off in the What's new window.
 
 use crate::{App, accent, DIM, TEXT};
@@ -21,8 +22,21 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.4",
+        &[
+            "Update now: when a new version is out, AntonCut downloads it, swaps it in, and restarts into your project when you say.",
+            "Make captions shows one bar for all your files, with about how long is left.",
+            "A new voice recording's waveform shows in seconds, instead of waiting behind every video's thumbnails.",
+            "Prompter: whole sentences stay together (Mr., Dr., vs., No. 1, \"Wait... what\"), a line you stopped halfway at a breath no longer replaces the whole line, and no stray full stops.",
+            "Open Voice Editor button on the Sound page, under Make my voice sound good.",
+        ],
+    ),
+    (
         "0.3.3",
         &[
+            "No more crashes on big projects: AntonCut draws with Vulkan when your graphics card has it. Preferences > Graphics lets you pick Vulkan or DirectX 12.",
+            "Quiet mode while you record a voice: playback stops, background jobs and autosave wait, and helper programs slow down, so your fans stay calm and out of the mic.",
+            "Script page: a green tick on each section that is fully recorded, and how many sections are done.",
             "Lower-third cards: Switch Rank, Honorable Mention (a HONORABLE MENTION tab instead of a badge) and Clean. Ctrl+K \"Number the rank cards\" numbers them #10 to #1 in order.",
             "Viewer ▶ YT button: see where YouTube's play bar, controls, title and your watermark sit over the video (the Shorts buttons for 9:16).",
             "Easier selecting: Shift+click a range, Ctrl+click to add or remove one, double-click a title on the viewer to type into it, Undo on every delete note, and the snap line says what it snapped to.",
@@ -176,6 +190,8 @@ pub struct Release {
     pub name: String,
     pub notes: String,
     pub url: String,
+    /// The release's AntonCut.exe download and its size in bytes, when it has one.
+    pub exe: Option<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -186,6 +202,92 @@ pub struct State {
     newer: Option<Release>,
     /// The What's new window is open.
     whats_new: bool,
+    /// A new version being downloaded, or ready to restart into.
+    update: Option<Update>,
+}
+
+/// One-click update: the new AntonCut.exe is downloaded beside this one, then
+/// swapped in (Windows lets a running program's file be renamed, not
+/// replaced), and AntonCut restarts into the same project.
+struct Update {
+    /// Where the download goes, and how big it will be.
+    part: std::path::PathBuf,
+    size: u64,
+    rx: Receiver<Result<(), String>>,
+    /// `None` while downloading; then whether it worked.
+    result: Option<Result<(), String>>,
+}
+
+/// This program's file, when AntonCut can update it in place.
+fn own_exe() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("AntonCut.exe")))
+}
+
+/// Downloads `url` to `part` in the background, checks the size, and swaps
+/// it in for `exe`, keeping the old one as AntonCut.old.exe until next start.
+fn download(url: String, size: u64, part: std::path::PathBuf, exe: std::path::PathBuf) -> Receiver<Result<(), String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = std::fs::remove_file(&part);
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-s", "-L", "-f", "--retry", "2", "-H", "User-Agent: AntonCut", "-o"]).arg(&part).arg(&url);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let got = cmd.status().map_err(|e| format!("Couldn't start the download: {e}"));
+        let result = got.and_then(|status| {
+            let len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            if !status.success() || len != size {
+                let _ = std::fs::remove_file(&part);
+                return Err("The download didn't finish. Check your internet and try again.".into());
+            }
+            swap_in(&part, &exe)
+        });
+        tx.send(result).ok();
+    });
+    rx
+}
+
+/// Puts `new` where `exe` is. The running file is renamed out of the way
+/// first; if anything fails, the old one goes back.
+fn swap_in(new: &std::path::Path, exe: &std::path::Path) -> Result<(), String> {
+    let old = exe.with_file_name("AntonCut.old.exe");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).map_err(|e| format!("Couldn't make room for the new version ({e}). Use Get it instead."))?;
+    if let Err(e) = std::fs::rename(new, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(format!("Couldn't put the new version in place ({e}). Nothing changed."));
+    }
+    Ok(())
+}
+
+/// Removes what a finished (or broken off) update left behind.
+fn tidy_old_version() {
+    if let Some(exe) = own_exe() {
+        let _ = std::fs::remove_file(exe.with_file_name("AntonCut.old.exe"));
+        let _ = std::fs::remove_file(exe.with_file_name("AntonCut.download.exe"));
+    }
+}
+
+/// Starts AntonCut again (the new file) on `project` two seconds from now,
+/// once this one has closed, so it isn't handed to the closing window.
+fn start_again_soon(exe: &std::path::Path, project: Option<&std::path::Path>) {
+    let mut line = format!("ping -n 3 127.0.0.1 >nul & start \"\" \"{}\"", exe.display());
+    if let Some(p) = project {
+        line.push_str(&format!(" \"{}\"", p.display()));
+    }
+    let mut cmd = std::process::Command::new("cmd");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg("/C").raw_arg(&line);
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    cmd.arg("-c").arg(&line);
+    let _ = cmd.spawn();
 }
 
 /// "v0.1.2-beta" -> (0, 1, 2). Letters after the numbers are ignored, so an
@@ -202,15 +304,26 @@ fn is_newer(theirs: &str, ours: &str) -> bool {
 }
 
 /// The newest release in GitHub's list that is newer than `ours`. Drafts are
-/// skipped, and pre-releases too unless `pre` is set.
+/// skipped, and pre-releases too unless `pre` is set, or every release is
+/// one (while AntonCut is in beta, the betas are the new versions).
 fn pick(json: &str, ours: &str, pre: bool) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(json).ok()?;
     let text = |r: &serde_json::Value, key: &str| r.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    list.as_array()?
-        .iter()
-        .filter(|r| r.get("draft").and_then(|d| d.as_bool()) != Some(true))
-        .filter(|r| pre || r.get("prerelease").and_then(|p| p.as_bool()) != Some(true))
-        .map(|r| Release { version: text(r, "tag_name"), name: text(r, "name"), notes: text(r, "body"), url: text(r, "html_url") })
+    let draft = |r: &serde_json::Value| r.get("draft").and_then(|d| d.as_bool()) == Some(true);
+    let beta = |r: &serde_json::Value| r.get("prerelease").and_then(|p| p.as_bool()) == Some(true);
+    let all = list.as_array()?;
+    let pre = pre || !all.iter().any(|r| !draft(r) && !beta(r));
+    all.iter()
+        .filter(|r| !draft(r))
+        .filter(|r| pre || !beta(r))
+        .map(|r| {
+            let exe = r.get("assets").and_then(|a| a.as_array()).and_then(|assets| {
+                assets.iter().find(|a| a.get("name").and_then(|n| n.as_str()).is_some_and(|n| n.eq_ignore_ascii_case("AntonCut.exe"))).and_then(|a| {
+                    Some((a.get("browser_download_url")?.as_str()?.to_string(), a.get("size")?.as_u64()?))
+                })
+            });
+            Release { version: text(r, "tag_name"), name: text(r, "name"), notes: text(r, "body"), url: text(r, "html_url"), exe }
+        })
         .filter(|r| is_newer(&r.version, ours))
         .max_by_key(|r| numbers(&r.version))
 }
@@ -239,7 +352,7 @@ fn check(pre: bool) -> Receiver<Option<Release>> {
 pub(crate) fn update_checkboxes(ui: &mut egui::Ui, settings: &mut crate::settings::Settings) {
     let mut on = !settings.no_update_check;
     let mut previews = settings.update_previews;
-    let a = ui.checkbox(&mut on, "Tell me when a new version is out").on_hover_text("Asks GitHub once each time AntonCut starts. Nothing is downloaded or installed by itself.");
+    let a = ui.checkbox(&mut on, "Tell me when a new version is out").on_hover_text("Asks GitHub once each time AntonCut starts. Nothing is downloaded or installed unless you click Update now.");
     let b = ui.add_enabled(on, egui::Checkbox::new(&mut previews, "Include alpha and beta versions"));
     if a.changed() || b.changed() {
         settings.no_update_check = !on;
@@ -259,6 +372,7 @@ impl App {
     pub(crate) fn updates_ui(&mut self, ctx: &egui::Context) {
         if !self.h.updates.asked {
             self.h.updates.asked = true;
+            tidy_old_version();
             if !self.x.settings.no_update_check {
                 self.h.updates.rx = Some(check(self.x.settings.update_previews));
             }
@@ -308,7 +422,49 @@ impl App {
                 });
             }
             ui.add_space(6.0);
+            if let Some(up) = self.h.updates.update.as_mut() {
+                if up.result.is_none() {
+                    if let Ok(r) = up.rx.try_recv() {
+                        up.result = Some(r);
+                    }
+                }
+                match up.result.clone() {
+                    None => {
+                        let got = std::fs::metadata(&up.part).map(|m| m.len()).unwrap_or(0);
+                        let share = if up.size > 0 { got as f32 / up.size as f32 } else { 0.0 };
+                        ui.add(egui::ProgressBar::new(share.clamp(0.0, 1.0)).text(format!("Downloading… {:.0} of {:.0} MB", got as f64 / 1e6, up.size as f64 / 1e6)));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                        return;
+                    }
+                    Some(Ok(())) => {
+                        ui.label(egui::RichText::new("Ready. Restart to use the new version: your project is saved first and opens again.").color(TEXT));
+                        if ui.add(egui::Button::new(egui::RichText::new("Restart now").strong().color(egui::Color32::WHITE)).fill(accent())).clicked() {
+                            self.save_now();
+                            if let Some(exe) = own_exe() {
+                                start_again_soon(&exe, self.path.as_deref());
+                            }
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        return;
+                    }
+                    Some(Err(why)) => {
+                        ui.label(egui::RichText::new(why).color(egui::Color32::from_rgb(240, 150, 90)));
+                    }
+                }
+            }
             ui.horizontal(|ui| {
+                let one_click = release.exe.clone().zip(own_exe());
+                if let Some(((url, size), exe)) = one_click {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Update now").strong().color(egui::Color32::WHITE)).fill(accent()))
+                        .on_hover_text("Downloads the new version and swaps it in. You choose when to restart.")
+                        .clicked()
+                    {
+                        let part = exe.with_file_name("AntonCut.download.exe");
+                        let rx = download(url, size, part.clone(), exe);
+                        self.h.updates.update = Some(Update { part, size, rx, result: None });
+                    }
+                }
                 if ui.button("Get it").on_hover_text("Opens the download page in your browser").clicked() {
                     ctx.open_url(egui::OpenUrl::new_tab(if release.url.is_empty() { RELEASES_PAGE } else { &release.url }));
                 }
@@ -350,6 +506,13 @@ mod tests {
             {"tag_name": "v0.0.1-alpha", "name": "alpha", "body": "", "html_url": "u0", "draft": false, "prerelease": true}
         ]"#;
         assert_eq!(pick(json, "0.0.1", false).map(|r| r.url), Some("u1".into()));
+        assert_eq!(pick(json, "0.0.1", false).and_then(|r| r.exe), None);
+        // Only betas out so far: they count even with betas switched off.
+        let betas = r#"[{"tag_name": "v0.3.3-beta", "name": "b", "body": "", "html_url": "b3", "draft": false, "prerelease": true}]"#;
+        assert_eq!(pick(betas, "0.3.2", false).map(|r| r.url), Some("b3".into()));
+        let with_exe = r#"[{"tag_name": "v9.0.0", "name": "", "body": "", "html_url": "u", "draft": false, "prerelease": false,
+            "assets": [{"name": "notes.txt", "browser_download_url": "x", "size": 1}, {"name": "AntonCut.exe", "browser_download_url": "https://e/AntonCut.exe", "size": 36410880}]}]"#;
+        assert_eq!(pick(with_exe, "0.0.1", false).and_then(|r| r.exe), Some(("https://e/AntonCut.exe".into(), 36410880)));
         assert_eq!(pick(json, "0.0.1", true).map(|r| r.url), Some("u2".into()));
         assert_eq!(pick(json, "0.1.0", false), None);
         assert_eq!(pick(json, "0.2.0", true), None);
