@@ -350,7 +350,10 @@ pub fn clean_path(src: &Path, limit: u32) -> Option<PathBuf> {
 
 /// The cleaned copy, if it has been made.
 pub fn existing(src: &Path, amount: f32) -> Option<PathBuf> {
-    clean_path(src, limit_db(amount)).filter(|p| p.is_file())
+    // Asked for every voice piece each time the preview plan is built:
+    // remembered, as each look reads the file's details from disk.
+    let limit = limit_db(amount);
+    crate::cache::remembered(src, crate::cache::CLEANED + limit, || clean_path(src, limit).filter(|p| p.is_file()))
 }
 
 /// Make the cleaned copy of `src` for this amount (waits; seconds per
@@ -369,6 +372,7 @@ pub fn make(src: &Path, amount: f32) -> Option<PathBuf> {
     let keep = 10f32.powf(-(limit_db(amount) as f32) / 20.0);
     let out: Vec<f32> = y.iter().zip(&x).map(|(c, o)| c + keep * (o - c)).collect();
     write_wav(&to, &out, SR)?;
+    crate::cache::note_lookup((src.to_path_buf(), crate::cache::CLEANED + limit_db(amount)), Some(to.clone()));
     Some(to)
 }
 

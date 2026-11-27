@@ -75,6 +75,7 @@ pub fn proxies_size() -> u64 {
 /// Delete every editing copy; they are made again when needed. Returns the
 /// bytes freed. Only `.mp4` files in the proxy folders are touched.
 pub fn delete_proxies() -> u64 {
+    *LOOKUPS.lock().unwrap() = None;
     let mut freed = 0;
     for dir in all_proxy_dirs() {
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -119,6 +120,40 @@ pub fn waveform_path(src: &Path) -> Option<PathBuf> {
 /// Returns the ready 720p all-intra proxy path if one has been generated
 /// (in its folder now, or in the app's cache where older ones were made).
 pub fn existing_proxy(src: &Path) -> Option<PathBuf> {
+    remembered(src, WHOLE, || look_for_proxy(src))
+}
+
+/// The viewer asks for every clip's editing copy each time it refreshes.
+/// Each look is a read of the footage's details and up to two file checks,
+/// often on a slow USB drive: 0.5 s to 7 s a refresh on a 500-clip project.
+/// So answers are kept for a while; making or deleting copies updates them.
+const WHOLE: u32 = u32::MAX;
+/// Cleaned voice copies are kept under `CLEANED + limit`.
+pub(crate) const CLEANED: u32 = 0xF000_0000;
+const KEEP_FOUND: Duration = Duration::from_secs(300);
+const KEEP_MISSING: Duration = Duration::from_secs(120);
+
+type Lookups = std::collections::HashMap<(PathBuf, u32), (Option<PathBuf>, std::time::Instant)>;
+static LOOKUPS: std::sync::Mutex<Option<Lookups>> = std::sync::Mutex::new(None);
+
+pub(crate) fn remembered(src: &Path, k: u32, look: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let key = (src.to_path_buf(), k);
+    if let Some((found, at)) = LOOKUPS.lock().unwrap().as_ref().and_then(|m| m.get(&key)) {
+        let keep = if found.is_some() { KEEP_FOUND } else { KEEP_MISSING };
+        if at.elapsed() < keep {
+            return found.clone();
+        }
+    }
+    let found = look();
+    note_lookup(key, found.clone());
+    found
+}
+
+pub(crate) fn note_lookup(key: (PathBuf, u32), found: Option<PathBuf>) {
+    LOOKUPS.lock().unwrap().get_or_insert_with(Default::default).insert(key, (found, std::time::Instant::now()));
+}
+
+fn look_for_proxy(src: &Path) -> Option<PathBuf> {
     let p = proxy_path(src)?;
     if p.is_file() {
         return Some(p);
@@ -136,7 +171,9 @@ pub fn make_proxy(src: &Path) -> Result<PathBuf, String> {
         return Ok(ready);
     }
     let dst = proxy_path(src).ok_or_else(|| "Source file not found".to_string())?;
-    encode_proxy(src, &dst, None)
+    let made = encode_proxy(src, &dst, None)?;
+    note_lookup((src.to_path_buf(), WHOLE), Some(made.clone()));
+    Ok(made)
 }
 
 /// Long captures (a 50-minute 1080p60 recording would make a 2 GB copy) get
@@ -161,7 +198,7 @@ pub fn chunk_proxy_path(src: &Path, k: u32) -> Option<PathBuf> {
 
 /// Chunk `k` of `src`'s editing copy, if it has been made.
 pub fn existing_chunk_proxy(src: &Path, k: u32) -> Option<PathBuf> {
-    chunk_proxy_path(src, k).filter(|p| p.is_file())
+    remembered(src, k, || chunk_proxy_path(src, k).filter(|p| p.is_file()))
 }
 
 /// Make chunk `k` of `src`'s editing copy.
@@ -170,7 +207,9 @@ pub fn make_chunk_proxy(src: &Path, k: u32) -> Result<PathBuf, String> {
         return Ok(ready);
     }
     let dst = chunk_proxy_path(src, k).ok_or_else(|| "Source file not found".to_string())?;
-    encode_proxy(src, &dst, Some((k as f64 * CHUNK_STEP, CHUNK_LEN)))
+    let made = encode_proxy(src, &dst, Some((k as f64 * CHUNK_STEP, CHUNK_LEN)))?;
+    note_lookup((src.to_path_buf(), k), Some(made.clone()));
+    Ok(made)
 }
 
 /// Encode an editing copy of `src` (or of `from` seconds for `len` seconds).
@@ -271,6 +310,8 @@ pub fn compact_cache(max_bytes: u64) -> CompactStats {
                 break;
             }
             if std::fs::remove_file(&p).is_ok() {
+                // An editing copy may be among them: look again next time.
+                *LOOKUPS.lock().unwrap() = None;
                 stats.deleted_files += 1;
                 stats.freed_bytes += len;
                 stats.remaining_bytes = stats.remaining_bytes.saturating_sub(len);

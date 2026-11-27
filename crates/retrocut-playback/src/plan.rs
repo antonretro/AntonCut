@@ -421,8 +421,12 @@ pub fn plan(project: &Project) -> Plan {
     // A hidden video track (the eye on its header) keeps its sound but
     // shows no picture, in the viewer and the export alike.
     let is_video = |l: &Layer| l.media.has_video && !l.gap && retrocut_core::timeline::lane_is_picture(l.lane) && !project.lane_hidden(l.lane);
+    // Worked out once per layer: `lane_hidden` builds a name to look up, and
+    // the loop below asks for every layer at every boundary (16 ms a plan
+    // on a 500-clip project).
+    let visible: Vec<bool> = layers.iter().map(is_video).collect();
     let mut bounds = vec![Time::ZERO, duration];
-    for l in layers.iter().filter(|l| is_video(l)) {
+    for l in layers.iter().zip(&visible).filter(|(_, v)| **v).map(|(l, _)| l) {
         bounds.extend([l.start, l.end]);
     }
     for w in &windows {
@@ -450,7 +454,7 @@ pub fn plan(project: &Project) -> Plan {
     let mut last: Option<(Option<usize>, Option<u64>, Vec<(Option<usize>, Option<u64>)>)> = None;
     for pair in bounds.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let mut active: Vec<usize> = layers.iter().enumerate().filter(|(_, l)| is_video(l) && l.start <= a && a < l.end).map(|(i, _)| i).collect();
+        let mut active: Vec<usize> = layers.iter().enumerate().filter(|(i, l)| visible[*i] && l.start <= a && a < l.end).map(|(i, _)| i).collect();
         active.sort_by_key(|i| (layers[*i].lane, *i));
         let has_linked_background = active.iter().any(|i| layers[*i].blurred_background);
         let has_background = active.iter().any(|i| retrocut_core::timeline::bg_row(layers[*i].lane).is_some());
@@ -493,60 +497,25 @@ pub fn plan(project: &Project) -> Plan {
             }
         }
         over.reverse();
-        let mut over_key: Vec<(Option<usize>, Option<u64>)> = Vec::with_capacity(over.len());
-        let overlays: Vec<Overlay> = over
+        // What each overlay is, worked out first: most boundaries carry on the
+        // segment before, and then the overlays (copies of every effect and
+        // keyframe) need not be built at all.
+        let window_of = |l: &Layer| windows.iter().find(|w| w.start <= a && a < w.end && (w.clip_id == l.id || w.to_clip_id == Some(l.id)));
+        let over_key: Vec<(Option<usize>, Option<u64>)> = over
             .iter()
             .map(|i| {
                 let l = &layers[*i];
-                if let Some(w) = windows.iter().find(|w| w.start <= a && a < w.end && (w.clip_id == l.id || w.to_clip_id == Some(l.id))) {
-                    if let Some(kind) = tl.transition(w.id).map(|t| t.kind.clone()) {
-                        if let Some(to_id) = w.to_clip_id {
-                            if let (Some(lf), Some(lt)) = (
-                                layers.iter().find(|x| x.id == w.clip_id),
-                                layers.iter().find(|x| x.id == to_id),
-                            ) {
-                                over_key.push((None, Some(w.id)));
-                                let to_ov = Overlay {
-                                    clip_id: lt.id,
-                                    src: source_of(lt, w.start),
-                                    motion: lt.motion.clone(),
-                                    offset: (w.start - lt.clip.0).secs(),
-                                    blend: None,
-                                };
-                                return Overlay {
-                                    clip_id: lf.id,
-                                    src: source_of(lf, w.start),
-                                    motion: lf.motion.clone(),
-                                    offset: (w.start - lf.clip.0).secs(),
-                                    blend: Some(OverlayBlend {
-                                        kind,
-                                        edge: retrocut_core::TransitionEdge::End,
-                                        to: Some(Box::new(to_ov)),
-                                        window: w.end - w.start,
-                                        skip: a - w.start,
-                                    }),
-                                };
+                if let Some(w) = window_of(l).filter(|w| tl.transition(w.id).is_some()) {
+                    match w.to_clip_id {
+                        Some(to_id) => {
+                            if layers.iter().any(|x| x.id == w.clip_id) && layers.iter().any(|x| x.id == to_id) {
+                                return (None, Some(w.id));
                             }
-                        } else {
-                            over_key.push((Some(*i), Some(w.id)));
-                            return Overlay {
-                                clip_id: l.id,
-                                src: source_of(l, w.start),
-                                motion: l.motion.clone(),
-                                offset: (w.start - l.clip.0).secs(),
-                                blend: Some(OverlayBlend {
-                                    kind,
-                                    edge: w.edge,
-                                    to: None,
-                                    window: w.end - w.start,
-                                    skip: a - w.start,
-                                }),
-                            };
                         }
+                        None => return (Some(*i), Some(w.id)),
                     }
                 }
-                over_key.push((Some(*i), None));
-                Overlay { clip_id: l.id, src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs(), blend: None }
+                (Some(*i), None)
             })
             .collect();
         // Inside a transition, when the storyline is what shows, blend the
@@ -574,6 +543,58 @@ pub fn plan(project: &Project) -> Plan {
             continue;
         }
         last = Some(key);
+        let overlays: Vec<Overlay> = over
+            .iter()
+            .map(|i| {
+                let l = &layers[*i];
+                if let Some(w) = window_of(l) {
+                    if let Some(kind) = tl.transition(w.id).map(|t| t.kind.clone()) {
+                        if let Some(to_id) = w.to_clip_id {
+                            if let (Some(lf), Some(lt)) = (
+                                layers.iter().find(|x| x.id == w.clip_id),
+                                layers.iter().find(|x| x.id == to_id),
+                            ) {
+                                let to_ov = Overlay {
+                                    clip_id: lt.id,
+                                    src: source_of(lt, w.start),
+                                    motion: lt.motion.clone(),
+                                    offset: (w.start - lt.clip.0).secs(),
+                                    blend: None,
+                                };
+                                return Overlay {
+                                    clip_id: lf.id,
+                                    src: source_of(lf, w.start),
+                                    motion: lf.motion.clone(),
+                                    offset: (w.start - lf.clip.0).secs(),
+                                    blend: Some(OverlayBlend {
+                                        kind,
+                                        edge: retrocut_core::TransitionEdge::End,
+                                        to: Some(Box::new(to_ov)),
+                                        window: w.end - w.start,
+                                        skip: a - w.start,
+                                    }),
+                                };
+                            }
+                        } else {
+                            return Overlay {
+                                clip_id: l.id,
+                                src: source_of(l, w.start),
+                                motion: l.motion.clone(),
+                                offset: (w.start - l.clip.0).secs(),
+                                blend: Some(OverlayBlend {
+                                    kind,
+                                    edge: w.edge,
+                                    to: None,
+                                    window: w.end - w.start,
+                                    skip: a - w.start,
+                                }),
+                            };
+                        }
+                    }
+                }
+                Overlay { clip_id: l.id, src: source_of(l, a), motion: l.motion.clone(), offset: (a - l.clip.0).secs(), blend: None }
+            })
+            .collect();
         let seg = match blend {
             Some((_, from, blend)) => VideoSeg { start: a, end: b, source: from, blend: Some(blend), overlays, blur_behind: false },
             None => {

@@ -38,6 +38,9 @@ pub(crate) struct State {
     tx: Sender<Job>,
     done: Receiver<PathBuf>,
     asked: HashSet<PathBuf>,
+    /// Whether each rendering is on disk, as last seen (and when): looking
+    /// for every heavy shot's file on each change took 86 ms in a big project.
+    on_disk: std::sync::Mutex<std::collections::HashMap<PathBuf, (bool, std::time::Instant)>>,
     scanned_rev: Option<u64>,
     /// Set while playing: the worker waits.
     pub playing: Arc<AtomicBool>,
@@ -84,7 +87,24 @@ impl Default for State {
                 }
             }
         });
-        State { tx, done, asked: HashSet::new(), scanned_rev: None, playing }
+        State { tx, done, asked: HashSet::new(), on_disk: Default::default(), scanned_rev: None, playing }
+    }
+}
+
+/// How long an answer about a file is trusted (the cache may be trimmed).
+const KEEP: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl State {
+    fn is_rendered(&self, path: &PathBuf) -> bool {
+        let mut known = self.on_disk.lock().unwrap();
+        if let Some((there, at)) = known.get(path) {
+            if at.elapsed() < KEEP {
+                return *there;
+            }
+        }
+        let there = path.is_file();
+        known.insert(path.clone(), (there, std::time::Instant::now()));
+        there
     }
 }
 
@@ -114,7 +134,7 @@ impl App {
                 continue;
             }
             let path = cache_path(seg, plan.size, plan.fps);
-            if path.is_file() {
+            if self.render_cache.is_rendered(&path) {
                 *seg = VideoSeg {
                     start: seg.start,
                     end: seg.end,
@@ -132,7 +152,8 @@ impl App {
     pub(crate) fn tend_render_cache(&mut self) {
         self.render_cache.playing.store(self.player.is_playing(), Relaxed);
         let mut ready = 0;
-        while self.render_cache.done.try_recv().is_ok() {
+        while let Ok(path) = self.render_cache.done.try_recv() {
+            self.render_cache.on_disk.lock().unwrap().insert(path, (true, std::time::Instant::now()));
             ready += 1;
         }
         if ready > 0 {
@@ -142,7 +163,11 @@ impl App {
             return;
         }
         self.render_cache.scanned_rev = Some(self.rev);
-        let plan = self.preview_plan_raw();
+        let plan = {
+            let _s = crate::perf::span("rc: plan");
+            self.preview_plan_raw()
+        };
+        let _s = crate::perf::span("rc: names+files");
         // Nearest the playhead first.
         let mut segs: Vec<&VideoSeg> = plan.video.iter().filter(|s| heavy(s)).collect();
         let at = self.playhead;
@@ -150,7 +175,10 @@ impl App {
         segs.sort_by(|a, b| key(a).total_cmp(&key(b)));
         for seg in segs {
             let out = cache_path(seg, plan.size, plan.fps);
-            if out.is_file() || !self.render_cache.asked.insert(out.clone()) {
+            if self.render_cache.asked.contains(&out) || self.render_cache.is_rendered(&out) {
+                continue;
+            }
+            if !self.render_cache.asked.insert(out.clone()) {
                 continue;
             }
             let _ = self.render_cache.tx.send(Job { seg: seg.clone(), size: plan.size, fps: plan.fps, out });

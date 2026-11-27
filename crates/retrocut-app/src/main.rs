@@ -92,6 +92,8 @@ mod theme;
 mod toasts;
 mod tracks;
 mod windowless;
+mod perf;
+mod perf_drive;
 mod perf_probe;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -295,6 +297,14 @@ struct App {
     /// The frame on screen in the viewer.
     texture: Option<egui::TextureHandle>,
     viewer_frame_time: Option<Time>,
+    /// When the viewer last asked for a picture, and how long the last one took to come.
+    viewer_asked: Option<std::time::Instant>,
+    viewer_ms: Option<f32>,
+    /// The preview plan of the project as it is at `rev`, shared by the
+    /// viewer and the render cache (each built its own: 2 x 16-70 ms a change).
+    plan_memo: std::cell::RefCell<Option<((u64, PreviewQuality, usize), retrocut_playback::Plan)>>,
+    /// Ctrl+Shift+F: the frame-time readout.
+    show_perf: bool,
     /// Goes up on every timeline change, so the viewer knows to refresh.
     rev: u64,
     /// The (playhead, rev) the viewer last asked a frame for.
@@ -499,7 +509,12 @@ fn main() -> eframe::Result {
     }
     // A crash leaves a report the next start can point at.
     crash_recovery::install_panic_report();
-    let options = eframe::NativeOptions {
+    let drive = perf_drive::wanted();
+    if drive {
+        // A speed test: never touch his settings or window place.
+        settings::read_only();
+    }
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("AntonCut")
             .with_icon(egui::IconData {
@@ -519,6 +534,11 @@ fn main() -> eframe::Result {
         wgpu_options: gpu_setup(settings::Settings::load().graphics),
         ..Default::default()
     };
+    if drive {
+        // Off-screen and without taking the focus, so it never gets in his way.
+        options.persist_window = false;
+        options.viewport = options.viewport.with_position([-2600.0, 40.0]).with_inner_size([1920.0, 1040.0]).with_active(false);
+    }
     eframe::run_native(
         "AntonCut",
         options,
@@ -644,6 +664,10 @@ impl App {
             },
             texture: None,
             viewer_frame_time: None,
+            viewer_asked: None,
+            viewer_ms: None,
+            plan_memo: Default::default(),
+            show_perf: false,
             rev: 0,
             shown: None,
             motion_preview: None,
@@ -1806,7 +1830,20 @@ impl App {
     /// The preview's plan before any copies are swapped in: what the render
     /// cache names its shots by.
     pub(crate) fn preview_plan_raw(&self) -> retrocut_playback::Plan {
-        self.raw_plan_for(&self.project)
+        self.memo_plan()
+    }
+
+    /// The raw plan of the project at this `rev`, built once.
+    fn memo_plan(&self) -> retrocut_playback::Plan {
+        let key = (self.rev, self.preview_quality, self.project.active_format);
+        if let Some((k, plan)) = self.plan_memo.borrow().as_ref() {
+            if *k == key {
+                return plan.clone();
+            }
+        }
+        let plan = self.raw_plan_for(&self.project);
+        *self.plan_memo.borrow_mut() = Some((key, plan.clone()));
+        plan
     }
 
     fn raw_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
@@ -1821,11 +1858,29 @@ impl App {
     }
 
     fn view_plan_for(&self, project: &Project) -> retrocut_playback::Plan {
-        let mut plan = self.raw_plan_for(project);
+        self.view_plan_from(self.raw_plan_for(project))
+    }
+
+    /// The viewer's plan while paused: from the plan shared with the render
+    /// cache. Only for the paused picture, which already follows `rev`.
+    fn paused_view_plan(&self) -> retrocut_playback::Plan {
+        if self.fx.trying.is_some() && self.selected.is_some() {
+            return self.view_plan();
+        }
+        let plan = {
+            let _s = perf::span("vp: plan");
+            self.memo_plan()
+        };
+        self.view_plan_from(plan)
+    }
+
+    fn view_plan_from(&self, mut plan: retrocut_playback::Plan) -> retrocut_playback::Plan {
         // Heavy shots already rendered play as they are (see render_cache).
         if !self.lk.compare && self.lk.live_target.is_none() {
+            let _s = perf::span("vp: render cache");
             self.use_render_cache(&mut plan);
         }
+        let _s = perf::span("vp: proxies");
         let use_proxy = self.preview_quality == PreviewQuality::Fast;
         let live_span = self.lk.live_target.map(|(_, a, b)| (a, b));
         // `len` is how long the segment plays, to find a chunk copy of a long
@@ -1931,23 +1986,41 @@ impl App {
                 && (self.motion_edit_pending() || self.fx_edit_pending() || self.look_edit_pending());
             if !dragging && self.shown != Some((display_time, self.rev)) {
                 self.shown = Some((display_time, self.rev));
-                let plan = self.view_plan();
+                let plan = {
+                    let _s = perf::span("view plan");
+                    self.paused_view_plan()
+                };
+                let _s = perf::span("player.show");
                 self.player.show(&plan, display_time);
+                self.viewer_asked = Some(std::time::Instant::now());
             }
         }
-        self.collect_assets(ctx);
-        self.collect_borders();
-        self.collect_transition_previews(ctx);
-        self.settle_title_edits(ctx);
-        self.settle_look_edits(ctx);
-        self.settle_fx_edits(ctx);
-        self.settle_sound_edits(ctx);
-        self.settle_motion_edits(ctx);
-        self.background(ctx);
+        {
+            let _s = perf::span("assets");
+            self.collect_assets(ctx);
+            self.collect_borders();
+            self.collect_transition_previews(ctx);
+        }
+        {
+            let _s = perf::span("settle edits");
+            self.settle_title_edits(ctx);
+            self.settle_look_edits(ctx);
+            self.settle_fx_edits(ctx);
+            self.settle_sound_edits(ctx);
+            self.settle_motion_edits(ctx);
+        }
+        {
+            let _s = perf::span("background()");
+            self.background(ctx);
+        }
+        let _poll_span = perf::span("poll+upload");
         if let Some(frame) = self.player.poll().filter(|frame| {
             self.player.is_playing() || self.shown == Some((frame.time, self.rev))
         }) {
             self.viewer_frame_time = Some(frame.time);
+            if let Some(t) = self.viewer_asked.take() {
+                self.viewer_ms = Some(t.elapsed().as_secs_f32() * 1000.0);
+            }
             if frame.is_blank() {
                 self.texture = None;
                 self.lk.scope = None;
@@ -2189,6 +2262,9 @@ impl eframe::App for App {
     /// A bare Tab (not while typing) is the focus layout key: it is taken
     /// out here, before egui would use it to move the keyboard focus.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if perf_drive::wanted() {
+            perf_drive::before_frame(self, ctx, raw_input);
+        }
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -2220,8 +2296,14 @@ impl eframe::App for App {
         self.tabs.keep_versions();
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        perf::frame_begin();
         self.ui(ctx);
+        let cpu_ms = frame.info().cpu_usage.unwrap_or(0.0) * 1000.0;
+        let ui_ms = perf::frame_end(cpu_ms);
+        if perf_drive::wanted() {
+            perf_drive::after_frame(ui_ms, cpu_ms);
+        }
     }
 }
 
@@ -2229,6 +2311,10 @@ impl App {
     /// One frame of the whole editor. Needs no window, so the windowless
     /// mode can run it to take pictures and replay drags in tests.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::F)) {
+            self.show_perf = !self.show_perf;
+        }
+        let collect_span = perf::span("background jobs");
         self.quiet_mode(ctx);
         self.trim_avatar_texture_cache();
         self.avatar_builder(ctx);
@@ -2246,7 +2332,10 @@ impl App {
             self.last_dt = dt;
             self.frame_dt_ema = self.frame_dt_ema * 0.85 + dt * 0.15;
         }
-        self.collect_imports();
+        {
+            let _s = perf::span("collect imports");
+            self.collect_imports();
+        }
         self.collect_proxies();
         self.collect_cleaned();
         self.collect_resolve_send(ctx);
@@ -2254,7 +2343,10 @@ impl App {
         self.poll_broll_fill();
         // Auto Top 10: the next section waiting for footage.
         self.next_queued_fill(ctx);
-        self.tend_render_cache();
+        {
+            let _s = perf::span("render cache");
+            self.tend_render_cache();
+        }
         self.tend_crash_note();
         self.collect_tracking();
         self.collect_sync();
@@ -2263,12 +2355,18 @@ impl App {
         self.cam_keys(ctx);
         self.tracking_window(ctx);
         self.collect_stabilization();
-        self.collect_voice(ctx);
+        {
+            let _s = perf::span("collect voice");
+            self.collect_voice(ctx);
+        }
         self.voice_editor_window(ctx);
         self.footage_picker_window(ctx);
         self.prompter_window(ctx);
         self.collect_my_elements(ctx);
-        self.refresh_captions();
+        {
+            let _s = perf::span("captions refresh");
+            self.refresh_captions();
+        }
         self.collect_footage_download(ctx);
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() && self.page == Page::Calendar {
@@ -2298,9 +2396,16 @@ impl App {
         }
         // Before the other keys, so Ctrl+K and the arrows in the box aren't
         // taken by them.
-        self.command_search(ctx);
-        self.shortcuts(ctx);
-        self.tick(ctx);
+        drop(collect_span);
+        {
+            let _s = perf::span("keys");
+            self.command_search(ctx);
+            self.shortcuts(ctx);
+        }
+        {
+            let _s = perf::span("tick (viewer)");
+            self.tick(ctx);
+        }
         self.update_meter(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{}{} — AntonCut v{} ({})",
@@ -2310,9 +2415,16 @@ impl App {
             env!("ANTONCUT_BUILD_STAMP"),
         )));
 
+        let bars_span = perf::span("bars");
         if !self.viewer_fullscreen {
-            self.top_bar(ctx);
-            self.tab_bar(ctx);
+            {
+                let _s = perf::span("top bar");
+                self.top_bar(ctx);
+            }
+            {
+                let _s = perf::span("tab bar");
+                self.tab_bar(ctx);
+            }
             if self.presets.editor.is_some() {
                 egui::TopBottomPanel::top("preset_editor_banner")
                     .frame(egui::Frame::new().fill(BG1))
@@ -2329,8 +2441,10 @@ impl App {
                         });
                     });
             }
+            let _s = perf::span("bottom bar");
             self.bottom_bar(ctx);
         }
+        drop(bars_span);
         self.save_preset_modal_ui(ctx);
         self.resolve_windows(ctx);
         self.caption_clip_window(ctx);
@@ -2345,6 +2459,7 @@ impl App {
                         .default_width(290.0)
                         .width_range(160.0..=560.0)
                         .show(ctx, |ui| {
+                            let _s = perf::span("media pool");
                             self.left_tabs(ui);
                             if self.scripts_browsing {
                                 self.scripts_browser(ui);
@@ -2376,7 +2491,10 @@ impl App {
                         .frame(flat(BG1))
                         .default_width(340.0)
                         .width_range(220.0..=560.0)
-                        .show(ctx, |ui| self.right_panel(ui));
+                        .show(ctx, |ui| {
+                            let _s = perf::span("inspector");
+                            self.right_panel(ui)
+                        });
                 }
                 if !self.viewer_fullscreen && self.s.show {
                     egui::SidePanel::right("sections")
@@ -2391,10 +2509,16 @@ impl App {
                         .resizable(true)
                         .default_height(300.0)
                         .min_height(220.0)
-                        .show(ctx, |ui| self.timeline(ui));
+                        .show(ctx, |ui| {
+                            let _s = perf::span("timeline");
+                            self.timeline(ui)
+                        });
                     self.h.areas.insert("timeline", timeline.response.rect);
                 }
-                let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
+                let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| {
+                    let _s = perf::span("viewer");
+                    self.viewer(ui)
+                });
                 self.h.areas.insert("viewer", viewer.response.rect);
             }
             Page::Look => {
@@ -2489,6 +2613,7 @@ impl App {
             }
         }
 
+        let rest_span = perf::span("windows");
         self.help_windows(ctx);
         self.learn_window(ctx);
         self.active_guide_overlay(ctx);
@@ -2587,6 +2712,10 @@ impl App {
         self.setup_window(ctx);
         self.tour_overlay(ctx);
         self.splash_overlay(ctx);
+        drop(rest_span);
+        if self.show_perf {
+            perf::overlay(ctx, self.viewer_ms);
+        }
 
         // A hint while files are dragged over the window.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {

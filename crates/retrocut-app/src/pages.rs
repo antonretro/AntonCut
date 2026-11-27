@@ -61,6 +61,9 @@ pub struct State {
     // Project file watching.
     stamp: Option<SystemTime>,
     checked: Instant,
+    /// The look for missing footage, running apart from the window: it reads
+    /// every media file's details, 70-90 ms on a USB drive.
+    missing_rx: Option<Receiver<Vec<u64>>>,
 }
 
 /// The Ship page's one-click shapes: (button, format name, width, height,
@@ -150,6 +153,7 @@ impl State {
             relink_stop: Arc::new(AtomicBool::new(false)),
             stamp: None,
             checked: Instant::now(),
+            missing_rx: None,
         }
     }
 
@@ -276,9 +280,24 @@ impl App {
 
         // The project file changed on disk (an AI edit through MCP): reload
         // it, unless there are unsaved changes here that it would throw away.
+        match self.x.missing_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(found)) => {
+                self.x.missing = found;
+                self.x.missing_rx = None;
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.x.missing_rx = None,
+            _ => {}
+        }
         if self.x.checked.elapsed() > Duration::from_millis(700) {
             self.x.checked = Instant::now();
-            self.x.missing = relink::missing(&self.project);
+            if self.x.missing_rx.is_none() {
+                let media: Vec<(u64, PathBuf)> = self.project.media.iter().map(|m| (m.id, m.path.clone())).collect();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.x.missing_rx = Some(rx);
+                std::thread::spawn(move || {
+                    tx.send(media.into_iter().filter(|(_, p)| relink::is_lost(p)).map(|(id, _)| id).collect()).ok();
+                });
+            }
             if let Some(path) = self.path.clone() {
                 let now = modified(&path);
                 if now.is_some() && now != self.x.stamp {
