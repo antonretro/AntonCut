@@ -183,6 +183,10 @@ impl App {
     }
 
     pub(crate) fn mixer_panel(&mut self, ui: &mut egui::Ui) {
+        let open_id = egui::Id::new("sound-open-voice-editor");
+        if ui.ctx().data_mut(|d| d.remove_temp::<bool>(open_id)).unwrap_or(false) {
+            self.open_voice_editor(None);
+        }
         let head = crate::strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Mixer");
         // The whole mix's level while playing. (The mixer adds every clip
@@ -378,6 +382,16 @@ One undo step; every setting stays on this page to change.")
                     .clicked()
                 {
                     crate::voice_ui::ask(ui.ctx());
+                }
+                ui.add_space(6.0);
+                let have_words = !self.project.transcripts.is_empty();
+                if ui
+                    .add_enabled(have_words, egui::Button::new(egui::RichText::new("✂ Open Voice Editor").strong()).min_size(egui::vec2(220.0, 28.0)))
+                    .on_hover_text("Work on one recording by ear: its waveform and words, where each cut goes, the best take of each line")
+                    .on_disabled_hover_text("Make captions for your recording first (Captions page): the Voice Editor works from the words")
+                    .clicked()
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("sound-open-voice-editor"), true));
                 }
                 ui.add_space(12.0);
                 ui.label(egui::RichText::new("Ducking").color(TEXT).strong());
