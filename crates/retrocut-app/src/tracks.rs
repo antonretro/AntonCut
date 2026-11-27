@@ -1663,7 +1663,7 @@ impl App {
                                     };
                                     self.status = format!("Baked into {pieces} clips on {row}.");
                                 }
-                                None => self.status = "Bake needs two or more picture clips selected on the rows above or below the main track.".into(),
+                                None => self.status = "Bake needs two or more clips selected on the rows above (pictures) or below (sound) the main track.".into(),
                             }
                             done = true;
                         }

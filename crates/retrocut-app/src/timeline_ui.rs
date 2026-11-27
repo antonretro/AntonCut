@@ -668,7 +668,9 @@ impl App {
                                         }
                                     }
                                 } else {
-                                    for c in &self.project.timeline.connected {
+                                    // Top of a stack first: the clip drawn last is the one on top,
+                                    // and the one you see is the one you trim.
+                                    for c in self.project.timeline.connected.iter().rev() {
                                         let Some(start) = self.project.timeline.connected_start(c) else { continue };
                                         let video = self.has_picture(c.media);
                                         let lane = tracks::shown_lane(c.lane, video);
@@ -1530,7 +1532,9 @@ impl App {
                                 && reattach_parent.is_none()
                                 && ((drag.video && over == Some(tracks::Track::V1) && (in_insert_zone || ui.input(|i| i.modifiers.shift)))
                                     || (drag.sound_part && over == Some(tracks::Track::A1))
-                                    || (!drag.video && drag.from < 0 && over == Some(tracks::Track::A1)));
+                                    // A sound clip dropped on Main audio stays a connected clip: joining
+                                    // the main track would split V1. Shift joins it on purpose.
+                                    || (!drag.video && drag.from < 0 && over == Some(tracks::Track::A1) && ui.input(|i| i.modifiers.shift)));
                             let to_main = onto_main.then(|| insert_spot(pos.x).0);
                             if let Some(d) = &mut self.tracks.drag {
                                 d.target_time = target_time;
@@ -2200,6 +2204,8 @@ impl App {
                     if ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                         self.skim_paused_for_step = false;
                     }
+                    // Off unless chosen in Preferences, as in Resolve: each skim is a
+                    // seek, and seeking on every pointer move made big projects stutter.
                     let can_skim = !self.skim_paused_for_step
                         && !self.player.is_playing()
                         && self.trim_drag.is_none()
@@ -2213,15 +2219,21 @@ impl App {
                             .and_then(|pos| {
                                 conn_rects
                                     .iter()
+                                    .rev()
                                     .find(|(_, r, ..)| r.contains(pos))
-                                    .map(|(_, r, ..)| (pos, *r))
+                                    .map(|(id, r, ..)| (*id, pos, *r))
                                     .or_else(|| {
                                         story_rects
                                             .iter()
                                             .find(|(_, r)| r.contains(pos))
-                                            .map(|(_, r)| (pos, *r))
+                                            .map(|(id, r)| (*id, pos, *r))
                                     })
                             })
+                            // As in Resolve: the viewer skims only the selected clip
+                            // (or every clip, if chosen in Preferences). Each skim is a
+                            // seek, and seeking on every pointer move made editing lag.
+                            .filter(|(id, ..)| self.x.settings.skim || self.selected == Some(*id) || self.tracks.multi.contains(id))
+                            .map(|(_, pos, r)| (pos, r))
                     } else {
                         None
                     };

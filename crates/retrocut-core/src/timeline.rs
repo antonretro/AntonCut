@@ -732,18 +732,23 @@ impl Timeline {
     /// row they are on. Clips that let the one below show through (keyed,
     /// faded or shrunk) will look different afterwards: this goes by time only.
     pub fn bake_to_one_row(&mut self, ids: &[ClipId]) -> Result<(usize, i32), EditError> {
+        // Pictures, or else sound: the rows below the main track work the same,
+        // the row nearer the main track (drawn higher) covering the one below.
+        let pictures = self.connected.iter().filter(|c| ids.contains(&c.id) && is_picture_lane(c.lane)).count();
+        let sound = pictures < 2;
         // (id, lane, start, end), top row first.
         let mut stack: Vec<(ClipId, i32, Time, Time)> = self
             .connected
             .iter()
-            .filter(|c| ids.contains(&c.id) && is_picture_lane(c.lane))
+            .filter(|c| ids.contains(&c.id) && if sound { c.lane < 0 && c.lane > BG_LANE_BASE } else { is_picture_lane(c.lane) })
             .filter_map(|c| self.connected_start(c).map(|s| (c.id, c.lane, s, s + c.duration)))
             .collect();
         if stack.len() < 2 {
             return Err(EditError::NothingThere);
         }
         stack.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
-        let row = stack.iter().map(|c| c.1).min().unwrap_or(0);
+        // Pictures end on the lowest row used; sound on the highest (nearest the main track).
+        let row = if sound { stack.iter().map(|c| c.1).max() } else { stack.iter().map(|c| c.1).min() }.unwrap_or(0);
         let mut covered: Vec<(i32, Time, Time)> = Vec::new();
         let mut kept: Vec<ClipId> = Vec::new();
         for &(id, lane, start, end) in &stack {
@@ -1743,6 +1748,27 @@ mod tests {
         assert_eq!(t.connected.iter().find(|c| c.media == 8 && c.source_in > Time::ZERO).unwrap().source_in, s(5.0));
         // One clip alone is nothing to bake.
         assert_eq!(t.bake_to_one_row(&[top]), Err(EditError::NothingThere));
+    }
+
+    #[test]
+    fn baking_sound_keeps_the_upper_row_and_cuts_the_voice_underneath() {
+        let (mut t, a, _b, _c) = three();
+        // A 6 s voice on A3 and a 2 s retake over it on A2, 1 s in.
+        let under = t.connect(a, s(0.0), 8, "voice", s(0.0), s(6.0), -2).unwrap();
+        let over = t.connect(a, s(1.0), 9, "retake", s(0.0), s(2.0), -1).unwrap();
+        let (count, row) = t.bake_to_one_row(&[under, over]).unwrap();
+        assert_eq!((count, row), (3, -1));
+        let mut spans: Vec<(f64, f64, MediaId)> = t
+            .connected
+            .iter()
+            .map(|c| {
+                let st = t.connected_start(c).unwrap();
+                assert_eq!(c.lane, -1);
+                (st.secs(), (st + c.duration).secs(), c.media)
+            })
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        assert_eq!(spans, vec![(0.0, 1.0, 8), (1.0, 3.0, 9), (3.0, 6.0, 8)]);
     }
 
     #[test]

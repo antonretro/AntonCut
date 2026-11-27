@@ -58,7 +58,7 @@ pub const JOIN_GAP: f64 = 0.15;
 
 /// Lays out one section's takes. `peaks` is the recording's loudness,
 /// `rate` values a second (see `thumbs::WAVE_RATE`); `words` its words.
-pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64) -> Vec<Piece> {
+pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64, lead_in: f64) -> Vec<Piece> {
     let level = |t: f64| -> f32 {
         let i = (t * rate).round().max(0.0) as usize;
         let (a, b) = (i.saturating_sub(1), (i + 2).min(peaks.len()));
@@ -82,7 +82,7 @@ pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64) -> Vec
     let prev_end = |t: f64| words.iter().map(|w| w.1).filter(|e| *e <= t + 1e-3).fold(0.0, f64::max);
     let next_start = |t: f64| words.iter().map(|w| w.0).filter(|s| *s >= t - 1e-3).fold(f64::MAX, f64::min);
     let mut out = Vec::new();
-    let (mut at, mut last_src) = (LEAD_IN, -1.0_f64);
+    let (mut at, mut last_src) = (lead_in.max(0.0), -1.0_f64);
     for (i, take) in takes.iter().enumerate() {
         if take.to <= take.from {
             continue;
@@ -137,7 +137,7 @@ mod tests {
             }
         }
         let takes = [Take { from: 1.0, to: 1.5, join: false }, Take { from: 5.0, to: 5.4, join: false }];
-        let p = lay_out(&takes, &w, &peaks, 50.0);
+        let p = lay_out(&takes, &w, &peaks, 50.0, LEAD_IN);
         assert_eq!(p.len(), 2);
         // Never inside a word: the cut points are quiet.
         for piece in &p {

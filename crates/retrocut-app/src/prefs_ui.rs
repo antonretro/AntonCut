@@ -161,6 +161,11 @@ impl App {
         if let Some(now) = crate::GPU_IN_USE.get() {
             ui.label(egui::RichText::new(format!("In use now: {now}")).small().color(DIM));
         }
+        heading(ui, "Skimming");
+        if ui.checkbox(&mut self.x.settings.skim, "Skim every clip, not just the selected one").on_hover_text("Off (as in Resolve): hovering shows frames in the viewer only over the selected clip, which keeps editing smooth in big projects. On: any clip under the mouse").changed() {
+            self.x.settings.save();
+            self.skim = None;
+        }
         heading(ui, "Viewer Scale");
         ui.horizontal(|ui| {
             for (label, sc) in [

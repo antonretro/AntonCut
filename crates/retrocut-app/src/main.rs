@@ -92,6 +92,7 @@ mod theme;
 mod toasts;
 mod tracks;
 mod windowless;
+mod perf_probe;
 
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use retrocut_core::{ClipId, EditError, Format, History, MediaId, MediaItem, Project, Time, Timeline};

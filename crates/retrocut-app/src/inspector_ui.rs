@@ -347,6 +347,21 @@ impl App {
         }
     }
 
+    /// The words a clip says, from its recording's transcript, if it has one.
+    fn clip_says(&self, id: ClipId) -> Option<String> {
+        let tl = &self.project.timeline;
+        let (media, from, len) = tl
+            .connected
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| (c.media, c.source_in, c.duration))
+            .or_else(|| tl.clips.iter().find(|c| c.id == id).map(|c| (c.media, c.source_in, c.duration)))?;
+        let words = self.project.transcripts.get(&media)?;
+        let to = from + len;
+        let said: Vec<&str> = words.iter().filter(|w| w.start >= from && w.start < to).map(|w| w.text.trim()).collect();
+        (!said.is_empty()).then(|| said.join(" "))
+    }
+
     pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(sel) = self.inspected() else {
             ui.add_space(64.0);
@@ -375,6 +390,14 @@ impl App {
                     ui.set_max_width((ui.available_width() - 88.0).max(80.0));
                     ui.add(egui::Label::new(egui::RichText::new(&name).font(crate::theme::title_font()).color(TEXT)).truncate());
                     ui.label(egui::RichText::new(kind.name()).color(DIM).small());
+                    // What a transcribed clip says (its part of the recording).
+                    if let Selected::Clip(id) = sel {
+                        if let Some(said) = self.clip_says(id) {
+                            let short: String = if said.chars().count() > 110 { said.chars().take(110).collect::<String>() + "…" } else { said.clone() };
+                            ui.add(egui::Label::new(egui::RichText::new(format!("“{short}”")).italics().color(TEXT).small()).wrap())
+                                .on_hover_text(said);
+                        }
+                    }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if close_button(ui).on_hover_text("Close (clears the selection)").clicked() {
