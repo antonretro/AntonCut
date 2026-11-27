@@ -218,6 +218,13 @@ struct Update {
     result: Option<Result<(), String>>,
 }
 
+/// The version the update check compares with: this build's, unless
+/// `ANTONCUT_PRETEND_VERSION` is set, which is for trying Update now against
+/// a real release.
+fn running_version() -> String {
+    std::env::var("ANTONCUT_PRETEND_VERSION").ok().filter(|v| numbers(v).is_some()).unwrap_or_else(|| VERSION.to_string())
+}
+
 /// This program's file, when AntonCut can update it in place.
 fn own_exe() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok().filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("AntonCut.exe")))
@@ -341,7 +348,7 @@ fn check(pre: bool) -> Receiver<Option<Release>> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let found = cmd.output().ok().and_then(|out| pick(&String::from_utf8_lossy(&out.stdout), VERSION, pre));
+        let found = cmd.output().ok().and_then(|out| pick(&String::from_utf8_lossy(&out.stdout), &running_version(), pre));
         tx.send(found).ok();
     });
     rx
@@ -415,7 +422,7 @@ impl App {
         egui::Window::new("A new version is out").open(&mut keep).collapsible(false).resizable(false).default_width(420.0).anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0)).show(ctx, |ui| {
             let title = if release.name.is_empty() { release.version.clone() } else { release.name.clone() };
             ui.label(egui::RichText::new(title).strong().color(accent()));
-            ui.label(egui::RichText::new(format!("You have version {VERSION}.")).color(DIM));
+            ui.label(egui::RichText::new(format!("You have version {}.", running_version())).color(DIM));
             if !release.notes.is_empty() {
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(&release.notes).color(TEXT)).wrap());
