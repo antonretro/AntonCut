@@ -144,6 +144,23 @@ impl App {
                 self.rev += 1;
             }
         }
+        heading(ui, "Graphics");
+        ui.label(egui::RichText::new("How AntonCut talks to your graphics card. Changes take effect next time you open AntonCut.").small().color(DIM));
+        for (idx, label, tip) in [
+            (0u8, "Automatic (recommended)", "Vulkan if your graphics card has it, otherwise DirectX 12"),
+            (1u8, "Vulkan", "Fast, and copes with big projects with lots of thumbnails"),
+            (2u8, "DirectX 12", "Try this if the picture looks wrong or AntonCut won't start with Vulkan. Very big projects can run out of graphics memory"),
+        ] {
+            let on = self.x.settings.graphics == idx;
+            if ui.radio(on, label).on_hover_text(tip).clicked() && !on {
+                self.x.settings.graphics = idx;
+                self.x.settings.save();
+                self.status = "Graphics change saved: close and reopen AntonCut to use it.".into();
+            }
+        }
+        if let Some(now) = crate::GPU_IN_USE.get() {
+            ui.label(egui::RichText::new(format!("In use now: {now}")).small().color(DIM));
+        }
         heading(ui, "Viewer Scale");
         ui.horizontal(|ui| {
             for (label, sc) in [

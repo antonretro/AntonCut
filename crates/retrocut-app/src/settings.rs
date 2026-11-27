@@ -58,6 +58,9 @@ pub struct Settings {
     /// measured on. Times scripts in projects you haven't recorded for yet.
     pub speaking_pace: Option<f32>,
     pub pace_words: u32,
+    /// Graphics API, read at start-up: 0 Automatic (Vulkan if there is a
+    /// Vulkan card, else DirectX 12), 1 Vulkan, 2 DirectX 12.
+    pub graphics: u8,
     /// The accent colour picked in Preferences; `None` is Anton Retro red.
     pub accent: Option<[u8; 3]>,
     /// The folder the last video was exported to; the Ship page starts there.

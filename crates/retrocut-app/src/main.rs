@@ -514,7 +514,7 @@ fn main() -> eframe::Result {
             .with_app_id("AntonCut"),
         persist_window: true,
         renderer: eframe::Renderer::Wgpu,
-        wgpu_options: gpu_setup(),
+        wgpu_options: gpu_setup(settings::Settings::load().graphics),
         ..Default::default()
     };
     eframe::run_native(
@@ -533,6 +533,7 @@ fn main() -> eframe::Result {
             app.apply_args(args, &cc.egui_ctx);
             app.listen_for_windows(&cc.egui_ctx);
             if let Some(rs) = &cc.wgpu_render_state {
+                let _ = GPU_IN_USE.set(gpu_name(&rs.adapter.get_info()));
                 app.lk.live.ready = gpu_grade::install(rs);
             }
             Ok(Box::new(app))
@@ -546,10 +547,31 @@ fn main() -> eframe::Result {
 /// ("Not enough memory left" at texture 2048). DirectX 12 stays as the
 /// fallback for machines without a Vulkan card. `WGPU_BACKEND` overrides. A discrete card beats a built-in
 /// or virtual one either way.
-fn gpu_setup() -> eframe::egui_wgpu::WgpuConfiguration {
+/// The graphics API and card the window is drawn with, for Preferences.
+pub(crate) static GPU_IN_USE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn gpu_name(i: &eframe::egui_wgpu::wgpu::AdapterInfo) -> String {
+    use eframe::egui_wgpu::wgpu::Backend;
+    let api = match i.backend {
+        Backend::Vulkan => "Vulkan",
+        Backend::Dx12 => "DirectX 12",
+        Backend::Gl => "OpenGL",
+        _ => "Other",
+    };
+    format!("{api} on {}", i.name)
+}
+
+/// `choice` is Preferences → Graphics (`Settings::graphics`).
+fn gpu_setup(choice: u8) -> eframe::egui_wgpu::WgpuConfiguration {
     use eframe::egui_wgpu::{wgpu, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
     let mut new = WgpuSetupCreateNew::default();
-    if wgpu::Backends::from_env().is_none() {
+    if wgpu::Backends::from_env().is_some() {
+        // Set by hand for testing: leave it.
+    } else if choice == 1 {
+        new.instance_descriptor.backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12;
+    } else if choice == 2 {
+        new.instance_descriptor.backends = wgpu::Backends::DX12;
+    } else {
         // With both asked for, wgpu lists only the DirectX 12 adapters here,
         // so look for a real Vulkan card on its own first.
         let probe = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() });
