@@ -79,6 +79,12 @@ pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64, lead_i
         }
         at
     };
+    // Quiet means well under speech level: a tenth of the typical loud moment.
+    let quiet = {
+        let mut loud: Vec<f32> = peaks.iter().copied().filter(|v| *v > 0.02).collect();
+        loud.sort_by(f32::total_cmp);
+        loud.get(loud.len() / 2).copied().unwrap_or(0.1) * 0.1
+    };
     let prev_end = |t: f64| words.iter().map(|w| w.1).filter(|e| *e <= t + 1e-3).fold(0.0, f64::max);
     let next_start = |t: f64| words.iter().map(|w| w.0).filter(|s| *s >= t - 1e-3).fold(f64::MAX, f64::min);
     let mut out = Vec::new();
@@ -88,9 +94,21 @@ pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64, lead_i
             continue;
         }
         let lo = prev_end(take.from).max(take.from - 0.35).max(last_src + 0.01).max(0.0);
-        let a = quietest(lo.min(take.from), take.from + 0.02, true);
-        let hi = next_start(take.to + 0.01).min(take.to + 0.35);
-        let b = quietest(take.to - 0.05, hi.max(take.to - 0.05), false);
+        // Back from the first word while there is still sound (a soft start).
+        let mut a0 = take.from;
+        while a0 - 0.01 > lo && level(a0 - 0.01) > quiet {
+            a0 -= 0.01;
+        }
+        let a = quietest(lo.min(a0), a0 + 0.02, true);
+        // On from the last word until the sound has really died away: the
+        // transcript often ends a word early, and a sentence's last word
+        // trails off. Never into the next word.
+        let hi = (next_start(take.to + 0.01) - 0.02).min(take.to + 0.8).max(take.to);
+        let mut b0 = take.to;
+        while b0 + 0.01 < hi && level(b0) > quiet {
+            b0 += 0.01;
+        }
+        let b = quietest(b0, (b0 + 0.12).min(hi).max(b0), false);
         if b <= a {
             continue;
         }
@@ -104,6 +122,43 @@ pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64, lead_i
     out
 }
 
+/// Even breaths: where a voice piece (`from`..`to` in the recording) should
+/// start and end so the sound has `before` seconds of quiet ahead of it and
+/// `after` behind it, never cutting a sound that is still fading. `room` is
+/// how far it may grow each way (up to the clips next to it on its row).
+pub fn even_cut(from: f64, to: f64, peaks: &[f32], rate: f64, room: (f64, f64), before: f64, after: f64) -> (f64, f64) {
+    let level = |t: f64| -> f32 {
+        let i = (t * rate).round().max(0.0) as usize;
+        peaks.get(i.saturating_sub(1)..(i + 2).min(peaks.len())).map_or(0.0, |s| s.iter().copied().fold(0.0, f32::max))
+    };
+    let quiet = {
+        let mut loud: Vec<f32> = peaks.iter().copied().filter(|v| *v > 0.02).collect();
+        loud.sort_by(f32::total_cmp);
+        loud.get(loud.len() / 2).copied().unwrap_or(0.1) * 0.1
+    };
+    let (lo, hi) = ((from - room.0).max(0.0), to + room.1);
+    // The sound inside the piece: first and last loud moments.
+    let mut t = from;
+    while t < to && level(t) <= quiet {
+        t += 0.01;
+    }
+    if t >= to {
+        return (from, to); // silence only: leave it
+    }
+    let mut start = t;
+    while start - 0.01 > lo && level(start - 0.01) > quiet {
+        start -= 0.01; // a sound already going at the cut: take it in
+    }
+    let mut end = to;
+    while end - 0.01 > start && level(end - 0.01) <= quiet {
+        end -= 0.01;
+    }
+    while end + 0.01 < hi && level(end) > quiet {
+        end += 0.01; // still fading past the cut: keep it
+    }
+    ((start - before).max(lo), (end + after).min(hi))
+}
+
 /// Where a section's voice ends, in seconds after the section starts.
 pub fn end_of(pieces: &[Piece]) -> f64 {
     pieces.last().map_or(0.0, |p| p.at + p.duration)
@@ -115,6 +170,34 @@ mod tests {
 
     fn heard(spec: &[(f64, f64, &str)]) -> Vec<Heard> {
         spec.iter().map(|(s, e, t)| (*s, *e, t.to_string())).collect()
+    }
+
+    #[test]
+    fn a_word_that_trails_off_past_its_transcript_end_is_not_cut() {
+        // The transcript says the word ends at 1.5 s, but it is heard until 1.8 s.
+        let w = heard(&[(1.0, 1.5, "end."), (3.0, 3.5, "Next")]);
+        let mut peaks = vec![0.0_f32; 250];
+        for i in 50..90 {
+            peaks[i] = 0.6; // 1.0 s .. 1.8 s
+        }
+        for i in 150..175 {
+            peaks[i] = 0.6;
+        }
+        let p = lay_out(&[Take { from: 1.0, to: 1.5, join: false }], &w, &peaks, 50.0, LEAD_IN);
+        let end = p[0].source_in + p[0].duration;
+        assert!(end >= 1.8 && end < 3.0, "ends at {end}");
+    }
+
+    #[test]
+    fn even_cuts_give_the_same_breath_and_keep_a_fading_end() {
+        let mut peaks = vec![0.0_f32; 300];
+        for i in 100..180 {
+            peaks[i] = 0.6; // sound 2.0 s .. 3.6 s
+        }
+        // A piece cut tight at the front and early at the end, with room around it.
+        let (a, b) = even_cut(1.0, 3.2, &peaks, 50.0, (1.0, 1.0), 0.1, 0.15);
+        assert!((a - 1.9).abs() < 0.03, "start {a}");
+        assert!((b - 3.75).abs() < 0.03, "end {b}");
     }
 
     #[test]

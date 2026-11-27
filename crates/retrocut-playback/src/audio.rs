@@ -143,6 +143,10 @@ pub struct Mixer {
     segs: Vec<AudioSeg>,
     spans: Vec<(i64, i64)>,
     readers: Vec<Option<AudioReader>>,
+    /// Readers of clips that have ended, kept for a later clip of the same
+    /// recording (a voiceover cut into many pieces plays without a stall at
+    /// every piece).
+    spare: Vec<AudioReader>,
     failed: Vec<bool>,
     rate: u32,
     master: f32,
@@ -175,6 +179,7 @@ impl Mixer {
         Mixer {
             spans: segs.iter().map(|s| (frames(s.start), frames(s.end))).collect(),
             readers: segs.iter().map(|_| None).collect(),
+            spare: Vec::new(),
             failed: vec![false; segs.len()],
             segs,
             rate,
@@ -202,6 +207,19 @@ impl Mixer {
             }
             if self.readers[i].is_none() {
                 let at = seg.source_in + Time::from_secs((a - s) as f64 / rate as f64);
+                // A reader of the same recording a little way back carries on.
+                let near = self.spare.iter().position(|r| {
+                    r.path == seg.path && r.effects.as_deref() == seg.effects.as_deref() && r.position() <= at && (at - r.position()).secs() < 20.0
+                });
+                if let Some(k) = near {
+                    let mut r = self.spare.swap_remove(k);
+                    if r.skip_to(at) {
+                        self.readers[i] = Some(r);
+                    }
+                }
+            }
+            if self.readers[i].is_none() {
+                let at = seg.source_in + Time::from_secs((a - s) as f64 / rate as f64);
                 match AudioReader::open(&seg.path, at, rate, seg.effects.as_deref()) {
                     Ok(r) => self.readers[i] = Some(r),
                     Err(_) => self.failed[i] = true,
@@ -214,7 +232,13 @@ impl Mixer {
                 r.add_into(&mut dst[(a - p) as usize * 2..(b - p) as usize * 2], |k| seg.gain(at(k)));
             }
             if b == e {
-                self.readers[i] = None; // segment over: stop its ffmpeg
+                // Segment over: keep its reader for a later piece of the same file.
+                if let Some(r) = self.readers[i].take() {
+                    self.spare.push(r);
+                    if self.spare.len() > 6 {
+                        self.spare.remove(0); // stops the oldest ffmpeg
+                    }
+                }
             }
         }
         for k in 0..n {

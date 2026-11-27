@@ -816,6 +816,13 @@ pub(crate) struct AudioReader {
     out: ChildStdout,
     done: bool,
     bytes: Vec<u8>,
+    /// What it reads, so a finished clip's reader can carry on into the next
+    /// clip of the same recording instead of starting ffmpeg again.
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) effects: Option<String>,
+    rate: u32,
+    start: Time,
+    frames: i64,
 }
 
 impl AudioReader {
@@ -833,7 +840,44 @@ impl AudioReader {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut proc = Proc(cmd.spawn()?);
         let out = proc.0.stdout.take().expect("stdout is piped");
-        Ok(AudioReader { _proc: proc, out, done: false, bytes: Vec::new() })
+        Ok(AudioReader {
+            _proc: proc,
+            out,
+            done: false,
+            bytes: Vec::new(),
+            path: path.to_path_buf(),
+            effects: effects.map(str::to_string),
+            rate,
+            start: source_time.max(Time::ZERO),
+            frames: 0,
+        })
+    }
+
+    /// Where in the file the next sample comes from.
+    pub fn position(&self) -> Time {
+        self.start + Time::from_secs(self.frames as f64 / self.rate as f64)
+    }
+
+    /// Reads on to `to` in the file, throwing the sound away: much quicker
+    /// than starting ffmpeg again for a short way ahead. False if it can't.
+    pub fn skip_to(&mut self, to: Time) -> bool {
+        let want = ((to - self.position()).secs() * self.rate as f64).round() as i64;
+        if want < 0 || self.done {
+            return false;
+        }
+        let mut left = want as usize * 8;
+        let mut buf = [0u8; 32768];
+        while left > 0 {
+            match self.out.read(&mut buf[..left.min(32768)]) {
+                Ok(0) | Err(_) => {
+                    self.done = true;
+                    return false;
+                }
+                Ok(n) => left -= n,
+            }
+        }
+        self.frames += want;
+        true
     }
 
     /// Adds the next samples into `dst` (interleaved stereo), each stereo
@@ -854,6 +898,7 @@ impl AudioReader {
                 Ok(n) => got += n,
             }
         }
+        self.frames += (got / 8) as i64;
         for (i, (d, b)) in dst.iter_mut().zip(self.bytes[..got - got % 4].chunks_exact(4)).enumerate() {
             *d += f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * gain(i / 2);
         }

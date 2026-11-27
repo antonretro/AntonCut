@@ -59,6 +59,7 @@ pub(crate) enum Cmd {
     ThreeShorts,
     Sponsors,
     CloseGaps,
+    EvenVoice,
     Record,
     Preferences,
     WhatsNew,
@@ -113,6 +114,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     c("Make 3 Shorts from this video", "", "vertical 9:16 reels tiktok clips drafts", Cmd::ThreeShorts),
     c("Sponsor block…", "", "sponsored ad read logo lower third chapter saved", Cmd::Sponsors),
     c("Close tiny gaps", "", "gap space snap tidy close up off slightly misplaced", Cmd::CloseGaps),
+    c("Even out voice cuts", "", "voice cut breath even tidy clipped cut off word ending trim handles", Cmd::EvenVoice),
     c("New project", "", "start", Cmd::NewProject),
     c("Open…", "Ctrl+O", "open project file", Cmd::Open),
     c("Open DaVinci Resolve project…", "", "import", Cmd::OpenResolve),
@@ -467,6 +469,7 @@ impl App {
             Cmd::Thumbnail => self.open_thumbnail(),
             Cmd::ThreeShorts => self.make_three_shorts(),
             Cmd::Sponsors => self.open_sponsors(),
+            Cmd::EvenVoice => self.even_voice_cuts(),
             Cmd::CloseGaps => {
                 let mut n = 0;
                 self.edit("Closed tiny gaps", |t| {

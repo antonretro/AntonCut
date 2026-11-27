@@ -233,6 +233,53 @@ impl App {
         .unwrap_or(0)
     }
 
+    /// Gives every selected voice clip (or every sound-only clip, with none
+    /// selected) the same short breath before and after its sound, and keeps a
+    /// word that was cut while still fading. Never grows into the clip next to
+    /// it on its row. One undo step.
+    pub(crate) fn even_voice_cuts(&mut self) {
+        let picked: Vec<u64> = if self.tracks.multi.is_empty() { self.selected.into_iter().collect() } else { self.tracks.multi.clone() };
+        let tl = &self.project.timeline;
+        let mut jobs = Vec::new();
+        for c in tl.connected.iter().filter(|c| c.lane < 0 && (picked.is_empty() || picked.contains(&c.id))) {
+            let Some(m) = self.project.media(c.media).filter(|m| m.has_audio && !m.has_video) else { continue };
+            let Some(start) = tl.connected_start(c) else { continue };
+            let end = start + c.duration;
+            // Room up to the neighbours on the same row.
+            let before = tl.connected.iter().filter(|o| o.id != c.id && o.lane == c.lane).filter_map(|o| tl.connected_start(o).map(|s| s + o.duration)).filter(|e| *e <= start).max();
+            let after = tl.connected.iter().filter(|o| o.id != c.id && o.lane == c.lane).filter_map(|o| tl.connected_start(o)).filter(|s| *s >= end).min();
+            let room = (before.map_or(0.5, |b| (start - b).secs()).min(0.5), after.map_or(0.5, |a| (a - end).secs()).min(0.8));
+            jobs.push((c.id, m.path.clone(), Self::media_len(m), c.source_in.secs(), (c.source_in + c.duration).secs(), room));
+        }
+        let mut changed = 0;
+        let mut plan = Vec::new();
+        for (id, path, len, from, to, room) in jobs {
+            let Some(peaks) = retrocut_media::thumbs::cached_waveform(&path) else { continue };
+            let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+            let (a, b) = crate::voice_takes::even_cut(from, to, &peaks, rate, room, 0.1, 0.15);
+            if (a - from).abs() > 0.015 || (b - to).abs() > 0.015 {
+                plan.push((id, len, a - from, b - to));
+            }
+        }
+        if plan.is_empty() {
+            self.status = "The voice cuts are already even.".into();
+            return;
+        }
+        self.edit("Evened out voice cuts", |t| {
+            for &(id, len, d_start, d_end) in &plan {
+                if d_end.abs() > 0.015 {
+                    t.trim_connected_end(id, retrocut_core::Time::from_secs(d_end), len)?;
+                }
+                if d_start.abs() > 0.015 {
+                    t.trim_connected_start_ext(id, retrocut_core::Time::from_secs(d_start), len)?;
+                }
+                changed += 1;
+            }
+            Ok(())
+        });
+        self.status = format!("Evened out {changed} voice cut{}: a short breath before and after each, no word cut off. Undo puts them back.", if changed == 1 { "" } else { "s" });
+    }
+
     pub(crate) fn take_picker(&mut self, ui: &mut egui::Ui) {
         let have_words = !self.project.transcripts.is_empty();
         ui.horizontal(|ui| {
@@ -240,6 +287,9 @@ impl App {
                 .on_hover_text("Picking the best takes needs an AI that understands sentences and rewordings. Connect Claude or ChatGPT to AntonCut's AI tools and ask it to \"pick my takes\": it reads the recording, keeps the last full version of each line, and lays it out here as one undo step.");
             if ui.add_enabled(have_words, egui::Button::new(egui::RichText::new("Open Voice Editor").strong())).on_hover_text("Work on one recording by ear: see its waveform and words, drag where each cut goes, play the result, then apply").clicked() {
                 self.open_voice_editor(None);
+            }
+            if ui.button("Even out voice cuts").on_hover_text("Every selected voice clip (or all of them) gets the same short breath before and after its sound, and a word cut while still fading is kept. Never runs into the next clip").clicked() {
+                self.even_voice_cuts();
             }
             if ui.add_enabled(have_words, egui::Button::new("Tighten pauses")).on_hover_text("Shortens pauses longer than about a second to half a second, so it still breathes. Only where the sound is really silent").clicked() {
                 self.tighten_pauses();
