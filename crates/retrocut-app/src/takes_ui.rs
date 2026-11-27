@@ -248,7 +248,13 @@ impl App {
             // Room up to the neighbours on the same row.
             let before = tl.connected.iter().filter(|o| o.id != c.id && o.lane == c.lane).filter_map(|o| tl.connected_start(o).map(|s| s + o.duration)).filter(|e| *e <= start).max();
             let after = tl.connected.iter().filter(|o| o.id != c.id && o.lane == c.lane).filter_map(|o| tl.connected_start(o)).filter(|s| *s >= end).min();
-            let room = (before.map_or(0.5, |b| (start - b).secs()).min(0.5), after.map_or(0.5, |a| (a - end).secs()).min(0.8));
+            // Grow only into the gap beyond a 0.35 s breath: the pause between
+            // two pieces is kept, never swallowed.
+            const BREATH: f64 = 0.35;
+            let room = (
+                before.map_or(0.5, |b| ((start - b).secs() - BREATH).max(0.0)).min(0.5),
+                after.map_or(0.5, |a| ((a - end).secs() - BREATH).max(0.0)).min(0.8),
+            );
             jobs.push((c.id, m.path.clone(), Self::media_len(m), c.source_in.secs(), (c.source_in + c.duration).secs(), room));
         }
         let mut changed = 0;

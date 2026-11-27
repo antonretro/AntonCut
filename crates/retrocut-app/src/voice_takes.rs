@@ -96,7 +96,8 @@ pub fn lay_out(takes: &[Take], words: &[Heard], peaks: &[f32], rate: f64, lead_i
         let lo = prev_end(take.from).max(take.from - 0.35).max(last_src + 0.01).max(0.0);
         // Back from the first word while there is still sound (a soft start).
         let mut a0 = take.from;
-        while a0 - 0.01 > lo && level(a0 - 0.01) > quiet {
+        // Only a little: further back is usually a mumble or a false start.
+        while a0 - 0.01 > lo.max(take.from - 0.15) && level(a0 - 0.01) > quiet {
             a0 -= 0.01;
         }
         let a = quietest(lo.min(a0), a0 + 0.02, true);
