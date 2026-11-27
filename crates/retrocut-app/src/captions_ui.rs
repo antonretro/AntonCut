@@ -108,6 +108,10 @@ pub struct State {
     progress: String,
     clip_dialog: Option<MediaId>,
     part: f32,
+    /// When Make captions started, and how far it is over all files (0 to 1),
+    /// for the time-left estimate.
+    run_started: Option<std::time::Instant>,
+    overall: f32,
     note: Option<String>,
     /// The line being retyped: its number and the text so far.
     editing: Option<(usize, String)>,
@@ -851,7 +855,7 @@ impl App {
             }
             if running {
                 ui.label(&self.c.progress);
-                ui.add(egui::ProgressBar::new(self.c.part).show_percentage());
+                ui.add(egui::ProgressBar::new(self.c.overall).text(self.time_left_text()));
                 if ui.button("Cancel").clicked() {
                     self.c.cancel.store(true, Relaxed);
                 }
@@ -879,6 +883,17 @@ impl App {
         self.c = State::default();
     }
 
+    /// "42%  ·  about 3 min left", once there is enough to go on.
+    fn time_left_text(&self) -> String {
+        let pct = (self.c.overall * 100.0).round();
+        let Some(started) = self.c.run_started else { return format!("{pct:.0}%") };
+        let spent = started.elapsed().as_secs_f32();
+        match time_left(spent, self.c.overall) {
+            Some(left) => format!("{pct:.0}%  ·  {left}"),
+            None => format!("{pct:.0}%  ·  working out how long…"),
+        }
+    }
+
     fn transcribe_sources(&mut self, ctx: &egui::Context, jobs: Vec<(MediaId, PathBuf, String, bool)>) {
         if self.c.rx.is_some() {
             return;
@@ -892,6 +907,8 @@ impl App {
         self.c.rx = Some(rx);
         self.c.note = None;
         self.c.part = 0.0;
+        self.c.overall = 0.0;
+        self.c.run_started = Some(std::time::Instant::now());
         self.c.progress = "Starting speech to text…".into();
         let (cancel, ctx) = (self.c.cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -934,6 +951,7 @@ impl App {
                     Msg::Progress { name, file, of, part } => {
                         self.c.progress = format!("Listening to {name}  ({} of {of})", file + 1);
                         self.c.part = part;
+                        self.c.overall = ((file as f32 + part) / of.max(1) as f32).clamp(0.0, 1.0);
                     }
                     Msg::Words(id, heard) => {
                         let words = heard.into_iter().map(|(text, s, e)| Word { text, start: Time::from_secs(s), end: Time::from_secs(e) }).collect();
@@ -1040,7 +1058,7 @@ impl App {
                 }
                 ui.label(&self.c.progress);
             });
-            ui.add(egui::ProgressBar::new(self.c.part).show_percentage());
+            ui.add(egui::ProgressBar::new(self.c.overall).text(self.time_left_text()));
             if ui.button("Cancel").clicked() {
                 self.c.cancel.store(true, Relaxed);
             }
@@ -1375,4 +1393,33 @@ pub(crate) fn outline_offsets(radius: f32) -> Vec<Vec2> {
         }
     }
     out
+}
+
+/// How long is left, in words, from the seconds spent so far and the share
+/// done. `None` until there is enough to guess from (5 s and 2%).
+fn time_left(spent: f32, done: f32) -> Option<String> {
+    if spent < 5.0 || done < 0.02 {
+        return None;
+    }
+    let left = (spent / done * (1.0 - done)).max(0.0);
+    Some(if left < 10.0 {
+        "almost done".to_string()
+    } else if left < 60.0 {
+        format!("about {} s left", (left / 5.0).round() * 5.0)
+    } else {
+        format!("about {} min left", (left / 60.0).round().max(1.0))
+    })
+}
+
+#[cfg(test)]
+mod time_left_tests {
+    #[test]
+    fn time_left_reads_naturally() {
+        assert_eq!(super::time_left(2.0, 0.5), None);
+        assert_eq!(super::time_left(60.0, 0.01), None);
+        assert_eq!(super::time_left(60.0, 0.5).as_deref(), Some("about 1 min left"));
+        assert_eq!(super::time_left(30.0, 0.5).as_deref(), Some("about 30 s left"));
+        assert_eq!(super::time_left(60.0, 0.1).as_deref(), Some("about 9 min left"));
+        assert_eq!(super::time_left(100.0, 0.99).as_deref(), Some("almost done"));
+    }
 }
