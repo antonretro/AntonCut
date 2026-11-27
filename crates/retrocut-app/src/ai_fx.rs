@@ -649,6 +649,9 @@ pub(crate) struct AiFx {
     pub name: Option<(String, Instant)>,
     /// What it is working on, while a tool runs.
     pub busy: Option<(String, Instant)>,
+    /// When "Let me edit" was pressed: a job that started before then no
+    /// longer holds the window.
+    pub let_me_edit: Option<Instant>,
     queue: VecDeque<Anim>,
     cursor: Option<Pos2>,
     trail: VecDeque<(Pos2, Instant)>,
@@ -939,7 +942,42 @@ fn place(spots: &Spots, target: &Target) -> Option<Rect> {
 
 impl App {
     /// Every frame: draw the AI's changes over the editor.
+    /// While the AI changes the project, a note says what it is doing and holds
+    /// off editing, so nothing done by hand at the same moment is lost. Reads
+    /// and quick jobs don't show it. "Let me edit" lets go: the AI's change is
+    /// then refused (the project changed under it) and nothing is overwritten.
+    fn ai_editing_note(&mut self, ctx: &egui::Context) {
+        let ai = &self.inst.ai;
+        let Some((label, at)) = ai.busy.clone() else { return };
+        let reading = ["Reading", "Looking", "Checking"].iter().any(|w| label.starts_with(w));
+        let stale = at.elapsed() > Duration::from_secs(120) || ai.let_me_edit.is_some_and(|t| t >= at);
+        if reading || stale || at.elapsed() < Duration::from_millis(400) {
+            if !stale && !reading {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        }
+        let who = ai.connected().unwrap_or("The AI").to_string();
+        let modal = egui::Modal::new(egui::Id::new("ai-is-editing")).backdrop_color(Color32::from_black_alpha(90)).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new(format!("{who} is editing")).strong().color(Color32::WHITE));
+            });
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(&label).color(TEXT));
+            ui.label(egui::RichText::new(format!("{:.0} s. Editing is paused so nothing you do gets overwritten; it lands as one Undo step.", at.elapsed().as_secs_f32())).small().color(DIM));
+            ui.add_space(6.0);
+            ui.button("Let me edit").on_hover_text("Stop waiting. If you change something now, the AI's change is refused instead of overwriting yours").clicked()
+        });
+        if modal.inner {
+            self.inst.ai.let_me_edit = Some(Instant::now());
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
     pub(crate) fn ai_paint(&mut self, ctx: &egui::Context) {
+        self.ai_editing_note(ctx);
         if let Some(rx) = &self.inst.ai.connect_rx {
             if let Ok(note) = rx.try_recv() {
                 self.inst.ai.connect_note = Some(note);
