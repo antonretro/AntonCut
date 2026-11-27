@@ -134,7 +134,7 @@ fn sentences(text: &str) -> Vec<String> {
     let chars: Vec<char> = flat.chars().collect();
     for (i, c) in chars.iter().enumerate() {
         cur.push(*c);
-        let end = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| *n == ' ');
+        let end = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| *n == ' ') && !keeps_going(&chars[..=i], chars.get(i + 2));
         if end {
             out.push(cur.trim().to_string());
             cur.clear();
@@ -145,6 +145,27 @@ fn sentences(text: &str) -> Vec<String> {
     }
     out.retain(|s| s.split_whitespace().any(|w| !plain(w).is_empty()));
     out
+}
+
+/// A full stop that doesn't end the sentence: after a short word like "Mr."
+/// or "vs.", after a single letter ("J. K."), or an ellipsis ("Wait... what")
+/// when the next word starts small. `done` ends at the mark; `next` is the
+/// character after the space.
+fn keeps_going(done: &[char], next: Option<&char>) -> bool {
+    const SHORT: [&str; 18] = ["mr", "mrs", "ms", "dr", "st", "vs", "no", "vol", "ep", "pt", "jr", "sr", "etc", "eg", "ie", "approx", "ft", "feat"];
+    if *done.last().unwrap_or(&' ') != '.' {
+        return false;
+    }
+    let word: String = done.iter().rev().skip(1).take_while(|c| !c.is_whitespace()).collect::<Vec<_>>().into_iter().rev().collect();
+    let bare: String = word.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let small_next = next.is_some_and(|n| n.is_lowercase() || n.is_ascii_digit());
+    if word.ends_with("..") {
+        return small_next;
+    }
+    if bare == "no" {
+        return next.is_some_and(|n| n.is_ascii_digit());
+    }
+    SHORT.contains(&bare.as_str()) || (bare.chars().count() == 1 && bare.chars().all(char::is_alphabetic) && next.is_some_and(|n| n.is_uppercase()))
 }
 
 /// A number written as digits, as speech-to-text may write it out.
@@ -269,6 +290,14 @@ pub fn coverage(script: &str, heard: &[String]) -> Vec<Coverage> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_words_and_ellipses_do_not_end_a_sentence() {
+        assert_eq!(super::sentences("Mr. Mario beats Dr. Wily vs. Sonic. Next one."), vec!["Mr. Mario beats Dr. Wily vs. Sonic.", "Next one."]);
+        assert_eq!(super::sentences("Wait... what is this? It's No. 1 on the list."), vec!["Wait... what is this?", "It's No. 1 on the list."]);
+        assert_eq!(super::sentences("I said no. Then I left."), vec!["I said no.", "Then I left."]);
+        assert_eq!(super::sentences("And then... Silence."), vec!["And then...", "Silence."]);
+    }
+
     use super::*;
 
     fn heard(text: &str) -> Vec<String> {

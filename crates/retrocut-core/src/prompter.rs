@@ -143,7 +143,15 @@ impl Line {
 /// What was said, tidied into a sentence: a capital first letter and a full
 /// stop (or the ! or ? it ended with).
 pub fn as_sentence(heard: &[Said]) -> String {
-    let mut s = heard.iter().map(|w| w.text.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    // Speech-to-text puts a full stop wherever you breathe: keep only the last one.
+    let n = heard.len();
+    let mut s = heard
+        .iter()
+        .enumerate()
+        .map(|(i, w)| if i + 1 < n { w.text.trim().trim_end_matches(['.', '!', '?']) } else { w.text.trim() })
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if let Some(c) = s.chars().next() {
         s = c.to_uppercase().collect::<String>() + &s[c.len_utf8()..];
     }
@@ -252,7 +260,11 @@ pub fn reworded_take(words: &[String], heard: &[Said]) -> Option<Vec<Said>> {
             || plain.windows(4).any(|p| p[0] == p[2] && p[1] == p[3]);
         let kept = meaning.iter().filter(|m| plain.iter().any(|h| script::same(m, h))).count() as f32 / meaning.len() as f32;
         let size = n / words.len() as f32;
-        (ends && !filler && !cut && !twice && kept >= 0.7 && (0.6..=1.7).contains(&size)).then(|| attempt.to_vec())
+        // Said to the end: the line's last meaning word is in the attempt's
+        // last few words. A sentence stopped halfway at a breath must not
+        // replace the whole line.
+        let to_end = meaning.last().is_some_and(|m| plain.iter().rev().take(3).any(|h| script::same(m, h)));
+        (ends && to_end && !filler && !cut && !twice && kept >= 0.7 && (0.6..=1.7).contains(&size)).then(|| attempt.to_vec())
     })
 }
 
@@ -503,6 +515,18 @@ mod tests {
     use super::*;
 
     /// Words said one after another, `gap` seconds apart (a pause where "|" is).
+    #[test]
+    fn a_sentence_stopped_at_a_breath_is_not_taken_as_the_whole_line() {
+        let line = words("This game has huge worlds and tons of secrets to find");
+        assert!(reworded_take(&line, &said("This game has huge worlds and tons of secrets.")).is_none());
+        assert!(reworded_take(&line, &said("This game has massive worlds and loads of secrets to find.")).is_some());
+    }
+
+    #[test]
+    fn heard_words_keep_only_the_last_full_stop() {
+        assert_eq!(as_sentence(&said("this game is great. because it has worlds.")), "This game is great because it has worlds.");
+    }
+
     fn said(text: &str) -> Vec<Said> {
         let mut t = 0.0;
         let mut out = Vec::new();
