@@ -1486,7 +1486,10 @@ impl App {
                             } else {
                                 None
                             };
-                            let to = tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video);
+                            // A clip only changes row once the pointer has clearly gone up or
+                            // down (18 px): a sideways drag that wobbles keeps it where it is.
+                            let moved_y = ui.input(|i| i.pointer.press_origin()).map_or(f32::MAX, |o| (pos.y - o.y).abs());
+                            let to = if moved_y < 18.0 { Some(drag.from) } else { tracks::drop_lane(layout, pos.y - rows_top, drag.from, drag.video) };
                             let target_time = if drag.from_a1 {
                                 drag.orig_start
                             } else if let Some(parent_id) = reattach_parent {
@@ -1504,10 +1507,21 @@ impl App {
                                 } else {
                                     let effective_dx = if cross_track { dx - dx.signum() * CROSS_TRACK_LOCK_PX } else { dx };
                                     let raw = Time::from_secs((drag.orig_start.secs() + effective_dx as f64 / pps as f64).max(0.0));
-                                    let mut points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                                    if snapping {
-                                        points.extend(self.caption_lines().iter().flat_map(|l| [l.start.secs(), l.end.secs()]));
-                                    }
+                                    // Snapping: clip edges, the playhead and markers (not every caption
+                                    // line: with a long transcript that grabbed everything). With snapping
+                                    // off, a clip still meets the clips on its own row edge to edge.
+                                    let mut points = if snapping {
+                                        tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id))
+                                    } else {
+                                        let row = to.unwrap_or(drag.from);
+                                        let tl = &self.project.timeline;
+                                        tl.connected
+                                            .iter()
+                                            .filter(|c| c.id != drag.id && c.lane == row)
+                                            .filter_map(|c| tl.connected_start(c).map(|s| [s.secs(), (s + c.duration).secs()]))
+                                            .flatten()
+                                            .collect()
+                                    };
                                     if cross_track {
                                         points.push(drag.orig_start.secs());
                                     }
@@ -1779,10 +1793,10 @@ impl App {
                                 } else {
                                     let effective_dx = dx - dx.signum() * CROSS_TRACK_LOCK_PX;
                                     let raw = Time::from_secs((drag.orig_start.secs() + effective_dx as f64 / pps as f64).max(0.0));
+                                    // Snapping: clip edges, the playhead and markers (not every caption
+                                    // line: with a long transcript that grabbed everything). With snapping
+                                    // off, a clip still meets the clips on its own row edge to edge.
                                     let mut points = if snapping { tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id)) } else { Vec::new() };
-                                    if snapping {
-                                        points.extend(self.caption_lines().iter().flat_map(|l| [l.start.secs(), l.end.secs()]));
-                                    }
                                     points.push(drag.orig_start.secs());
                                     snap_place(raw, drag.duration, &points, &mut guide)
                                 };
