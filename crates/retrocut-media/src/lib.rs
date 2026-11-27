@@ -8,6 +8,7 @@ pub mod clip_search;
 pub mod listen;
 pub mod menu_spot;
 pub mod onnx;
+pub mod quiet;
 pub mod scenes;
 pub mod setup;
 pub mod sound_events;
@@ -168,7 +169,8 @@ pub fn command(name: &str) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // CREATE_NO_WINDOW, and IDLE_PRIORITY_CLASS while recording (quiet mode).
+        cmd.creation_flags(0x0800_0000 | if quiet::on() { 0x40 } else { 0 });
     }
     cmd
 }

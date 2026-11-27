@@ -267,7 +267,8 @@ impl App {
     pub(crate) fn autosave(&mut self, ctx: &egui::Context) {
         // Switched off in Preferences. Closing the window still saves.
         // Not while asking which version to keep (`instances::conflict_window`).
-        if self.x.settings.no_autosave || self.windowless || self.inst.conflict {
+        // Nor while recording (quiet mode): it saves once the recording stops.
+        if self.x.settings.no_autosave || self.windowless || self.inst.conflict || retrocut_media::quiet::on() {
             return;
         }
         let since = egui::Id::new("autosave-changed-at");

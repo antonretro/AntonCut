@@ -201,6 +201,10 @@ impl Prompting {
         (self.base + self.sound.len()) as f64 / RATE as f64
     }
 
+    pub(crate) fn is_recording(&self) -> bool {
+        self.rec.is_some()
+    }
+
     fn start_recording(&mut self, file: PathBuf) -> Result<(), String> {
         if let Some(p) = self.preview.take() {
             let _ = p.finish();
@@ -408,7 +412,9 @@ impl App {
         // About 60 a second is plenty for scrolling text and the mic meter;
         // redrawing at the monitor's full rate kept the graphics card (and
         // its fan) busy the whole time the Prompter was open.
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        // 30 a second while recording (quiet mode), to keep the fans down.
+        let every = if pr.is_recording() { 33 } else { 16 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(every));
         pr.hear_back();
         pr.listen();
         let mut close = false;

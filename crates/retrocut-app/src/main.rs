@@ -1753,6 +1753,28 @@ impl App {
     }
 
     /// Pause, leaving the playhead where playback had got to.
+    /// Quiet mode while a voice recording runs: playback stops, background
+    /// jobs wait and helper programs drop to the lowest priority, so the fans
+    /// stay calm and out of the mic. Everything carries on when it stops.
+    fn quiet_mode(&mut self, ctx: &egui::Context) {
+        let recording = self.vo.rec.is_some() || self.vo.prompter.as_ref().is_some_and(|p| p.is_recording());
+        if retrocut_media::quiet::set(recording) && recording {
+            self.stop_playback();
+        }
+        if recording {
+            retrocut_media::quiet::keep_low();
+            egui::Area::new(egui::Id::new("quiet-mode-note"))
+                .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -40.0))
+                .interactable(false)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    egui::Frame::new().fill(egui::Color32::from_black_alpha(200)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("🔇 Quiet mode: background work paused while you record").small().color(egui::Color32::from_gray(220)));
+                    });
+                });
+        }
+    }
+
     fn stop_playback(&mut self) {
         if let Some(at) = self.player.pause() {
             self.playhead = at;
@@ -2200,6 +2222,7 @@ impl App {
     /// One frame of the whole editor. Needs no window, so the windowless
     /// mode can run it to take pictures and replay drags in tests.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) {
+        self.quiet_mode(ctx);
         self.trim_avatar_texture_cache();
         self.avatar_builder(ctx);
         if self.first_frame_ms.is_none() {
@@ -2911,6 +2934,8 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
                     Err(_) => break,
                 }
             }
+            // Not while recording a voice: wait until it stops.
+            retrocut_media::quiet::wait();
             first.extend(job_rx.try_iter());
             let stale = |job: &AssetJob| live.load(Relaxed) != job.epoch;
             if let Some(mut job) = first.pop_front() {

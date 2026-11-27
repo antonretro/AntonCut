@@ -470,7 +470,8 @@ They export as YouTube chapters. Running it again moves them instead of adding m
         self.mic_check(ui, ctx);
         ui.add_space(8.0);
         if let Some(rec) = &self.vo.rec {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            // About 10 a second is enough for the meter while recording.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
             let (level, secs) = (rec.peak_level(), rec.elapsed_secs());
             self.vo.loudest = self.vo.loudest.max(level);
             ui.label(egui::RichText::new(format!("● Recording  {secs:.1} s")).strong().color(Color32::from_rgb(245, 90, 80)));
