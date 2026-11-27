@@ -2236,7 +2236,16 @@ impl App {
                                 sx = x_of(t).round() + 0.5;
                             }
                         }
-                        self.skim = Some(t);
+                        // The viewer jumps to the skimmed frame, and each jump is a
+                        // seek. With the Blade the pointer is always moving over clips,
+                        // so the viewer follows only once it rests a moment: the red
+                        // line moves freely and the cut frame still shows.
+                        let resting = ui.input(|i| i.pointer.time_since_last_movement()) > 0.12;
+                        if !blade || resting || self.skim.is_none() {
+                            self.skim = Some(t);
+                        } else {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(130));
+                        }
                         p.line_segment(
                             [Pos2::new(sx, clip_rect.top()), Pos2::new(sx, clip_rect.bottom())],
                             Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 195)),
