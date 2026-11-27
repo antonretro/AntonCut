@@ -96,7 +96,16 @@ impl App {
                                 self.s.focus = None;
                                 self.zoom_to_fit();
                             }
-                            ui.label(egui::RichText::new(format!("Editing: {name}")).strong().color(accent()));
+                            let order: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, _)| g.id).collect();
+                            let at = order.iter().position(|g| *g == gid).unwrap_or(0);
+                            let (page_up, page_down) = ui.input(|i| (i.key_pressed(egui::Key::PageUp), i.key_pressed(egui::Key::PageDown)));
+                            if ui.add_enabled(at > 0, egui::Button::new("< Previous")).on_hover_text("Previous section (Page Up)").clicked() || (page_up && at > 0) {
+                                self.focus_step(-1);
+                            }
+                            if ui.add_enabled(at + 1 < order.len(), egui::Button::new("Next >")).on_hover_text("Next section (Page Down)").clicked() || (page_down && at + 1 < order.len()) {
+                                self.focus_step(1);
+                            }
+                            ui.label(egui::RichText::new(format!("Editing: {name}  ({} of {})", at + 1, order.len())).strong().color(accent()));
                             ui.label(
                                 egui::RichText::new(format!("{} long. Drag the start or end line to make it shorter or longer.", (span.end - span.start).timecode()))
                                     .small()
@@ -2067,9 +2076,10 @@ impl App {
                             None => self.status = "Put a clip on the timeline first.".into(),
                         }
                     } else if let Some(id) = section_hit {
-                        self.jump_to_group(id, resp.double_clicked());
                         if resp.double_clicked() {
-                            self.s.focus = Some(id);
+                            self.focus_group(id);
+                        } else {
+                            self.jump_to_group(id, false);
                         }
                     } else if let Some(id) = title_hit {
                         if shift || ui.input(|i| i.modifiers.command) {

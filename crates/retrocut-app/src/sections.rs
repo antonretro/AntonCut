@@ -228,16 +228,34 @@ impl App {
         self.select_range(span.first, span.last);
         let secs = (span.end - span.start).secs() as f32;
         if zoom && secs > 0.0 && self.s.view_width > 50.0 {
-            self.px_per_sec = (self.s.view_width * 0.9 / secs).clamp(4.0, 400.0);
+            self.px_per_sec = (self.s.view_width * 0.9 / secs).clamp(0.25, 400.0);
         }
         self.s.scroll_to = Some((span.start.secs() as f32 * self.px_per_sec - 30.0).max(0.0));
+    }
+
+    /// Open one section on its own (focus mode): zoomed to fill the
+    /// timeline, the rest dimmed. View only: no clip moves.
+    pub(crate) fn focus_group(&mut self, id: GroupId) {
+        self.s.focus = Some(id);
+        self.s.focus_drag = None;
+        self.jump_to_group(id, true);
+    }
+
+    /// In focus mode, open the next (+1) or previous (-1) section.
+    pub(crate) fn focus_step(&mut self, by: i32) {
+        let order: Vec<GroupId> = self.project.timeline.groups_in_order().into_iter().map(|(g, _)| g.id).collect();
+        let Some(at) = self.s.focus.and_then(|f| order.iter().position(|g| *g == f)) else { return };
+        let to = at as i32 + by;
+        if to >= 0 && (to as usize) < order.len() {
+            self.focus_group(order[to as usize]);
+        }
     }
 
     /// Fit the whole timeline in view (Shift+Z, like Resolve).
     pub(crate) fn zoom_to_fit(&mut self) {
         let secs = self.project.timeline.duration().secs() as f32;
         if secs > 0.0 && self.s.view_width > 50.0 {
-            self.px_per_sec = (self.s.view_width * 0.95 / secs).clamp(4.0, 400.0);
+            self.px_per_sec = (self.s.view_width * 0.95 / secs).clamp(0.25, 400.0);
             self.s.scroll_to = Some(0.0);
         }
     }
@@ -334,7 +352,7 @@ impl App {
             self.s.show = false;
         }
         let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
-        let (mut jump, mut zoom, mut up, mut down, mut drop, mut toggle_compound, mut rename) = (None, None, None, None, None, None, None);
+        let (mut jump, mut zoom, mut up, mut down, mut drop, mut toggle_compound, mut rename, mut focus) = (None, None, None, None, None, None, None, None);
         egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -377,10 +395,10 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                 let on = here == Some(g.id);
                 p.rect_filled(rect, 3.0, if on { accent().linear_multiply(0.2) } else if resp.hovered() { Color32::from_white_alpha(10) } else { Color32::TRANSPARENT });
                 p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(4.0, 6.0), Vec2::new(6.0, 18.0)), 2.0, colour(g.colour));
-                p.text(rect.right_center() - Vec2::new(64.0, 0.0), Align2::RIGHT_CENTER, (span.end - span.start).timecode(), FontId::monospace(10.0), DIM);
+                p.text(rect.right_center() - Vec2::new(104.0, 0.0), Align2::RIGHT_CENTER, (span.end - span.start).timecode(), FontId::monospace(10.0), DIM);
                 if let Some((id, text)) = &mut self.s.renaming {
                     if *id == g.id {
-                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + Vec2::new(16.0, 4.0), Pos2::new(rect.right() - 130.0, rect.bottom() - 4.0))));
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + Vec2::new(16.0, 4.0), Pos2::new(rect.right() - 170.0, rect.bottom() - 4.0))));
                         let edit = child.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
                         if !edit.has_focus() && !edit.lost_focus() {
                             edit.request_focus();
@@ -392,7 +410,9 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                 }
                 if self.s.renaming.as_ref().is_none_or(|(id, _)| *id != g.id) {
                     let title = if g.compound { format!("▣ {}", g.name) } else { g.name.clone() };
-                    p.text(rect.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
+                    // Clipped short of the length and buttons, so long names don't run over them.
+                    let name_area = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 170.0, rect.bottom()));
+                    p.with_clip_rect(name_area).text(rect.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, &title, FontId::proportional(12.5), if on { Color32::WHITE } else { TEXT });
                 }
                 // Small buttons on the right: collapse/open compound, move up, move down, ungroup.
                 let small = |k: f32| Rect::from_center_size(Pos2::new(rect.right() - 12.0 - k * 20.0, rect.center().y), Vec2::new(18.0, 18.0));
@@ -402,6 +422,21 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                 p.rect_stroke(comp_rect.shrink(4.0), 2.0, Stroke::new(1.5_f32, comp_col), StrokeKind::Inside);
                 if comp_resp.on_hover_text(if g.compound { "Open Compound Clip" } else { "Collapse into Compound Clip (Alt+G)" }).clicked() {
                     toggle_compound = Some((g.id, !g.compound));
+                }
+                // Edit on its own: the timeline shows just this section.
+                let focus_rect = small(4.0);
+                let focus_resp = ui.interact(focus_rect, ui.id().with(("sect-focus", g.id)), Sense::click());
+                let focused = self.s.focus == Some(g.id);
+                let focus_col = if focused { accent() } else if focus_resp.hovered() { Color32::WHITE } else { DIM };
+                let fc = focus_rect.center();
+                for sx in [-1.0_f32, 1.0] {
+                    p.line_segment([fc + Vec2::new(sx * 6.0, -5.0), fc + Vec2::new(sx * 6.0, 5.0)], Stroke::new(1.5_f32, focus_col));
+                    p.line_segment([fc + Vec2::new(sx * 6.0, -5.0), fc + Vec2::new(sx * 3.0, -5.0)], Stroke::new(1.5_f32, focus_col));
+                    p.line_segment([fc + Vec2::new(sx * 6.0, 5.0), fc + Vec2::new(sx * 3.0, 5.0)], Stroke::new(1.5_f32, focus_col));
+                }
+                p.circle_filled(fc, 2.0, focus_col);
+                if focus_resp.on_hover_text(if focused { "Back to the whole video" } else { "Edit this section on its own: the timeline shows just it" }).clicked() {
+                    focus = Some((g.id, !focused));
                 }
                 for (k, label, tip) in [(2.0, "▲", "Move this section earlier"), (1.0, "▼", "Move this section later"), (0.0, "✕", "Ungroup (the clips stay)")] {
                     let r = ui.interact(small(k), ui.id().with(("sect", g.id, k as i32)), Sense::click());
@@ -431,14 +466,22 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                     zoom = Some(g.id);
                     self.s.renaming = Some((g.id, g.name.clone()));
                 }
-                resp.on_hover_text("Click to jump here. Double-click to rename and zoom to it.");
+                resp.on_hover_text("Click to jump here. Double-click to rename it and edit it on its own.");
             }
         });
         if let Some(id) = jump {
             self.jump_to_group(id, false);
         }
         if let Some(id) = zoom {
-            self.jump_to_group(id, true);
+            self.focus_group(id);
+        }
+        match focus {
+            Some((id, true)) => self.focus_group(id),
+            Some((_, false)) => {
+                self.s.focus = None;
+                self.zoom_to_fit();
+            }
+            None => {}
         }
         // Moving: the section swaps places with its neighbour.
         let swap = |i: usize, j: usize| (groups[i].0.id, groups[j].1.first, groups[j].1.last);
