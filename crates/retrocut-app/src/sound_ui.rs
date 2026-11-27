@@ -23,7 +23,9 @@ pub struct State {
 pub(crate) fn lane_name(lane: i32) -> String {
     match lane {
         0 => "Main audio".into(),
-        -1 => "Music & VO".into(),
+        // Voice and music on rows of their own, as most editors do.
+        -1 => "Voice".into(),
+        -2 => "Music".into(),
         l if l < 0 => format!("Audio {}", 1 - l),
         l => format!("Overlay {l} sound"),
     }

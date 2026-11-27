@@ -2476,7 +2476,8 @@ mod tests {
         assert_eq!(Track::Connected(-1).short_name(), "A2");
         assert_eq!(Track::Connected(-2).short_name(), "A3");
         assert_eq!(Track::Connected(1).long_name(), "Overlay");
-        assert_eq!(Track::Connected(-1).long_name(), "Music & VO");
+        assert_eq!(Track::Connected(-1).long_name(), "Voice");
+        assert_eq!(Track::Connected(-2).long_name(), "Music");
     }
 
     #[test]

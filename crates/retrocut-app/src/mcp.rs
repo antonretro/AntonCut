@@ -83,7 +83,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("edit_effect", "Change an effect by name or index. amount 0..1, on toggles it. key_at adds/updates a clip-local strength keyframe; ease: linear, ease in, ease out, ease in out, hold, or bezier [x1,y1,x2,y2]. remove_key_at deletes a nearby key; clear_keys freezes the strength. Keyframes use a wet/dry blend. Special compositing and timing effects cannot be keyframed.", &["clip_id:number", "effect?:string", "index?:number", "amount?:number", "on?:boolean", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("remove_effect", "Remove an effect from a video clip (by effect id/name, index, or all=true to clear all effects on that clip).", &["clip_id:number", "effect?:string", "index?:number", "all?:boolean"]),
     ("set_sound", "One or more clips' sound (storyline or connected): pass clip_id, clip_ids (array), or all=true. volume_db (-60..12), mute, fade_in / fade_out in seconds, denoise 0..1 (background noise removal), voice (clean up a voice: cuts rumble, evens out levels), bass / treble in dB (-12..12), duck (dip this clip, e.g. music, while other sound plays). Only the values given change; reset=true clears it first. all=true does it to every clip with sound. The preview and the export use the same mixer.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "volume_db?:number", "mute?:boolean", "fade_in?:number", "fade_out?:number", "denoise?:number", "voice?:boolean", "bass?:number", "treble?:number", "duck?:boolean"]),
-    ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = music & VO, -2 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo, and the track's own EQ and compressor (on every clip in it): track_fx preset (Flat, Voice, Music under voice, Game sound) and/or track_low / track_mid / track_high in dB (-12..12; 120 Hz shelf, 1 kHz bell, 6 kHz shelf) and track_comp 0 (off)..1 (strong). master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "track_fx?:string", "track_low?:number", "track_mid?:number", "track_high?:number", "track_comp?:number", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
+    ("set_mix", "The mixer. track is a lane (0 = main audio, -1 = voice (A2), -2 = music (A3), -3 ..., 1 ... = overlay sound) with track_db (-60..12), track_mute and track_solo, and the track's own EQ and compressor (on every clip in it): track_fx preset (Flat, Voice, Music under voice, Game sound) and/or track_low / track_mid / track_high in dB (-12..12; 120 Hz shelf, 1 kHz bell, 6 kHz shelf) and track_comp 0 (off)..1 (strong). master_db (-30..12); duck_db: how far ducked clips dip (3..30); loudness: off, web (-14 LUFS, YouTube), podcast (-16), tv (-23) - the export is brought to it. measure=true measures the mix now and reports LUFS and true peak.", &["track?:number", "track_db?:number", "track_mute?:boolean", "track_solo?:boolean", "track_fx?:string", "track_low?:number", "track_mid?:number", "track_high?:number", "track_comp?:number", "master_db?:number", "duck_db?:number", "loudness?:string", "measure?:boolean"]),
     ("track_point", "Motion tracking: follow one point of a video clip from `from` (seconds from the clip's start) to the clip's end, then make something move with it as keyframes. x / y: the point, as shares of the clip's own picture (0..1 from the left / top); pick a sharp detail (a corner, a letter), not a plain area. follow: \"new_title\" (a title placed at the point), \"title:<id>\" or \"clip:<id>\" (an overlay clip). One undo step. Returns how long it was followed and how many frames were lost.", &["clip_id:number", "from:number", "x:number", "y:number", "follow:string"]),
     ("sync_by_sound", "Multicam: line clips up by their sound. clip_ids[0] stays where it is (usually the main track clip); the others (overlay clips: a face cam, a second recording, an external mic) slide so their sound matches it. Searches 5 minutes either way of where each sits. One undo step. Returns how far each moved and how sure the match is (0..1).", &["clip_ids:numbers"]),
     ("switch_angle", "Multicam: from `at` (seconds on the timeline) show angle `angle`: 1 = the main track, 2 = the lowest overlay video clip on screen there, 3 the next ... (hold opacity keyframes on the overlay angles, nothing is cut).", &["at:number", "angle:number"]),
@@ -116,6 +116,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id: just that file. Without it: the sound-only files on the timeline (voice recordings), not game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "all?:boolean", "again?:boolean"]),
+    ("set_track", "Name a timeline row (track: its short name, V1, V2, A1, A2, A3, ...) or clear the name (name \"\" brings back the usual one), and optionally lock or hide it.", &["track:string", "name?:string", "locked?:boolean", "hidden?:boolean"]),
     ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
     ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts lead_in seconds (default 1) into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
     ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
@@ -2437,6 +2438,25 @@ impl Server {
                 text(self.captions())
             }
             "list_captions" => text(self.captions()),
+            "set_track" => {
+                let track = string(a, "track")?.trim().to_uppercase();
+                if track.is_empty() {
+                    return Err("track: a short name like A2".into());
+                }
+                let (name, locked, hidden) = (a["name"].as_str().map(|s| s.trim().to_string()), a["locked"].as_bool(), a["hidden"].as_bool());
+                self.project.set_track_style(&track, |s| {
+                    if let Some(n) = name.clone() {
+                        s.name = n;
+                    }
+                    if let Some(l) = locked {
+                        s.locked = l;
+                    }
+                    if let Some(h) = hidden {
+                        s.hidden = h;
+                    }
+                });
+                self.changed(format!("Track {track} updated"))
+            }
             "recording_words" => {
                 let media = id(a, "media_id")?;
                 let words = self.project.transcripts.get(&media).ok_or("that recording isn't transcribed yet: transcribe with media_id first")?;
