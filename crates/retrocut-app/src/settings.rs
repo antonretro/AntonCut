@@ -72,6 +72,10 @@ pub struct Settings {
     /// Hovering over a clip shows its frame in the viewer (skimming). Off
     /// by default: the viewer follows only the playhead.
     pub skim: bool,
+    /// Clips dropped or moved onto a row stack over what is there, instead
+    /// of overwriting it (the default, as in other editors). Alt does the
+    /// other one for a single drop.
+    pub stack_clips: bool,
     /// Default viewer preview quality: 0 = Fast (540p), 1 = High (720p), 2 = Full (Native).
     pub default_preview_quality: u8,
     /// Cross-track vertical drag lock deadzone in pixels (None = 32 px).

@@ -1685,9 +1685,16 @@ impl App {
                                 }
                                 let count = conn_moves.len() + title_moves.len();
                                 if count > 0 {
+                                    let overwrite = self.x.settings.stack_clips == ui.input(|i| i.modifiers.alt);
+                                    let moved: Vec<ClipId> = conn_moves.iter().map(|m| m.0).collect();
                                     self.edit(&format!("Moved {count} clips"), |t| {
                                         for &(cid, new_t, lane_to) in &conn_moves {
                                             let _ = t.move_connected(cid, new_t, lane_to);
+                                        }
+                                        if overwrite {
+                                            for &cid in &moved {
+                                                let _ = t.overwrite_under(cid, &moved);
+                                            }
                                         }
                                         for &(tid, new_t) in &title_moves {
                                             let _ = t.move_title(tid, new_t);
@@ -1698,7 +1705,15 @@ impl App {
                             } else {
                                 let time_changed = delta_secs.abs() > 0.01;
                                 if time_changed || drag.to.is_some() {
-                                    self.edit("Moved clip", |t| t.move_connected(drag.id, drag.target_time, drag.to));
+                                    // Overwrite unless stacking is chosen; Alt does the other one once.
+                                    let overwrite = self.x.settings.stack_clips == ui.input(|i| i.modifiers.alt);
+                                    self.edit("Moved clip", |t| {
+                                        t.move_connected(drag.id, drag.target_time, drag.to)?;
+                                        if overwrite {
+                                            t.overwrite_under(drag.id, &[])?;
+                                        }
+                                        Ok(())
+                                    });
                                 }
                             }
                         }

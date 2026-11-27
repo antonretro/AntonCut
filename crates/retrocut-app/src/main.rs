@@ -818,8 +818,13 @@ impl App {
         };
         let offset = if clamped >= span.start { clamped - span.start } else { Time::ZERO };
         let safe_lane = if m.has_video { if retrocut_core::timeline::bg_row(lane).is_some() { lane } else { lane.max(1) } } else { lane.min(-1) };
+        let overwrite = !self.x.settings.stack_clips;
         let new = self.edit("Connected clip on timeline", |t| {
-            t.connect(span.id, offset, m.id, &m.name, Time::ZERO, Self::placement_duration(&m), safe_lane)
+            let id = t.connect(span.id, offset, m.id, &m.name, Time::ZERO, Self::placement_duration(&m), safe_lane)?;
+            if overwrite {
+                t.overwrite_under(id, &[])?;
+            }
+            Ok(id)
         });
         if new.is_some() {
             self.selected = new;

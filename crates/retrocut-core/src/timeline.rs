@@ -731,6 +731,36 @@ impl Timeline {
     /// rest of `ids` is ignored. Returns how many pieces there are and the
     /// row they are on. Clips that let the one below show through (keyed,
     /// faded or shrunk) will look different afterwards: this goes by time only.
+    /// Overwrite, as in other editors: cut away the parts of other clips on
+    /// the same row that connected clip `id` now covers, so nothing sits
+    /// hidden underneath it. Clips in `keep` (moved together with it) are left
+    /// alone. Returns how many pieces were removed.
+    pub fn overwrite_under(&mut self, id: ClipId, keep: &[ClipId]) -> Result<usize, EditError> {
+        let c = self.connected.iter().find(|c| c.id == id).ok_or(EditError::NoSuchClip(id))?;
+        let (lane, start) = (c.lane, self.connected_start(c).ok_or(EditError::NoSuchClip(id))?);
+        let end = start + c.duration;
+        let under: Vec<(ClipId, Time, Time)> = self
+            .connected
+            .iter()
+            .filter(|o| o.id != id && o.lane == lane && !keep.contains(&o.id))
+            .filter_map(|o| self.connected_start(o).map(|s| (o.id, s, s + o.duration)))
+            .filter(|&(_, s, e)| s < end && e > start)
+            .collect();
+        let mut removed = 0;
+        for (oid, s, e) in under {
+            let mut hidden = oid;
+            if start > s {
+                hidden = self.split_connected_at(oid, start)?.1;
+            }
+            if end < e {
+                hidden = self.split_connected_at(hidden, end)?.0;
+            }
+            self.remove_connected(hidden)?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     pub fn bake_to_one_row(&mut self, ids: &[ClipId]) -> Result<(usize, i32), EditError> {
         // Pictures, or else sound: the rows below the main track work the same,
         // the row nearer the main track (drawn higher) covering the one below.
@@ -1748,6 +1778,32 @@ mod tests {
         assert_eq!(t.connected.iter().find(|c| c.media == 8 && c.source_in > Time::ZERO).unwrap().source_in, s(5.0));
         // One clip alone is nothing to bake.
         assert_eq!(t.bake_to_one_row(&[top]), Err(EditError::NothingThere));
+    }
+
+    #[test]
+    fn overwriting_cuts_away_only_what_the_clip_covers_on_its_row() {
+        let (mut t, a, _b, _c) = three();
+        let under = t.connect(a, s(0.0), 8, "voice", s(0.0), s(6.0), -1).unwrap();
+        let other_row = t.connect(a, s(0.0), 7, "music", s(0.0), s(6.0), -2).unwrap();
+        let top = t.connect(a, s(2.0), 9, "retake", s(0.0), s(2.0), -1).unwrap();
+        assert_eq!(t.overwrite_under(top, &[]), Ok(1));
+        let mut spans: Vec<(f64, f64, MediaId)> = t
+            .connected
+            .iter()
+            .filter(|c| c.lane == -1)
+            .map(|c| {
+                let st = t.connected_start(c).unwrap();
+                (st.secs(), (st + c.duration).secs(), c.media)
+            })
+            .collect();
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        assert_eq!(spans, vec![(0.0, 2.0, 8), (2.0, 4.0, 9), (4.0, 6.0, 8)]);
+        // Another row is never touched, and a fully covered clip goes.
+        assert!(t.connected.iter().any(|c| c.id == other_row && c.duration == s(6.0)));
+        let wide = t.connect(a, s(0.0), 10, "wide", s(0.0), s(7.0), -1).unwrap();
+        t.overwrite_under(wide, &[]).unwrap();
+        assert_eq!(t.connected.iter().filter(|c| c.lane == -1).count(), 1);
+        let _ = under;
     }
 
     #[test]
