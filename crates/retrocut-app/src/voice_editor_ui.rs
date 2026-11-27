@@ -586,7 +586,7 @@ impl App {
                                 x += 1.0;
                             }
                         } else {
-                            p.text(Pos2::new(rect.left() + 16.0, mid), egui::Align2::LEFT_CENTER, "Waveform loading…", egui::FontId::proportional(12.0), DIM);
+                            p.text(Pos2::new(rect.left() + 16.0, mid), egui::Align2::LEFT_CENTER, "Reading the recording's sound… usually a few seconds, up to a minute for a long one", egui::FontId::proportional(12.0), DIM);
                         }
                         // Words, on two staggered rows so they don't run together.
                         let mut word_hits: Vec<(Rect, usize)> = Vec::new();

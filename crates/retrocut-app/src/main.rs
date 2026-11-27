@@ -2951,7 +2951,13 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
                             job.has_audio = false;
                         }
                     }
-                    rest.push_back(job);
+                    // Sound-only files (voice recordings) go first: their
+                    // waveform is quick and the Voice editor waits on it.
+                    if job.has_video {
+                        rest.push_back(job);
+                    } else {
+                        rest.push_front(job);
+                    }
                 }
                 continue;
             }
@@ -2969,10 +2975,17 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
                     }
                     // A newly imported file's first picture goes ahead of this strip.
                     first.extend(job_rx.try_iter());
-                    if let Some(new) = first.pop_front() {
+                    if let Some(mut new) = first.pop_front() {
                         if !stale(&new) {
                             if new.has_video {
                                 thumb(&new, 0);
+                            } else if new.has_audio {
+                                // A new recording's waveform doesn't wait for this strip.
+                                if let Some(peaks) = thumbs::cached_waveform(&new.path) {
+                                    tx.send(Asset::Wave { epoch: new.epoch, id: new.id, peaks }).ok();
+                                    ctx.request_repaint();
+                                }
+                                new.has_audio = false;
                             }
                             rest.push_back(new);
                         }
