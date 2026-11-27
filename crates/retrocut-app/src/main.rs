@@ -18,6 +18,7 @@ mod fx_keys_ui;
 mod my_elements_ui;
 mod ready_ui;
 mod voice_ui;
+mod voice_takes;
 mod voice_editor_ui;
 mod footage_picker_ui;
 mod learn_ui;

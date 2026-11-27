@@ -339,6 +339,12 @@ impl App {
             match msg["state"].as_str() {
                 Some("bye") => self.inst.ai.gone(),
                 Some("idle") => self.inst.ai.busy = None,
+                // A long job (listening to a recording) says how far it is.
+                Some("busy") => {
+                    if let Some(label) = msg["label"].as_str() {
+                        self.inst.ai.busy = Some((label.to_string(), Instant::now()));
+                    }
+                }
                 _ => {}
             }
             ctx.request_repaint();

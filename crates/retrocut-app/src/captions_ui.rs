@@ -818,11 +818,6 @@ impl App {
                 self.page = crate::Page::Captions;
                 return true;
             }
-            if ui.button("Take Picker (Find retakes)…").on_hover_text("Finds repeated lines and stumbles in this voice so you can cut them out").clicked() {
-                self.find_takes();
-                self.page = crate::Page::Captions;
-                return true;
-            }
         }
         if ui.add_enabled(self.c.rx.is_none(), egui::Button::new("Create Captions…")).clicked() {
             self.c.clip_dialog = Some(id);
@@ -1397,7 +1392,7 @@ pub(crate) fn outline_offsets(radius: f32) -> Vec<Vec2> {
 
 /// How long is left, in words, from the seconds spent so far and the share
 /// done. `None` until there is enough to guess from (5 s and 2%).
-fn time_left(spent: f32, done: f32) -> Option<String> {
+pub(crate) fn time_left(spent: f32, done: f32) -> Option<String> {
     if spent < 5.0 || done < 0.02 {
         return None;
     }

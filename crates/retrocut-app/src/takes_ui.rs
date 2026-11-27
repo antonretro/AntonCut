@@ -236,14 +236,12 @@ impl App {
     pub(crate) fn take_picker(&mut self, ui: &mut egui::Ui) {
         let have_words = !self.project.transcripts.is_empty();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Take Picker").strong().color(accent()));
-            if ui.add_enabled(have_words, egui::Button::new("Find retakes")).on_hover_text("Finds lines you said more than once, anything followed by \"cut\" or \"again\", and stumbles").on_disabled_hover_text("Make captions first: Take Picker works from the words").clicked() {
-                self.find_takes();
-            }
+            ui.label(egui::RichText::new("Takes").strong().color(accent()))
+                .on_hover_text("Picking the best takes needs an AI that understands sentences and rewordings. Connect Claude or ChatGPT to AntonCut's AI tools and ask it to \"pick my takes\": it reads the recording, keeps the last full version of each line, and lays it out here as one undo step.");
             if ui.add_enabled(have_words, egui::Button::new(egui::RichText::new("Open Voice Editor").strong())).on_hover_text("Work on one recording by ear: see its waveform and words, drag where each cut goes, play the result, then apply").clicked() {
                 self.open_voice_editor(None);
             }
-            if ui.add_enabled(have_words, egui::Button::new("Tighten pauses")).on_hover_text("Shortens pauses longer than about a second to a natural breath (0.35 s). Only where the sound is really silent").clicked() {
+            if ui.add_enabled(have_words, egui::Button::new("Tighten pauses")).on_hover_text("Shortens pauses longer than about a second to half a second, so it still breathes. Only where the sound is really silent").clicked() {
                 self.tighten_pauses();
             }
             if self.c.takes.is_some() && ui.small_button("Hide").clicked() {

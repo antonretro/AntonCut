@@ -153,7 +153,7 @@ const QUIET_STEPS: usize = 3;
 /// How far a cut may move to find silence.
 const SEARCH: f64 = 0.9;
 /// The pause left between two lines after a cut: a natural breath.
-pub const NATURAL_PAUSE: f64 = 0.35;
+pub const NATURAL_PAUSE: f64 = 0.5;
 /// Pauses longer than this are shortened by "Tighten pauses".
 pub const LONG_GAP: f64 = 0.9;
 

@@ -115,7 +115,9 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("save_script", "Save a new script for the Scripts tab. steps: a list of {\"script\": id} or {\"tool\": name, \"args\": {...}} using these tools; avoid ids that differ between projects. Ask the user before saving.", &["name:string", "about?:string", "steps:array"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
-    ("transcribe", "Listen to the sound on the timeline and make word-timed captions (runs on this PC; can take a while). again=true redoes files already done.", &["again?:boolean"]),
+    ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id: just that file. Without it: the sound-only files on the timeline (voice recordings), not game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "all?:boolean", "again?:boolean"]),
+    ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
+    ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts 1 s into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
     ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
     ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
     ("edit_caption", "Fix the words of one caption line (index from list_captions).", &["index:number", "text:string"]),
@@ -516,6 +518,8 @@ fn label(tool: &str, a: &Value, project: &Project) -> String {
         "hear_moments" => "Listening for big moments".into(),
         "find_shots" => with("Finding shots", a["query"].as_str().unwrap_or("").to_string()),
         "transcribe" => "Listening to the voice".into(),
+        "recording_words" => "Reading the recording".into(),
+        "voice_from_takes" => "Picking the takes".into(),
         "set_script" => "Writing the script".into(),
         "export" => "Exporting".into(),
         "render_frame" => "Looking at a frame".into(),
@@ -2391,14 +2395,40 @@ impl Server {
             }
             "transcribe" => {
                 let again = a["again"].as_bool().unwrap_or(false);
-                let tl = &self.project.timeline;
-                let mut ids: Vec<u64> = tl.clips.iter().map(|c| c.media).chain(tl.connected.iter().map(|c| c.media)).collect();
-                ids.sort();
-                ids.dedup();
+                let all = a["all"].as_bool().unwrap_or(false);
+                let ids: Vec<u64> = match a["media_id"].as_u64() {
+                    Some(one) => {
+                        self.project.media(one).filter(|m| m.has_audio).ok_or("no recording with sound has that media id (see project_info)")?;
+                        vec![one]
+                    }
+                    None => {
+                        let tl = &self.project.timeline;
+                        let mut ids: Vec<u64> = tl.clips.iter().map(|c| c.media).chain(tl.connected.iter().map(|c| c.media)).collect();
+                        ids.sort();
+                        ids.dedup();
+                        // Voice recordings only, unless asked: game footage and music
+                        // take far longer and their words are rarely wanted.
+                        ids.retain(|id| self.project.media(*id).is_some_and(|m| all || !m.has_video));
+                        ids
+                    }
+                };
+                let win = self.window.as_ref().map(|l| l.window.clone());
+                let client = self.client.clone();
                 for id in ids {
                     let Some(m) = self.project.media(id).filter(|m| m.has_audio).cloned() else { continue };
                     if again || !self.project.transcripts.contains_key(&id) {
-                        let heard = retrocut_media::transcribe::transcribe(&m.path, |_| true)?;
+                        // How far it is, in the open window's AI note, about once a second.
+                        let started = std::time::Instant::now();
+                        let mut told = std::time::Instant::now() - std::time::Duration::from_secs(2);
+                        let heard = retrocut_media::transcribe::transcribe(&m.path, |part| {
+                            if let Some(w) = win.as_ref().filter(|_| told.elapsed().as_secs_f32() >= 1.0) {
+                                told = std::time::Instant::now();
+                                let left = crate::captions_ui::time_left(started.elapsed().as_secs_f32(), part).map(|l| format!(", {l}")).unwrap_or_default();
+                                let label = format!("Listening to {}: {:.0}%{left}", m.name, part * 100.0);
+                                w.ask(json!({ "op": "ai", "state": "busy", "label": label, "ai": client }), crate::instances::SHORT).ok();
+                            }
+                            true
+                        })?;
                         let words = heard.into_iter().map(|(text, s, e)| retrocut_core::Word { text, start: Time::from_secs(s), end: Time::from_secs(e) }).collect();
                         self.project.transcripts.insert(id, words);
                     }
@@ -2407,6 +2437,58 @@ impl Server {
                 text(self.captions())
             }
             "list_captions" => text(self.captions()),
+            "recording_words" => {
+                let media = id(a, "media_id")?;
+                let words = self.project.transcripts.get(&media).ok_or("that recording isn't transcribed yet: transcribe with media_id first")?;
+                let heard: Vec<crate::voice_takes::Heard> = words.iter().map(|w| (w.start.secs(), w.end.secs(), w.text.clone())).collect();
+                let (from, to) = (a["from"].as_f64().unwrap_or(0.0), a["to"].as_f64().unwrap_or(f64::MAX));
+                let list: Vec<Value> = crate::voice_takes::phrases(&heard, 0.45)
+                    .into_iter()
+                    .filter(|p| p.end >= from && p.start <= to)
+                    .map(|p| json!({ "from": (p.start * 100.0).round() / 100.0, "to": (p.end * 100.0).round() / 100.0, "text": p.text }))
+                    .collect();
+                text(json!({ "media_id": media, "phrases": list }))
+            }
+            "voice_from_takes" => {
+                use crate::voice_takes::{end_of, lay_out, Heard, Take};
+                let media = id(a, "media_id")?;
+                let m = self.project.media(media).cloned().ok_or("no media with that id (see project_info)")?;
+                let words: Vec<Heard> = self.project.transcripts.get(&media).ok_or("that recording isn't transcribed yet")?
+                    .iter().map(|w| (w.start.secs(), w.end.secs(), w.text.clone())).collect();
+                let peaks = retrocut_media::thumbs::cached_waveform(&m.path).ok_or("couldn't read the recording's sound")?;
+                let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+                let lane = a["lane"].as_i64().map(|l| l as i32).filter(|&l| l < 0).unwrap_or(-2);
+                let sections = a["sections"].as_array().ok_or("sections must be an array of {clip_id, takes}")?;
+                let mut plan = Vec::new();
+                for s in sections {
+                    let clip = s["clip_id"].as_u64().ok_or("each section needs clip_id")?;
+                    let takes: Vec<Take> = s["takes"].as_array().ok_or("each section needs takes")?.iter()
+                        .map(|t| Take { from: t["from"].as_f64().unwrap_or(0.0), to: t["to"].as_f64().unwrap_or(0.0), join: t["join"].as_bool().unwrap_or(false) })
+                        .collect();
+                    plan.push((clip, lay_out(&takes, &words, &peaks, rate)));
+                }
+                let name = m.name.clone();
+                let mut report = Vec::new();
+                self.edit(|t| {
+                    for (clip, pieces) in &plan {
+                        let span = t.span_of(*clip)?;
+                        let old: Vec<u64> = t.connected.iter().filter(|c| c.media == media && c.anchor == *clip && c.lane == lane).map(|c| c.id).collect();
+                        for id in old {
+                            t.remove_connected(id)?;
+                        }
+                        let want = Time::from_secs(end_of(pieces) + 1.0);
+                        if want > span.end - span.start {
+                            t.trim_end(*clip, want - (span.end - span.start))?;
+                        }
+                        for p in pieces {
+                            t.connect(*clip, Time::from_secs(p.at), media, &name, Time::from_secs(p.source_in), Time::from_secs(p.duration), lane)?;
+                        }
+                        report.push(json!({ "clip_id": clip, "pieces": pieces.len(), "voice_seconds": (end_of(pieces) * 10.0).round() / 10.0 }));
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!("Laid out the kept takes: {}", serde_json::to_string(&report).unwrap_or_default()))
+            }
             "set_captions" => {
                 if let Some(show) = a["show"].as_bool() {
                     self.project.captions.show = show;

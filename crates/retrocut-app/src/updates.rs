@@ -22,6 +22,15 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.5",
+        &[
+            "AI take picker: ask Claude or ChatGPT (connected to AntonCut's AI tools) to pick your takes. It reads your recording by meaning, keeps the last full version of each line (rewordings too), and lays it out in your open window as one undo step, every cut in silence.",
+            "AI transcribe does just the recording you ask for (voice only by default) and shows how far it is in your window.",
+            "Tighten pauses leaves half a second, so your voice still breathes. The old word-matching Find retakes is gone.",
+            "Blade: smoother; the viewer follows when the pointer rests.",
+        ],
+    ),
+    (
         "0.3.4",
         &[
             "Update now: when a new version is out, AntonCut downloads it, swaps it in, and restarts into your project when you say.",
