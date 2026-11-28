@@ -995,6 +995,96 @@ impl Timeline {
         Ok(())
     }
 
+    /// Merge: clips in `ids` that are pieces of one recording, touching on
+    /// the same row and carrying on where the one before stopped, become one
+    /// clip again (the first piece's look and sound are kept). What sits on
+    /// a merged main-track piece moves onto the clip it joined. Returns how
+    /// many joins were made, and whether some picked clips could not join
+    /// (different files, or a part cut out between them).
+    pub fn merge(&mut self, ids: &[ClipId]) -> (usize, bool) {
+        let tiny = Time::from_secs(1e-3);
+        let mut joined = 0usize;
+        let mut leftover = false;
+        // Main track: neighbours in order.
+        let mut i = 0;
+        while i + 1 < self.clips.len() {
+            let (a, b) = (&self.clips[i], &self.clips[i + 1]);
+            if !(ids.contains(&a.id) && ids.contains(&b.id)) {
+                i += 1;
+                continue;
+            }
+            let continues = a.media == b.media && (b.source_in - (a.source_in + a.duration)).secs().abs() < tiny.secs();
+            if !continues {
+                leftover = true;
+                i += 1;
+                continue;
+            }
+            let (keep, gone, at) = (a.id, b.id, a.duration);
+            let extra = b.duration;
+            for c in self.connected.iter_mut().filter(|c| c.anchor == gone) {
+                c.anchor = keep;
+                c.offset = c.offset + at;
+            }
+            for t in self.titles.iter_mut().filter(|t| t.anchor == gone) {
+                t.anchor = keep;
+                t.offset = t.offset + at;
+            }
+            for v in self.avatars.iter_mut().filter(|v| v.anchor == gone) {
+                v.anchor = keep;
+                v.offset = v.offset + at;
+            }
+            // The cut between them is gone, and so is a transition on it;
+            // one at the far end now belongs to the merged clip.
+            self.transitions.retain(|t| !(t.after == keep && t.edge == crate::transitions::TransitionEdge::End));
+            for t in self.transitions.iter_mut().filter(|t| t.after == gone && t.edge == crate::transitions::TransitionEdge::End) {
+                t.after = keep;
+            }
+            self.clips[i].duration = self.clips[i].duration + extra;
+            let _ = self.finish_remove(gone, i + 1);
+            joined += 1;
+        }
+        // Other rows: pieces in time order on each row.
+        let mut picked: Vec<(ClipId, i32, Time)> = self
+            .connected
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .filter_map(|c| self.connected_start(c).map(|s| (c.id, c.lane, s)))
+            .collect();
+        picked.sort_by(|x, y| x.1.cmp(&y.1).then(x.2.cmp(&y.2)));
+        let mut k = 0;
+        while k + 1 < picked.len() {
+            let (ida, lane_a, sa) = picked[k];
+            let (idb, lane_b, sb) = picked[k + 1];
+            let (Some(a), Some(b)) = (self.connected.iter().find(|c| c.id == ida).cloned(), self.connected.iter().find(|c| c.id == idb).cloned()) else {
+                k += 1;
+                continue;
+            };
+            let touching = lane_a == lane_b && (sb - (sa + a.duration)).secs().abs() < tiny.secs();
+            let continues = a.media == b.media && (b.source_in - (a.source_in + a.duration)).secs().abs() < tiny.secs();
+            if !(touching && continues) {
+                leftover = true;
+                k += 1;
+                continue;
+            }
+            // A transition at the far end of the second piece moves to the first.
+            self.transitions.retain(|t| !(t.after == ida && t.edge == crate::transitions::TransitionEdge::End));
+            for t in self.transitions.iter_mut().filter(|t| t.after == idb && t.edge == crate::transitions::TransitionEdge::End) {
+                t.after = ida;
+            }
+            if let Some(c) = self.connected.iter_mut().find(|c| c.id == ida) {
+                c.duration = c.duration + b.duration;
+            }
+            let _ = self.remove_connected(idb);
+            for g in &mut self.link_groups {
+                g.retain(|x| *x != idb);
+            }
+            self.link_groups.retain(|g| g.len() >= 2);
+            picked.remove(k + 1);
+            joined += 1;
+        }
+        (joined, leftover)
+    }
+
     /// Magnet: the clips `ids` slide back, row by row, to meet the clip before
     /// them (any size of gap), keeping their order. Returns how many moved.
     pub fn magnet_together(&mut self, ids: &[ClipId]) -> usize {
@@ -2202,6 +2292,29 @@ mod tests {
         assert_eq!(dur(&t, m), a_end + s(1.0));
         // The section is a second longer, and the next part starts a second later.
         assert_eq!(t.span_of(b).unwrap().start, b_start + s(1.0));
+    }
+
+    #[test]
+    fn merge_joins_split_pieces_back_into_one_clip() {
+        let (mut t, a, _b, _c) = three();
+        // A voice cut in two, and a different file touching it.
+        let v = t.connect(a, s(0.5), 9, "v", s(0.0), s(2.0), -1).unwrap();
+        let (l, r) = t.split_connected_at(v, s(1.5)).unwrap();
+        let other = t.connect(a, s(2.5), 7, "other", s(0.0), s(1.0), -1).unwrap();
+        let (n, leftover) = t.merge(&[l, r, other]);
+        assert_eq!(n, 1);
+        assert!(leftover);
+        let one = t.connected.iter().find(|c| c.id == l).unwrap();
+        assert_eq!(one.duration, s(2.0));
+        assert!(!t.connected.iter().any(|c| c.id == r));
+        // The main track too, keeping what sits on the second piece.
+        let (x, y) = t.split_at(s(2.0)).unwrap();
+        let on_y = t.connect(y, s(0.5), 5, "on y", s(0.0), s(0.5), 1).unwrap();
+        let before = t.connected_start(t.connected.iter().find(|c| c.id == on_y).unwrap()).unwrap();
+        assert_eq!(t.merge(&[x, y]), (1, false));
+        assert_eq!(t.span_of(x).unwrap().end, s(4.0));
+        let after = t.connected_start(t.connected.iter().find(|c| c.id == on_y).unwrap()).unwrap();
+        assert_eq!(before, after);
     }
 
     #[test]

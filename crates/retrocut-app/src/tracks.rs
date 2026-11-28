@@ -1663,6 +1663,27 @@ impl App {
                         self.status = if n == 0 { "Already touching: no gaps between the selected clips.".into() } else { format!("Pulled {n} clip{} together. Undo puts them back.", if n == 1 { "" } else { "s" }) };
                         done = true;
                     }
+                    if ui.button("🔗 Merge").on_hover_text("Pieces of one recording that touch become one clip again, with no cut in the middle. Clips from different recordings can't be one clip, so they are glued to move as one instead").clicked() {
+                        let ids = self.tracks.multi.clone();
+                        let mut result = (0, false);
+                        self.edit("Merge", |t| {
+                            result = t.merge(&ids);
+                            if result.1 {
+                                // What couldn't join moves as one block instead.
+                                let left: Vec<u64> = ids.iter().copied().filter(|id| t.clips.iter().any(|c| c.id == *id) || t.connected.iter().any(|c| c.id == *id)).collect();
+                                t.glue(&left);
+                            }
+                            Ok(())
+                        });
+                        let (n, glued) = result;
+                        self.tracks.multi.retain(|id| self.project.timeline.clips.iter().any(|c| c.id == *id) || self.project.timeline.connected.iter().any(|c| c.id == *id));
+                        self.status = match (n, glued) {
+                            (0, _) => "Those aren't pieces of one recording, so they were glued to move as one instead.".into(),
+                            (n, false) => format!("Merged {n} cut{} away: one clip again.", if n == 1 { "" } else { "s" }),
+                            (n, true) => format!("Merged {n} cut{}; the clips from other recordings were glued to move as one.", if n == 1 { "" } else { "s" }),
+                        };
+                        done = true;
+                    }
                     ui.separator();
                 }
                 ui.menu_button("Track & Link", |ui| {

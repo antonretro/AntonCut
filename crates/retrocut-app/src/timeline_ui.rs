@@ -985,7 +985,7 @@ impl App {
                                 let fill = self.track_fill(track, fill);
                                 // Clips glide to a new place (a ripple, an undo) instead
                                 // of jumping; while dragging they follow the pointer exactly.
-                                let glide_secs = if self.tracks.story_drag.is_some() || self.player.is_playing() { 0.0 } else { 0.14 };
+                                let glide_secs = if self.tracks.story_drag.is_some() || self.trim_drag.is_some() || self.player.is_playing() { 0.0 } else { 0.14 };
                                 let ctx = ui.ctx();
                                 let ga = ctx.animate_value_with_time(egui::Id::new(("glide-a", c.id)), s.start.secs() as f32, glide_secs);
                                 let gb = ctx.animate_value_with_time(egui::Id::new(("glide-b", c.id)), s.end.secs() as f32, glide_secs);
