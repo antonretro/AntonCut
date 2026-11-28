@@ -119,6 +119,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("voice_off_main_track", "Move voice (sound-only clips) off the main track onto a sound row: each such main-track clip becomes a black placeholder of the same length (so the video above it and everything after stays exactly where it is) and its sound goes on `lane` (default -1 = A2, Voice) at the same time, with its volume and fades. clip_ids: just these; default every sound-only main-track clip. One undo step.", &["clip_ids?:array", "lane?:number"]),
     ("gaps", "Do the clips touch? For every row above or below the main track, lists where two clips almost meet but don't: a gap or an overlap under `max` seconds (default 0.5), as row, time and size. Empty means every clip on every row either touches the next one exactly or has a real gap.", &["max?:number"]),
     ("close_tiny_gaps", "Close every gap under `max` seconds (default 0.5) between clips on each row by sliding the later clip back to meet the earlier one. Bigger gaps stay. One undo step.", &["max?:number"]),
+    ("tighten", "Tighten & close up, as in the timeline menu: takes the silence at the ends of the voice clips and the gaps between them out of the whole video, keeping `pad` seconds (default 0.15) of room around the sound. The gameplay and graphics above move up with the voice so everything stays lined up; sound effects (short clips on other sound rows) move with the moment they sat on; a music bed stays whole and just ends with its section. clip_ids: just these voice clips; default every clip on the voice rows (rows holding a transcribed recording, else A2). One undo step.", &["clip_ids?:array", "pad?:number"]),
     ("set_track", "Name a timeline row (track: its short name, V1, V2, A1, A2, A3, ...) or clear the name (name \"\" brings back the usual one), and optionally lock or hide it.", &["track:string", "name?:string", "locked?:boolean", "hidden?:boolean"]),
     ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
     ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts lead_in seconds (default 1) into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
@@ -2491,6 +2492,107 @@ impl Server {
                     Ok(())
                 })?;
                 self.changed(format!("Closed {n} tiny gap(s)"))
+            }
+            "tighten" => {
+                use retrocut_core::timeline::{lane_is_sound, sound_span};
+                let pad = a["pad"].as_f64().unwrap_or(0.15).clamp(0.0, 1.0);
+                let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+                let tl = &self.project.timeline;
+                let picked: Option<Vec<u64>> = a["clip_ids"].as_array().map(|v| v.iter().filter_map(Value::as_u64).collect());
+                // The voice rows: rows holding a transcribed recording, else A2.
+                let mut voice_lanes: Vec<i32> = tl
+                    .connected
+                    .iter()
+                    .filter(|c| lane_is_sound(c.lane) && self.project.transcripts.contains_key(&c.media))
+                    .map(|c| c.lane)
+                    .collect();
+                voice_lanes.sort();
+                voice_lanes.dedup();
+                if voice_lanes.is_empty() {
+                    voice_lanes.push(-1);
+                }
+                let chosen: Vec<&retrocut_core::Connected> = tl
+                    .connected
+                    .iter()
+                    .filter(|c| match &picked {
+                        Some(ids) => ids.contains(&c.id),
+                        None => voice_lanes.contains(&c.lane),
+                    })
+                    .filter(|c| lane_is_sound(c.lane))
+                    .collect();
+                if chosen.is_empty() {
+                    return Err("no voice clips to tighten (pass clip_ids, or put the voice on A2)".into());
+                }
+                let lanes: Vec<i32> = {
+                    let mut l: Vec<i32> = chosen.iter().map(|c| c.lane).collect();
+                    l.sort();
+                    l.dedup();
+                    l
+                };
+                // (start, end, sound start, sound end) on the timeline, in order.
+                let mut waves: std::collections::HashMap<retrocut_core::MediaId, Option<Vec<f32>>> = Default::default();
+                let mut voice: Vec<(f64, f64, f64, f64)> = Vec::new();
+                for c in &chosen {
+                    let Some(start) = tl.connected_start(c) else { continue };
+                    let peaks = waves
+                        .entry(c.media)
+                        .or_insert_with(|| self.project.media(c.media).and_then(|m| retrocut_media::thumbs::waveform(&m.path)))
+                        .as_deref();
+                    let (from, to) = (c.source_in.secs(), (c.source_in + c.duration).secs());
+                    let (s, e) = (start.secs(), (start + c.duration).secs());
+                    let (sa, sb) = peaks.and_then(|p| sound_span(p, rate, from, to, pad)).unwrap_or((from, to));
+                    voice.push((s, e, s + (sa - from), e - (to - sb)));
+                }
+                voice.sort_by(|x, y| x.0.total_cmp(&y.0));
+                // Before each clip's sound, after it, and the gap to the next one.
+                let mut ranges: Vec<(f64, f64)> = Vec::new();
+                for (i, v) in voice.iter().enumerate() {
+                    ranges.push((v.0, v.2));
+                    let next = voice.get(i + 1).map_or(v.1, |n| n.0.max(v.1));
+                    ranges.push((v.3, next));
+                }
+                ranges.retain(|r| r.1 - r.0 > 0.02);
+                ranges.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for r in ranges {
+                    match merged.last_mut() {
+                        Some(m) if r.0 <= m.1 + 0.001 => m.1 = m.1.max(r.1),
+                        _ => merged.push(r),
+                    }
+                }
+                if merged.is_empty() {
+                    return text(json!({ "said": "Already tight: no silence to take out" }));
+                }
+                // Sound effects: short clips on the other sound rows. They keep
+                // their length and move with the moment they sat on.
+                let removed_before = |t: f64| -> f64 { merged.iter().map(|r| (t.min(r.1) - r.0).max(0.0)).sum() };
+                let sfx: Vec<(u64, f64)> = tl
+                    .connected
+                    .iter()
+                    .filter(|c| lane_is_sound(c.lane) && !lanes.contains(&c.lane) && !c.linked && c.duration.secs() < 30.0)
+                    .filter_map(|c| tl.connected_start(c).map(|s| (c.id, s.secs())))
+                    .map(|(id, s)| (id, s - removed_before(s)))
+                    .collect();
+                let saved: f64 = merged.iter().map(|r| r.1 - r.0).sum();
+                let n = merged.len();
+                let sfx_ids: Vec<u64> = sfx.iter().map(|s| s.0).collect();
+                self.edit(|t| {
+                    for &(x, y) in merged.iter().rev() {
+                        t.close_up(Time::from_secs(x), Time::from_secs(y), |c| {
+                            !sfx_ids.contains(&c.id) && (lanes.contains(&c.lane) || c.linked || !lane_is_sound(c.lane))
+                        })?;
+                    }
+                    for &(id, at) in &sfx {
+                        if t.connected.iter().any(|c| c.id == id) {
+                            t.move_connected(id, Time::from_secs(at.max(0.0)), None)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!(
+                    "Tightened and closed up {n} gap(s): {saved:.1} s shorter. Gameplay moved with the voice, {} sound effect(s) kept on their moments, music stayed whole.",
+                    sfx.len()
+                ))
             }
             "set_track" => {
                 let track = string(a, "track")?.trim().to_uppercase();
