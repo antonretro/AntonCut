@@ -22,6 +22,16 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.6",
+        &[
+            "Much faster in big projects: clicking, trimming and the Blade no longer freeze, and reopening a project shows thumbnails and waveforms at once.",
+            "Overwrite by default, roll edits between touching clips, gentler snapping (5 px, never more than half a second), and a magnet icon where clips touch. Right-click > Magnet together.",
+            "Voice and music rows: A2 Voice, A3 Music. Right-click a voice on the main track > Move to the Voice row.",
+            "While playing, scroll freely; Follow playhead brings it back.",
+            "Check page: clips that almost touch but don't. AI tools: gaps, close_tiny_gaps, set_track, voice_off_main_track.",
+        ],
+    ),
+    (
         "0.3.5",
         &[
             "AI take picker: ask Claude or ChatGPT (connected to AntonCut's AI tools) to pick your takes. It reads your recording by meaning, keeps the last full version of each line (rewordings too), and lays it out in your open window as one undo step, every cut in silence.",
