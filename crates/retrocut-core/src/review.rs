@@ -126,6 +126,7 @@ pub fn kind_heading(kind: &str) -> &'static str {
         "missing_transition" => "Missing transitions",
         "missing_title" => "Missing title cards",
         "no_intro" => "Intro",
+        "near_gap" => "Clips that almost touch",
         "no_end_screen" => "End screen",
         "empty_title" => "Empty titles",
         "title_off_screen" | "title_outside_safe_area" => "Text near the edge",
@@ -385,8 +386,24 @@ pub fn problems_with(project: &Project, exists: &dyn Fn(&Path) -> bool, opts: &C
     text_checks(project, &mut out);
     caption_checks(project, &mut out);
     sound_checks(project, &mut out);
+    gap_checks(project, &mut out);
     out.sort_by(|a, b| a.at.total_cmp(&b.at).then(b.severity.cmp(&a.severity)));
     out
+}
+
+/// Clips that almost meet but don't: a sliver of a gap or a small overlap
+/// between two clips on one row, most likely a slip of the mouse.
+fn gap_checks(project: &Project, out: &mut Vec<Problem>) {
+    for (lane, at, gap) in project.timeline.near_misses(0.5) {
+        let row = format!("A{}", 1 - lane);
+        let row = if lane > 0 { format!("V{}", lane + 1) } else { row };
+        let text = if gap > 0.0 {
+            format!("A {:.2} s gap between two clips on {row}: they don't quite touch.", gap)
+        } else {
+            format!("Two clips on {row} overlap by {:.2} s.", -gap)
+        };
+        out.push(Problem::new(at, "near_gap", Severity::Info, text).fix("Close it: Ctrl+K > Close tiny gaps, or select them and right-click > Magnet together.", Some(("close_tiny_gaps", json!({})))));
+    }
 }
 
 /// Missing files, clips past the end, speech that can't be captioned.

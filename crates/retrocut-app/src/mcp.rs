@@ -117,6 +117,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id: just that file. Without it: the sound-only files on the timeline (voice recordings), not game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "all?:boolean", "again?:boolean"]),
     ("voice_off_main_track", "Move voice (sound-only clips) off the main track onto a sound row: each such main-track clip becomes a black placeholder of the same length (so the video above it and everything after stays exactly where it is) and its sound goes on `lane` (default -1 = A2, Voice) at the same time, with its volume and fades. clip_ids: just these; default every sound-only main-track clip. One undo step.", &["clip_ids?:array", "lane?:number"]),
+    ("gaps", "Do the clips touch? For every row above or below the main track, lists where two clips almost meet but don't: a gap or an overlap under `max` seconds (default 0.5), as row, time and size. Empty means every clip on every row either touches the next one exactly or has a real gap.", &["max?:number"]),
+    ("close_tiny_gaps", "Close every gap under `max` seconds (default 0.5) between clips on each row by sliding the later clip back to meet the earlier one. Bigger gaps stay. One undo step.", &["max?:number"]),
     ("set_track", "Name a timeline row (track: its short name, V1, V2, A1, A2, A3, ...) or clear the name (name \"\" brings back the usual one), and optionally lock or hide it.", &["track:string", "name?:string", "locked?:boolean", "hidden?:boolean"]),
     ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
     ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts lead_in seconds (default 1) into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
@@ -2466,6 +2468,27 @@ impl Server {
                 };
                 self.edit(|t| t.sound_to_row(&picks, black, lane))?;
                 self.changed(format!("Moved {} voice clip(s) off the main track onto row A{}", picks.len(), 1 - lane))
+            }
+            "gaps" => {
+                let max = a["max"].as_f64().unwrap_or(0.5);
+                let list: Vec<Value> = self
+                    .project
+                    .timeline
+                    .near_misses(max)
+                    .into_iter()
+                    .map(|(lane, at, gap)| json!({ "row": if lane > 0 { format!("V{}", lane + 1) } else { format!("A{}", 1 - lane) }, "at": (at * 100.0).round() / 100.0, "gap": (gap * 1000.0).round() / 1000.0, "kind": if gap > 0.0 { "gap" } else { "overlap" } }))
+                    .collect();
+                let summary = if list.is_empty() { "Every clip touches the next one exactly or has a real gap.".to_string() } else { format!("{} spots where clips almost touch.", list.len()) };
+                text(json!({ "summary": summary, "near_misses": list }))
+            }
+            "close_tiny_gaps" => {
+                let max = Time::from_secs(a["max"].as_f64().unwrap_or(0.5));
+                let mut n = 0;
+                self.edit(|t| {
+                    n = t.close_small_gaps(max);
+                    Ok(())
+                })?;
+                self.changed(format!("Closed {n} tiny gap(s)"))
             }
             "set_track" => {
                 let track = string(a, "track")?.trim().to_uppercase();

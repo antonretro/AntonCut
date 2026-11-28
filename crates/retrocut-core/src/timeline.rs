@@ -768,6 +768,30 @@ impl Timeline {
         self.close_gaps_among(None, max)
     }
 
+    /// Near misses: where two clips on a row above or below the main track
+    /// almost meet but don't, a gap or an overlap under `max` seconds (most
+    /// likely a slip of the mouse). Each is (row, time of the cut, size in
+    /// seconds: above 0 a gap, below 0 an overlap).
+    pub fn near_misses(&self, max: f64) -> Vec<(i32, f64, f64)> {
+        let mut rows: std::collections::BTreeMap<i32, Vec<(f64, f64)>> = Default::default();
+        for c in &self.connected {
+            if let Some(s) = self.connected_start(c) {
+                rows.entry(c.lane).or_default().push((s.secs(), (s + c.duration).secs()));
+            }
+        }
+        let mut out = Vec::new();
+        for (lane, mut row) in rows {
+            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for w in row.windows(2) {
+                let gap = w[1].0 - w[0].1;
+                if gap.abs() > 0.001 && gap.abs() < max {
+                    out.push((lane, w[0].1, gap));
+                }
+            }
+        }
+        out
+    }
+
     /// Magnet: the clips `ids` slide back, row by row, to meet the clip before
     /// them (any size of gap), keeping their order. Returns how many moved.
     pub fn magnet_together(&mut self, ids: &[ClipId]) -> usize {
@@ -1899,6 +1923,18 @@ mod tests {
         assert_eq!((voice.anchor, voice.lane, voice.offset, voice.duration), (b, -1, Time::ZERO, s(2.0)));
         assert_eq!(voice.source_in, s(1.0));
         assert!(t.sound_to_row(&[a], 99, 1).is_err());
+    }
+
+    #[test]
+    fn near_misses_find_slivers_but_not_real_gaps_or_touching_clips() {
+        let (mut t, a, _b, _c) = three();
+        t.connect(a, s(0.0), 8, "x", s(0.0), s(1.0), -1).unwrap();
+        t.connect(a, s(1.0), 8, "touching", s(0.0), s(1.0), -1).unwrap();
+        t.connect(a, s(2.1), 8, "sliver", s(0.0), s(1.0), -1).unwrap();
+        t.connect(a, s(9.0), 8, "real gap", s(0.0), s(1.0), -1).unwrap();
+        let n = t.near_misses(0.5);
+        assert_eq!(n.len(), 1);
+        assert!((n[0].1 - 2.0).abs() < 1e-9 && (n[0].2 - 0.1).abs() < 1e-9);
     }
 
     #[test]
