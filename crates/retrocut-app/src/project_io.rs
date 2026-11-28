@@ -303,6 +303,8 @@ impl App {
                 };
                 self.remember(&open_path);
                 self.path = Some(open_path);
+                // Back where you were: zoom, scroll and playhead.
+                self.restore_view();
             }
             Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
         }

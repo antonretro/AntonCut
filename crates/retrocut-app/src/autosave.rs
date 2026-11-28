@@ -291,6 +291,8 @@ impl App {
     /// Write the project now, without asking anything. Used by autosave and
     /// when the window closes. An empty new project is not given a file.
     pub(crate) fn save_now(&mut self) {
+        // Where you are in it, kept with each save.
+        self.remember_view();
         if !self.dirty {
             return;
         }

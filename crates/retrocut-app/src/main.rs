@@ -20,6 +20,7 @@ mod ready_ui;
 mod voice_ui;
 mod voice_takes;
 mod second_screen;
+mod view_memory;
 mod voice_editor_ui;
 mod footage_picker_ui;
 mod learn_ui;
@@ -2337,6 +2338,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Where you were, for next time this project opens.
+        self.remember_view();
         // A normal close: the next start shouldn't think it crashed.
         self.clear_crash_note();
         // Never leave ffmpeg writing a half file after the window closes.
