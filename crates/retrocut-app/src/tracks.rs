@@ -577,6 +577,9 @@ pub struct State {
     /// How far the lanes are scrolled sideways, in pixels, and where they
     /// were on screen last frame: zooming keeps a point in place with these.
     pub scroll_x: f32,
+    /// While playing, scrolling the timeline yourself stops it following the
+    /// playhead until "Follow playhead" (or play) turns following back on.
+    pub follow_off: bool,
     /// Smooth zoom: the zoom being eased towards, and the point (pixels from
     /// the left of the lanes) kept still while it happens.
     pub zoom_goal: Option<(f32, f32)>,
@@ -620,6 +623,7 @@ impl Default for State {
             box_select: None,
             multi: Vec::new(),
             scroll_x: 0.0,
+            follow_off: false,
             zoom_goal: None,
             lanes_view: None,
             key_drag: None,
@@ -1452,6 +1456,17 @@ impl App {
                         done |= self.caption_clip_menu(ui, id);
                         if can_detach || multi_audio {
                             ui.separator();
+                        }
+                        // A sound-only clip on the main track (a voice): its sound moves
+                        // down to the Voice row and a black placeholder keeps the time.
+                        let sound_only = |a: &App, cid: ClipId| a.project.timeline.clip(cid).and_then(|c| a.project.media(c.media)).is_some_and(|m| m.has_audio && !m.has_video);
+                        if sound_only(self, id) {
+                            let picked: Vec<ClipId> = if self.tracks.multi.contains(&id) { self.tracks.multi.iter().copied().filter(|c| sound_only(self, *c)).collect() } else { vec![id] };
+                            let label = if picked.len() > 1 { format!("Move to the Voice row ({} clips)", picked.len()) } else { "Move to the Voice row".to_string() };
+                            if ui.button(label).on_hover_text("Its sound goes down to A2 (Voice) at the same time; a black placeholder keeps its place on the main track, so nothing shifts").clicked() {
+                                self.sound_to_voice_row(&picked);
+                                done = true;
+                            }
                         }
                         if can_detach {
                             if ui.button("Detach audio to A2").on_hover_text("Moves this clip's sound to A2 so you can edit or delete video and audio separately").clicked() {

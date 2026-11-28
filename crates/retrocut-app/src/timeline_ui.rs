@@ -367,9 +367,23 @@ impl App {
                         moved
                     });
                     let playing = self.player.is_playing();
-                    if (playing && (x > width * 0.92 || x < 0.0)) || (!playing && moved && !(0.0..=width).contains(&x)) {
+                    // Scrolled by hand while playing (the view moved without us moving
+                    // it): stop following until asked to again.
+                    let (last_x, ours) = ui.ctx().data_mut(|d| (d.get_temp::<f32>(egui::Id::new("follow-last-x")), d.get_temp::<bool>(egui::Id::new("follow-ours")).unwrap_or(false)));
+                    if playing && !ours && last_x.is_some_and(|l| (l - self.tracks.scroll_x).abs() > 1.0) {
+                        self.tracks.follow_off = true;
+                    }
+                    if !playing {
+                        self.tracks.follow_off = false;
+                    }
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(egui::Id::new("follow-last-x"), self.tracks.scroll_x);
+                        d.insert_temp(egui::Id::new("follow-ours"), false);
+                    });
+                    if (playing && !self.tracks.follow_off && (x > width * 0.92 || x < 0.0)) || (!playing && moved && !(0.0..=width).contains(&x)) {
                         let lead = if playing { width * 0.08 } else { width * 0.3 };
                         self.s.scroll_to = Some((self.playhead.secs() as f32 * self.px_per_sec - lead).max(0.0));
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("follow-ours"), true));
                     }
                 }
                 if let Some(x) = self.s.scroll_to.take() {
@@ -382,6 +396,14 @@ impl App {
                     let (resp, full) = ui.allocate_painter(size, Sense::click_and_drag());
                     let o = resp.rect.min;
                     self.tracks.scroll_x = view.left() - o.x;
+                    if self.tracks.follow_off && self.player.is_playing() {
+                        let at = egui::Rect::from_min_size(egui::pos2(view.right() - 150.0, view.top() + 4.0), Vec2::new(140.0, 22.0));
+                        if ui.put(at, egui::Button::new(egui::RichText::new("⟲ Follow playhead").strong()).fill(accent())).on_hover_text("Go back to the playhead and follow it while it plays").clicked() {
+                            self.tracks.follow_off = false;
+                            self.s.scroll_to = Some((self.playhead.secs() as f32 * self.px_per_sec - self.s.view_width * 0.08).max(0.0));
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("follow-ours"), true));
+                        }
+                    }
                     self.tracks.lanes_view = Some(view);
                     let x_of = |t: Time| o.x + t.secs() as f32 * pps;
                     full.rect_filled(resp.rect, 0.0, BG0);
@@ -728,12 +750,9 @@ impl App {
                                 // Caption edges follow the clip as it is now; the ones at
                                 // its moving edge would hold the edge where it is.
                                 let live = trim_edge(&self.project.timeline, drag.kind, drag.clip_id);
-                                points.extend(
-                                    self.caption_lines()
-                                        .iter()
-                                        .flat_map(|l| [l.start.secs(), l.end.secs()])
-                                        .filter(|p| live.is_none_or(|e| (p - e.secs()).abs() > 0.02)),
-                                );
+                                // (Not caption lines: with a long transcript they made every
+                                // trim sticky.)
+                                let _ = live;
                                 // On the storyline the next clip starts where this edge
                                 // was; snapping to that would only make the edge sticky.
                                 if !matches!(
@@ -750,8 +769,40 @@ impl App {
                                     guide = Some(at);
                                 }
                             }
+                            // The edit point between two clips that touch on one row moves
+                            // both (a roll, as in Resolve): one gets longer, the other shorter.
+                            let conn_edge = |t: &Timeline, id: ClipId| t.connected.iter().find(|c| c.id == id).and_then(|c| t.connected_start(c).map(|s| (c.lane, s, s + c.duration)));
+                            let partner: Option<(ClipId, Time)> = match drag.kind {
+                                edit_tools::TrimKind::ConnStart | edit_tools::TrimKind::ConnEnd => conn_edge(&drag.snapshot, drag.clip_id).and_then(|(lane, s, e)| {
+                                    let edge = if drag.kind == edit_tools::TrimKind::ConnEnd { e } else { s };
+                                    drag.snapshot
+                                        .connected
+                                        .iter()
+                                        .filter(|o| o.id != drag.clip_id && o.lane == lane)
+                                        .find(|o| {
+                                            drag.snapshot.connected_start(o).is_some_and(|os| {
+                                                let other = if drag.kind == edit_tools::TrimKind::ConnEnd { os } else { os + o.duration };
+                                                (other - edge).secs().abs() < 0.01
+                                            })
+                                        })
+                                        .map(|o| (o.id, self.project.media(o.media).map_or(o.source_in + o.duration, Self::media_len)))
+                                }),
+                                _ => None,
+                            };
+                            let overwrite = !self.x.settings.stack_clips;
                             let apply = |dt: Time| -> (Timeline, Result<(), retrocut_core::EditError>) {
                                 let mut next = drag.snapshot.clone();
+                                if let Some((other, other_len)) = partner {
+                                    let res = match drag.kind {
+                                        edit_tools::TrimKind::ConnEnd => next
+                                            .trim_connected_end(drag.clip_id, dt, drag.media_duration)
+                                            .and_then(|()| next.trim_connected_start_ext(other, dt, other_len)),
+                                        _ => next
+                                            .trim_connected_start_ext(drag.clip_id, dt, drag.media_duration)
+                                            .and_then(|()| next.trim_connected_end(other, dt, other_len)),
+                                    };
+                                    return (next, res);
+                                }
                                 let res = match drag.kind {
                                     edit_tools::TrimKind::RippleStart => next.trim_start(drag.clip_id, dt),
                                     edit_tools::TrimKind::RippleEnd => next.trim_end(drag.clip_id, dt),
@@ -762,6 +813,12 @@ impl App {
                                     edit_tools::TrimKind::ConnEnd => next.trim_connected_end(drag.clip_id, dt, drag.media_duration),
                                     edit_tools::TrimKind::TitleStart => next.trim_title_start(drag.clip_id, dt),
                                     edit_tools::TrimKind::TitleEnd => next.trim_title_end(drag.clip_id, dt),
+                                };
+                                // A connected clip made longer overwrites what it now covers
+                                // on its row (unless stacking is chosen).
+                                let res = match (res, drag.kind) {
+                                    (Ok(()), edit_tools::TrimKind::ConnStart | edit_tools::TrimKind::ConnEnd) if overwrite => next.overwrite_under(drag.clip_id, &[]).map(|_| ()),
+                                    (r, _) => r,
                                 };
                                 (next, res)
                             };

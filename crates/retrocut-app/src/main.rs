@@ -828,6 +828,26 @@ impl App {
         self.connect_media_at(id, self.playhead, lane);
     }
 
+    /// The black picture used for placeholders, added to the project if needed.
+    pub(crate) fn black_media(&mut self) -> Option<MediaId> {
+        if let Some(m) = self.project.media.iter().find(|m| m.path.to_string_lossy() == "antoncut-bg:color/000000") {
+            return Some(m.id);
+        }
+        let bg = crate::backgrounds_ui::from_kind("black", None, None)?;
+        let f = self.project.format();
+        let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
+        Some(self.project.add_media(crate::backgrounds_ui::media_item(bg, (f.width, f.height), fps)))
+    }
+
+    /// Moves voice clips off the main track onto A2 (Voice); see
+    /// `Timeline::sound_to_row`. One undo step.
+    pub(crate) fn sound_to_voice_row(&mut self, ids: &[retrocut_core::timeline::ClipId]) {
+        let Some(black) = self.black_media() else { return };
+        if let Some(n) = self.edit("Moved voice to the Voice row", |t| t.sound_to_row(ids, black, -1)) {
+            self.status = format!("Moved {n} voice clip{} to the Voice row (A2). Black placeholders keep their place on the main track.", if n == 1 { "" } else { "s" });
+        }
+    }
+
     fn connect_media_at(&mut self, id: MediaId, at: Time, lane: i32) {
         let Some(m) = self.project.media(id).cloned() else { return };
         if self.project.timeline.clips.is_empty() {

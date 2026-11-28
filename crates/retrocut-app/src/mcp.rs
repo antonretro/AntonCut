@@ -116,6 +116,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
     ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id: just that file. Without it: the sound-only files on the timeline (voice recordings), not game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "all?:boolean", "again?:boolean"]),
+    ("voice_off_main_track", "Move voice (sound-only clips) off the main track onto a sound row: each such main-track clip becomes a black placeholder of the same length (so the video above it and everything after stays exactly where it is) and its sound goes on `lane` (default -1 = A2, Voice) at the same time, with its volume and fades. clip_ids: just these; default every sound-only main-track clip. One undo step.", &["clip_ids?:array", "lane?:number"]),
     ("set_track", "Name a timeline row (track: its short name, V1, V2, A1, A2, A3, ...) or clear the name (name \"\" brings back the usual one), and optionally lock or hide it.", &["track:string", "name?:string", "locked?:boolean", "hidden?:boolean"]),
     ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
     ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts lead_in seconds (default 1) into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
@@ -2438,6 +2439,34 @@ impl Server {
                 text(self.captions())
             }
             "list_captions" => text(self.captions()),
+            "voice_off_main_track" => {
+                let lane = a["lane"].as_i64().map(|l| l as i32).filter(|&l| l < 0).unwrap_or(-1);
+                let only: Option<Vec<u64>> = a["clip_ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).collect());
+                let sound_only = |id: u64, p: &Project| p.media(id).is_some_and(|m| m.has_audio && !m.has_video);
+                let picks: Vec<u64> = self
+                    .project
+                    .timeline
+                    .clips
+                    .iter()
+                    .filter(|c| only.as_ref().map_or(true, |o| o.contains(&c.id)) && sound_only(c.media, &self.project))
+                    .map(|c| c.id)
+                    .collect();
+                if picks.is_empty() {
+                    return Err("no sound-only clips on the main track".into());
+                }
+                // One black picture, reused for every placeholder.
+                let black = match self.project.media.iter().find(|m| m.path.to_string_lossy() == "antoncut-bg:color/000000").map(|m| m.id) {
+                    Some(id) => id,
+                    None => {
+                        let bg = crate::backgrounds_ui::from_kind("black", None, None).ok_or("couldn't make a black placeholder")?;
+                        let f = self.project.format();
+                        let fps = f.fps_num.max(1) as f64 / f.fps_den.max(1) as f64;
+                        self.project.add_media(crate::backgrounds_ui::media_item(bg, (f.width, f.height), fps))
+                    }
+                };
+                self.edit(|t| t.sound_to_row(&picks, black, lane))?;
+                self.changed(format!("Moved {} voice clip(s) off the main track onto row A{}", picks.len(), 1 - lane))
+            }
             "set_track" => {
                 let track = string(a, "track")?.trim().to_uppercase();
                 if track.is_empty() {

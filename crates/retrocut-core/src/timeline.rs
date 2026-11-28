@@ -731,6 +731,35 @@ impl Timeline {
     /// rest of `ids` is ignored. Returns how many pieces there are and the
     /// row they are on. Clips that let the one below show through (keyed,
     /// faded or shrunk) will look different afterwards: this goes by time only.
+    /// Moves the sound of main-track clips `ids` onto sound row `lane`: each
+    /// clip stays on the main track (same id, same length, so what is
+    /// attached to it and everything after keeps its place) but shows
+    /// `placeholder` (a black picture) instead, and its sound goes on the
+    /// row at the same time with its volume and fades. Returns how many.
+    pub fn sound_to_row(&mut self, ids: &[ClipId], placeholder: MediaId, lane: i32) -> Result<usize, EditError> {
+        if lane >= 0 {
+            return Err(EditError::StorylineLane);
+        }
+        let forever = Time::from_secs(24.0 * 3600.0);
+        let mut moved = 0;
+        for &id in ids {
+            let i = self.index_of(id)?;
+            let old = self.clips[i].clone();
+            let c = &mut self.clips[i];
+            c.media = placeholder;
+            c.name = "Black".into();
+            c.source_in = Time::ZERO;
+            c.media_duration = forever;
+            c.sound = Sound::default();
+            let v = self.connect(id, Time::ZERO, old.media, &old.name, old.source_in, old.duration, lane)?;
+            if let Some(conn) = self.connected.iter_mut().find(|x| x.id == v) {
+                conn.sound = old.sound.clone();
+            }
+            moved += 1;
+        }
+        Ok(moved)
+    }
+
     /// Closes the small accidental gaps between clips on each row above or
     /// below the main track: a clip that starts less than `max` after the one
     /// before it ends moves back to meet it. Bigger gaps are left alone (they
@@ -1845,6 +1874,21 @@ mod tests {
             .collect();
         spans.sort_by(|x, y| x.0.total_cmp(&y.0));
         assert_eq!(spans, vec![(0.0, 1.0, 8), (1.0, 3.0, 9), (3.0, 6.0, 8)]);
+    }
+
+    #[test]
+    fn sound_moves_off_the_main_track_and_nothing_shifts() {
+        let (mut t, a, b, _c) = three();
+        let before: Vec<(ClipId, Time)> = t.spans().iter().map(|s| (s.id, s.start)).collect();
+        assert_eq!(t.sound_to_row(&[b], 99, -1), Ok(1));
+        let after: Vec<(ClipId, Time)> = t.spans().iter().map(|s| (s.id, s.start)).collect();
+        assert_eq!(before, after);
+        let clip = t.clips.iter().find(|c| c.id == b).unwrap();
+        assert_eq!(clip.media, 99);
+        let voice = t.connected.iter().find(|c| c.media == 2).unwrap();
+        assert_eq!((voice.anchor, voice.lane, voice.offset, voice.duration), (b, -1, Time::ZERO, s(2.0)));
+        assert_eq!(voice.source_in, s(1.0));
+        assert!(t.sound_to_row(&[a], 99, 1).is_err());
     }
 
     #[test]
