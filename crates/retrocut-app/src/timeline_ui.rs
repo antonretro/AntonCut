@@ -2479,15 +2479,40 @@ impl App {
         let max_offset = (total * pps + 300.0 - self.s.view_width).max(0.0);
         ui.horizontal(|ui| {
             ui.add_space(HEAD);
-            let mut offset = self.tracks.scroll_x.clamp(0.0, max_offset);
-            ui.spacing_mut().slider_width = (ui.available_width() - 12.0).max(1.0);
-            if ui.add_enabled(max_offset > 0.0, egui::Slider::new(&mut offset, 0.0..=max_offset).show_value(false))
-                .on_hover_text("Scroll timeline horizontally")
-                .changed()
-            {
-                self.s.scroll_to = Some(offset);
-                ui.ctx().request_repaint();
+            // A scroll bar that moves with the hand: the handle shows how much of
+            // the video is in view, and dragging moves the view at a gentle
+            // speed (Preferences > Scroll bar speed). Shift: extra fine.
+            let offset = self.tracks.scroll_x.clamp(0.0, max_offset);
+            let (bar, resp) = ui.allocate_exact_size(Vec2::new((ui.available_width() - 12.0).max(1.0), 14.0), Sense::click_and_drag());
+            let content = (max_offset + self.s.view_width).max(1.0);
+            let thumb_w = (bar.width() * self.s.view_width / content).clamp(36.0, bar.width());
+            let room = (bar.width() - thumb_w).max(1.0);
+            let thumb_x = bar.left() + if max_offset > 0.0 { room * offset / max_offset } else { 0.0 };
+            let thumb = Rect::from_min_size(Pos2::new(thumb_x, bar.top() + 2.0), Vec2::new(thumb_w, bar.height() - 4.0));
+            let p = ui.painter();
+            p.rect_filled(bar.shrink2(Vec2::new(0.0, 4.0)), 3.0, Color32::from_gray(40));
+            p.rect_filled(thumb, 5.0, if resp.dragged() || resp.hovered() { accent() } else { Color32::from_gray(120) });
+            if max_offset > 0.0 {
+                if resp.dragged() {
+                    let dx = ui.input(|i| i.pointer.delta().x);
+                    let fine = ui.input(|i| i.modifiers.shift);
+                    // Content pixels per bar pixel, as a normal scroll bar would move…
+                    let ratio = max_offset / room;
+                    // …slowed when zoomed in, so a small move is a small move.
+                    let speed = self.x.settings.scroll_bar_speed().clamp(0.05, 1.0) * if fine { 0.2 } else { 1.0 };
+                    let step = dx * (ratio * speed).max(1.0).min(ratio);
+                    self.s.scroll_to = Some((offset + step).clamp(0.0, max_offset));
+                    ui.ctx().request_repaint();
+                } else if resp.clicked() {
+                    // A click beside the handle pages one screen that way.
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let page = self.s.view_width * 0.9;
+                        let to = if pos.x < thumb.left() { offset - page } else if pos.x > thumb.right() { offset + page } else { offset };
+                        self.s.scroll_to = Some(to.clamp(0.0, max_offset));
+                    }
+                }
             }
+            resp.on_hover_text("Drag to scroll (hold Shift for fine moves). Click beside the handle to move a screen. Speed: Preferences > Scroll bar speed.");
         });
     }
 }

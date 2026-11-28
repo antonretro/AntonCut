@@ -2569,6 +2569,13 @@ impl App {
                     self.second_screen(ctx);
                     let timeline = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| {
                         let _s = perf::span("timeline");
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("The viewer is on its own window (second screen).").small().color(DIM));
+                            if ui.small_button("⧉ Bring the viewer back").on_hover_text("Closes the second-screen window and puts the viewer back here (also View > Viewer on second screen)").clicked() {
+                                crate::second_screen::set(ui.ctx(), false);
+                            }
+                        });
                         self.timeline(ui)
                     });
                     self.h.areas.insert("timeline", timeline.response.rect);

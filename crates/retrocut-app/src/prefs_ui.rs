@@ -165,6 +165,12 @@ impl App {
         if ui.checkbox(&mut self.x.settings.stack_clips, "Stack clips instead of overwriting").on_hover_text("Off (as in other editors): a clip dropped or moved onto a row cuts away what it covers on that row. On: it stacks over it. Hold Alt while dropping to do the other one once").changed() {
             self.x.settings.save();
         }
+        heading(ui, "Scroll bar speed");
+        let mut speed = self.x.settings.scroll_bar_speed() * 100.0;
+        if ui.add(egui::Slider::new(&mut speed, 5.0..=100.0).suffix(" %")).on_hover_text("How fast dragging the timeline's scroll bar moves the view when zoomed in. 100 % is a normal scroll bar; lower is gentler. Shift while dragging is always extra fine").changed() {
+            self.x.settings.scroll_bar_speed_set = Some(speed / 100.0);
+            self.x.settings.save();
+        }
         heading(ui, "Skimming");
         if ui.checkbox(&mut self.x.settings.skim, "Skim every clip, not just the selected one").on_hover_text("Off (as in Resolve): hovering shows frames in the viewer only over the selected clip, which keeps editing smooth in big projects. On: any clip under the mouse").changed() {
             self.x.settings.save();

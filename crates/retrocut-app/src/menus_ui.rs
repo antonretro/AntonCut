@@ -262,6 +262,13 @@ impl App {
             }
         });
         ui.menu_button("View", |ui| {
+            // The viewer in a window of its own, for a second monitor.
+            let mut second = crate::second_screen::is_on(ui.ctx());
+            if ui.checkbox(&mut second, "Viewer on second screen").on_hover_text("The picture in a window of its own to put on your other monitor; the timeline takes the viewer's place here. Untick to bring the viewer back").clicked() {
+                crate::second_screen::set(ui.ctx(), second);
+                ui.close_menu();
+            }
+            ui.separator();
             // Panels on the Edit page.
             if ui.checkbox(&mut self.show_pool, "Media Pool").clicked() {
                 ui.close_menu();

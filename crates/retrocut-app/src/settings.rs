@@ -76,6 +76,9 @@ pub struct Settings {
     /// of overwriting it (the default, as in other editors). Alt does the
     /// other one for a single drop.
     pub stack_clips: bool,
+    /// How fast dragging the timeline's scroll bar moves the view, as a share
+    /// of a normal scroll bar (0 = the default, 0.3).
+    pub scroll_bar_speed_set: Option<f32>,
     /// Default viewer preview quality: 0 = Fast (540p), 1 = High (720p), 2 = Full (Native).
     pub default_preview_quality: u8,
     /// Cross-track vertical drag lock deadzone in pixels (None = 32 px).
@@ -87,6 +90,11 @@ fn home(var: &str) -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Scroll bar drag speed (see `scroll_bar_speed_set`).
+    pub fn scroll_bar_speed(&self) -> f32 {
+        self.scroll_bar_speed_set.unwrap_or(0.3)
+    }
+
     pub fn file() -> PathBuf {
         let base = home("APPDATA").or_else(|| home("HOME").map(|h| h.join(".config"))).unwrap_or_default();
         // Still the old name, so settings from before the rename are kept.
