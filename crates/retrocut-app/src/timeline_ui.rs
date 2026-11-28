@@ -2440,6 +2440,8 @@ impl App {
                     // A small magnet on the line between two clips on a row that touch
                     // exactly (no gap): no magnet there means there is a gap.
                     {
+                        // Kept inside the clip rows: never drawn over the title rows.
+                        let p = p.with_clip_rect(rows_view);
                         let tl = &self.project.timeline;
                         let mut by_lane: std::collections::HashMap<i32, Vec<(Time, Time, Rect)>> = Default::default();
                         for &(id, rect, lane, _) in &conn_rects {
@@ -2453,7 +2455,8 @@ impl App {
                             row.sort_by_key(|r| r.0);
                             for w in row.windows(2) {
                                 let (a, b) = (w[0], w[1]);
-                                if (b.0 - a.1).secs().abs() > 0.001 || !view.x_range().contains(a.2.right()) {
+                                // Not between slivers too narrow to read: they'd only crowd the row.
+                                if (b.0 - a.1).secs().abs() > 0.001 || !view.x_range().contains(a.2.right()) || a.2.width() < 28.0 || b.2.width() < 28.0 {
                                     continue;
                                 }
                                 let c = Pos2::new((a.2.right() + b.2.left()) * 0.5, a.2.top() + 9.0);
