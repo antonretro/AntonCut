@@ -2375,6 +2375,36 @@ impl App {
                         self.skim = None;
                     }
 
+                    // A small magnet on the line between two clips on a row that touch
+                    // exactly (no gap): no magnet there means there is a gap.
+                    {
+                        let tl = &self.project.timeline;
+                        let mut by_lane: std::collections::HashMap<i32, Vec<(Time, Time, Rect)>> = Default::default();
+                        for &(id, rect, lane, _) in &conn_rects {
+                            if let Some(c) = tl.connected.iter().find(|c| c.id == id) {
+                                if let Some(s) = tl.connected_start(c) {
+                                    by_lane.entry(lane).or_default().push((s, s + c.duration, rect));
+                                }
+                            }
+                        }
+                        for row in by_lane.values_mut() {
+                            row.sort_by_key(|r| r.0);
+                            for w in row.windows(2) {
+                                let (a, b) = (w[0], w[1]);
+                                if (b.0 - a.1).secs().abs() > 0.001 || !view.x_range().contains(a.2.right()) {
+                                    continue;
+                                }
+                                let c = Pos2::new((a.2.right() + b.2.left()) * 0.5, a.2.top() + 9.0);
+                                let ink = Color32::from_rgb(235, 235, 240);
+                                let shape = [c + Vec2::new(-3.5, -4.0), c + Vec2::new(-3.5, 1.0), c + Vec2::new(-1.8, 3.6), c + Vec2::new(1.8, 3.6), c + Vec2::new(3.5, 1.0), c + Vec2::new(3.5, -4.0)];
+                                p.circle_filled(c, 6.5, Color32::from_black_alpha(170));
+                                p.add(egui::Shape::line(shape.to_vec(), Stroke::new(1.8_f32, ink)));
+                                p.line_segment([c + Vec2::new(-3.5, -4.0), c + Vec2::new(-3.5, -2.2)], Stroke::new(2.2_f32, Color32::from_rgb(230, 60, 60)));
+                                p.line_segment([c + Vec2::new(3.5, -4.0), c + Vec2::new(3.5, -2.2)], Stroke::new(2.2_f32, Color32::from_rgb(230, 60, 60)));
+                            }
+                        }
+                    }
+
                     // Export End Line: dims scratchpad clips past `export_end`.
                     if let Some(end_t) = self.project.timeline.export_end {
                         let ex = x_of(end_t);

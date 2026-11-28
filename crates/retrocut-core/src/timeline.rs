@@ -765,7 +765,17 @@ impl Timeline {
     /// before it ends moves back to meet it. Bigger gaps are left alone (they
     /// are meant). Returns how many gaps were closed.
     pub fn close_small_gaps(&mut self, max: Time) -> usize {
-        let mut lanes: Vec<i32> = self.connected.iter().map(|c| c.lane).collect();
+        self.close_gaps_among(None, max)
+    }
+
+    /// Magnet: the clips `ids` slide back, row by row, to meet the clip before
+    /// them (any size of gap), keeping their order. Returns how many moved.
+    pub fn magnet_together(&mut self, ids: &[ClipId]) -> usize {
+        self.close_gaps_among(Some(ids), Time::from_secs(f64::MAX / 4.0))
+    }
+
+    fn close_gaps_among(&mut self, only: Option<&[ClipId]>, max: Time) -> usize {
+        let mut lanes: Vec<i32> = self.connected.iter().filter(|c| only.is_none_or(|o| o.contains(&c.id))).map(|c| c.lane).collect();
         lanes.sort();
         lanes.dedup();
         let mut closed = 0;
@@ -773,7 +783,7 @@ impl Timeline {
             let mut row: Vec<(ClipId, Time)> = self
                 .connected
                 .iter()
-                .filter(|c| c.lane == lane)
+                .filter(|c| c.lane == lane && only.is_none_or(|o| o.contains(&c.id)))
                 .filter_map(|c| self.connected_start(c).map(|s| (c.id, s)))
                 .collect();
             row.sort_by_key(|r| r.1);
@@ -1889,6 +1899,17 @@ mod tests {
         assert_eq!((voice.anchor, voice.lane, voice.offset, voice.duration), (b, -1, Time::ZERO, s(2.0)));
         assert_eq!(voice.source_in, s(1.0));
         assert!(t.sound_to_row(&[a], 99, 1).is_err());
+    }
+
+    #[test]
+    fn magnet_pulls_the_selected_clips_together() {
+        let (mut t, a, _b, _c) = three();
+        let x = t.connect(a, s(0.0), 8, "x", s(0.0), s(1.0), -1).unwrap();
+        let y = t.connect(a, s(3.0), 8, "y", s(0.0), s(1.0), -1).unwrap();
+        let z = t.connect(a, s(9.0), 8, "z", s(0.0), s(1.0), -1).unwrap();
+        assert_eq!(t.magnet_together(&[x, y]), 1);
+        let start = |id| t.connected_start(t.connected.iter().find(|c| c.id == id).unwrap()).unwrap().secs();
+        assert_eq!((start(x), start(y), start(z)), (0.0, 1.0, 9.0));
     }
 
     #[test]

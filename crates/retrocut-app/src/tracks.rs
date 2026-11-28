@@ -1661,6 +1661,16 @@ impl App {
                     }
                     done |= self.link_and_preset_menu(ui, id);
                     if sel_count > 1 {
+                        if ui.button("🧲 Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
+                            let ids = self.tracks.multi.clone();
+                            let mut n = 0;
+                            self.edit("Magnet together", |t| {
+                                n = t.magnet_together(&ids);
+                                Ok(())
+                            });
+                            self.status = if n == 0 { "Already touching: no gaps between the selected clips.".into() } else { format!("Pulled {n} clip{} together. Undo puts them back.", if n == 1 { "" } else { "s" }) };
+                            done = true;
+                        }
                         ui.separator();
                         if ui
                             .button("Bake to one row")
