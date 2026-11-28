@@ -51,7 +51,7 @@ impl Piece {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrackStyle {
-    /// Empty: the usual name ("Main", "Overlay", "Music & VO").
+    /// Empty: the usual name ("Main", "Overlay", "Voice", "Music").
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     /// Tints the header badge and the clips on the track.
@@ -257,11 +257,18 @@ impl Project {
     }
 
     /// Writes to a temp file first, then swaps it in, so a crash mid-save
-    /// can't destroy the old project.
+    /// can't destroy the old project. The temp file is flushed to disk before
+    /// the swap, so the PC losing power right after a save can't leave an
+    /// empty project behind.
     pub fn save(&self, path: &Path) -> Result<(), ProjectError> {
+        use std::io::Write;
         let json = serde_json::to_string_pretty(self)?;
         let tmp = path.with_extension("acproj.tmp");
-        std::fs::write(&tmp, json)?;
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            f.sync_all()?;
+        }
         std::fs::rename(&tmp, path)?;
         Ok(())
     }

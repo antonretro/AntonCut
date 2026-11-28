@@ -53,20 +53,14 @@ impl App {
         self.tracks.zoom_goal = Some((new, anchor));
     }
 
-    /// Once a frame: ease the zoom a step towards its goal (about 0.15 s),
-    /// keeping the anchor point still.
+    /// Applies a pending zoom straight away, keeping the anchor point still.
+    /// (It used to ease over about 0.15 s, but the scroll correction landed a
+    /// frame late, so the timeline wobbled; Anthony asked for no bounce.)
     fn ease_zoom(&mut self, ctx: &egui::Context) {
-        let Some((goal, anchor)) = self.tracks.zoom_goal else { return };
+        let Some((goal, anchor)) = self.tracks.zoom_goal.take() else { return };
         let old = self.px_per_sec;
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.1);
-        let k = 1.0 - (-dt * 22.0).exp();
-        let mut new = (old.ln() + (goal.ln() - old.ln()) * k).exp();
-        if (new / goal - 1.0).abs() < 0.004 {
-            new = goal;
-            self.tracks.zoom_goal = None;
-        } else {
-            ctx.request_repaint();
-        }
+        let new = goal;
+        ctx.request_repaint();
         let offset = self.s.scroll_to.unwrap_or(self.tracks.scroll_x);
         self.px_per_sec = new;
         self.s.scroll_to = Some(tracks::zoom_offset(offset, anchor, old, new));
