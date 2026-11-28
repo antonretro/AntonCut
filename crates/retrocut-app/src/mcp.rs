@@ -140,7 +140,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("plan_update", "Change something on the Plan calendar by id: date, title, hours, notes, steps (replaces them), tick (step number from 0, toggles it), published=true (it's out), remove=true (take it off the calendar; the idea stays on the Ideas board), thumb (path of its thumbnail picture), project (path of its .acproj, for the Go buttons).", &["id:number", "date?:string", "title?:string", "hours?:number", "notes?:string", "steps?:array", "tick?:number", "published?:boolean", "remove?:boolean", "thumb?:string", "project?:string", "seconds?:number"]),
     ("set_script", "Replace the project's script text in the Script tab (markdown headings `#` and `[notes]` are supported).", &["text:string"]),
     ("render_frame", "Render the finished frame at a time (`time` in seconds, or exact `frame` number) to a PNG and return it, to check an edit by eye. full=true renders at native project resolution instead of half size.", &["time?:number", "frame?:number", "path?:string", "full?:boolean"]),
-    ("viewer_control", "Inspect or control the open AntonCut window: read its active project, playhead time/frame, selected clips/title, and preview quality, or seek to `time` (seconds) or exact `frame`, toggle `play` (true/false), switch preview `quality` (\"fast\", \"high\" / \"720p\", \"full\" / \"1080p\"), or trigger `undo` / `redo`.", &["time?:number", "frame?:number", "play?:boolean", "quality?:string", "undo?:boolean", "redo?:boolean"]),
+    ("viewer_control", "Inspect or control the open AntonCut window: read its active project, playhead time/frame, selected clips/title, and preview quality, or seek to `time` (seconds) or exact `frame`, toggle `play` (true/false), switch preview `quality` (\"fast\", \"high\" / \"720p\", \"full\" / \"1080p\"), or trigger `undo` / `redo`. second_screen=true opens the viewer in a window of its own for another monitor (false closes it).", &["time?:number", "frame?:number", "play?:boolean", "quality?:string", "undo?:boolean", "redo?:boolean", "second_screen?:boolean"]),
     ("add_marker", "Add a timeline marker / chapter at `at` seconds (or `frame`). color is 0..5. Returns the marker id and YouTube chapter list.", &["at?:number", "frame?:number", "name:string", "color?:number"]),
     ("remove_marker", "Remove a timeline marker by `marker_id`, or `all=true` to clear all markers.", &["marker_id?:number", "all?:boolean"]),
     ("export_chapters", "Return the timeline's markers formatted as YouTube chapter timestamps (`0:00 Intro`).", &[]),
@@ -1821,7 +1821,8 @@ impl Server {
                     || a.get("play").is_some()
                     || a.get("quality").is_some()
                     || a.get("undo").is_some()
-                    || a.get("redo").is_some();
+                    || a.get("redo").is_some()
+                    || a.get("second_screen").is_some();
                 let target_win = self.path.as_ref().and_then(|p| self.windows.owner_of(p)).or_else(|| self.windows.windows().into_iter().next());
                 let Some(w) = target_win else {
                     return Err("no open AntonCut window found".into());
@@ -1838,6 +1839,7 @@ impl Server {
                         "quality": a["quality"],
                         "undo": a["undo"],
                         "redo": a["redo"],
+                        "second_screen": a["second_screen"],
                     })
                 } else {
                     json!({ "op": "state", "path": path_str, "ai": self.client })

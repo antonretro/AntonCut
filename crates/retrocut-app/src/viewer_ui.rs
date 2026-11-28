@@ -6,6 +6,7 @@ use crate::*;
 impl App {
     /// Viewer: a title strip, the picture, and transport controls under it.
     pub(crate) fn viewer(&mut self, ui: &mut egui::Ui) {
+        self.second_screen(&ui.ctx().clone());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let f = self.project.format().clone();
         let tl = &self.project.timeline;
@@ -49,6 +50,19 @@ impl App {
                 if r.on_hover_text(tip).clicked() {
                     self.phone_guide = if on { 0 } else { app };
                     self.yt_guide = false;
+                }
+            }
+            // The viewer on a second screen: a window of its own for another monitor.
+            {
+                let b = Rect::from_min_size(Pos2::new(left_edge - 40.0, head.top() + 2.0), Vec2::new(36.0, 20.0));
+                left_edge = b.left();
+                let on = crate::second_screen::is_on(ui.ctx());
+                let r = ui.interact(b, ui.id().with("viewer_second_screen"), Sense::click());
+                p.rect_filled(b, 3.0, if on { accent().linear_multiply(0.22) } else if r.hovered() { theme::HOVER } else { BG2 });
+                p.rect_stroke(b, 3.0, Stroke::new(1.0_f32, if on { accent() } else { LINE }), StrokeKind::Inside);
+                p.text(b.center(), Align2::CENTER_CENTER, "⧉ 2nd", FontId::proportional(10.0), TEXT);
+                if r.on_hover_text("Viewer on a second screen: opens the picture in a window of its own to drag onto your other monitor (double-click it for full screen). Click again to close it.").clicked() {
+                    crate::second_screen::set(ui.ctx(), !on);
                 }
             }
             p.text(

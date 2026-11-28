@@ -485,6 +485,9 @@ impl App {
                 if msg["redo"].as_bool() == Some(true) {
                     self.redo();
                 }
+                if let Some(on) = msg["second_screen"].as_bool() {
+                    crate::second_screen::set(ctx, on);
+                }
                 ctx.request_repaint();
                 let fmt = self.project.format();
                 json!({

@@ -19,6 +19,7 @@ mod my_elements_ui;
 mod ready_ui;
 mod voice_ui;
 mod voice_takes;
+mod second_screen;
 mod voice_editor_ui;
 mod footage_picker_ui;
 mod learn_ui;
