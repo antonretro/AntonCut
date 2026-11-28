@@ -28,6 +28,27 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn paused_scroll_stays_put() {
+        let Ok(path) = std::env::var("ANTONCUT_PROBE") else { return };
+        let mut w = Windowless::new(1920.0, 1040.0);
+        w.app.open(path.into());
+        w.frames(20);
+        w.app.px_per_sec = 120.0;
+        w.frames(3);
+        println!("start scroll_x {:.0}, playhead {:.2}", w.app.tracks.scroll_x, w.app.playhead.secs());
+        // Scroll away from the playhead with the wheel over the timeline, slowly.
+        for _ in 0..40 {
+            w.app.s.scroll_to = Some(w.app.tracks.scroll_x + 15.0);
+            w.hover(Pos2::new(900.0, 820.0));
+            w.frame();
+        }
+        let after = w.app.tracks.scroll_x;
+        w.frames(30);
+        println!("after scrolling {:.0}, 30 frames later {:.0}, playhead {:.2}", after, w.app.tracks.scroll_x, w.app.playhead.secs());
+    }
+
+    #[test]
+    #[ignore]
     fn perf_probe() {
         let Ok(path) = std::env::var("ANTONCUT_PROBE") else { return };
         let mut w = Windowless::new(1920.0, 1040.0);

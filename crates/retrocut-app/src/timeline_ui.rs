@@ -380,7 +380,18 @@ impl App {
                         d.insert_temp(egui::Id::new("follow-last-x"), self.tracks.scroll_x);
                         d.insert_temp(egui::Id::new("follow-ours"), false);
                     });
-                    if (playing && !self.tracks.follow_off && (x > width * 0.92 || x < 0.0)) || (!playing && moved && !(0.0..=width).contains(&x)) {
+                    // Dragging the playhead past an edge pans gently instead of jumping a
+                    // screen each frame: slowly at the edge, faster the further out.
+                    if !playing && self.tracks.playhead_drag {
+                        let over = if x > width - 30.0 { x - (width - 30.0) } else if x < 30.0 { x - 30.0 } else { 0.0 };
+                        if over != 0.0 {
+                            let step = over.signum() * (2.0 + over.abs() * 0.25).min(40.0);
+                            self.s.scroll_to = Some((self.tracks.scroll_x + step).max(0.0));
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("follow-ours"), true));
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    if (playing && !self.tracks.follow_off && (x > width * 0.92 || x < 0.0)) || (!playing && moved && !self.tracks.playhead_drag && !(0.0..=width).contains(&x)) {
                         let lead = if playing { width * 0.08 } else { width * 0.3 };
                         self.s.scroll_to = Some((self.playhead.secs() as f32 * self.px_per_sec - lead).max(0.0));
                         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("follow-ours"), true));
