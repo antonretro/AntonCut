@@ -715,7 +715,12 @@ impl App {
                                 } else {
                                     // Top of a stack first: the clip drawn last is the one on top,
                                     // and the one you see is the one you trim.
-                                    for c in self.project.timeline.connected.iter().rev() {
+                                    // The selected clip first: at a cut between two touching
+                                    // clips, the edge belongs to the one you picked.
+                                    let picked = |id: ClipId| self.selected == Some(id) || self.tracks.multi.contains(&id);
+                                    let mut order: Vec<&retrocut_core::timeline::Connected> = self.project.timeline.connected.iter().rev().collect();
+                                    order.sort_by_key(|c| !picked(c.id));
+                                    for c in order {
                                         let Some(start) = self.project.timeline.connected_start(c) else { continue };
                                         let video = self.has_picture(c.media);
                                         let lane = tracks::shown_lane(c.lane, video);
@@ -790,7 +795,9 @@ impl App {
                                     drag.snapshot
                                         .connected
                                         .iter()
-                                        .filter(|o| o.id != drag.clip_id && o.lane == lane)
+                                        // Only when both clips are selected: with one, its edge
+                                        // trims just that clip.
+                                        .filter(|o| o.id != drag.clip_id && o.lane == lane && self.tracks.multi.contains(&o.id) && self.tracks.multi.contains(&drag.clip_id))
                                         .find(|o| {
                                             drag.snapshot.connected_start(o).is_some_and(|os| {
                                                 let other = if drag.kind == edit_tools::TrimKind::ConnEnd { os } else { os + o.duration };
