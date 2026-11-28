@@ -1640,6 +1640,13 @@ impl App {
                     }
                 });
                 let sel_count = self.tracks.multi.len();
+                // Tighten to sound: trim a sound clip's ends in to where its sound starts and stops.
+                if self.project.timeline.connected.iter().any(|c| c.id == id && self.project.media(c.media).is_some_and(|m| m.has_audio)) {
+                    if ui.button("✂ Tighten to sound").on_hover_text("Trims the ends in to where the sound starts and stops (the waveform), leaving a little room at each end. Works on every selected sound clip").clicked() {
+                        self.tightan(id);
+                        done = true;
+                    }
+                }
                 // Several clips selected: pulling them together is one click away.
                 if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
                     if ui.button("🧲 Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
@@ -1962,6 +1969,50 @@ pub fn snap_points_skipping(tl: &Timeline, playhead: Option<Time>, skip: &[ClipI
         }
     }
     out
+}
+
+impl crate::App {
+    /// Tighten to sound on `id`, or on every selected sound clip when `id` is one of them.
+    pub(crate) fn tightan(&mut self, id: ClipId) {
+        const PAD: f64 = 0.15;
+        let ids: Vec<ClipId> = if self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
+        let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+        // (clip, trim at the start, trim at the end) in seconds.
+        let mut plan: Vec<(ClipId, f64, f64)> = Vec::new();
+        let mut waiting = false;
+        for c in self.project.timeline.connected.iter().filter(|c| ids.contains(&c.id)) {
+            let Some(peaks) = self.waves.get(&c.media) else {
+                waiting |= self.project.media(c.media).is_some_and(|m| m.has_audio);
+                continue;
+            };
+            let (from, to) = (c.source_in.secs(), (c.source_in + c.duration).secs());
+            if let Some((a, b)) = retrocut_core::timeline::sound_span(peaks, rate, from, to, PAD) {
+                if a - from > 0.01 || to - b > 0.01 {
+                    plan.push((c.id, a - from, b - to));
+                }
+            }
+        }
+        if plan.is_empty() {
+            self.status = if waiting { "Still reading that clip's sound; try Tighten again in a moment.".into() } else { "Already tight: the sound fills the clip.".into() };
+            return;
+        }
+        let n = plan.len();
+        self.edit("Tighten to sound", |t| {
+            for &(cid, start, end) in &plan {
+                if let Some(c) = t.connected.iter().find(|c| c.id == cid) {
+                    let keep = c.source_in + c.duration;
+                    if end < 0.0 {
+                        t.trim_connected_end(cid, Time::from_secs(end), keep)?;
+                    }
+                }
+                if start > 0.0 {
+                    t.trim_connected_start(cid, Time::from_secs(start))?;
+                }
+            }
+            Ok(())
+        });
+        self.status = format!("Tightened {n} clip{} to the sound, with a little room at each end.", if n == 1 { "" } else { "s" });
+    }
 }
 
 /// What a snap point at `at` seconds is, for the label on the guide line.

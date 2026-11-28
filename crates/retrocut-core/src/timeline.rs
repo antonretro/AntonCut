@@ -45,6 +45,27 @@ pub struct Clip {
     pub audio_detached: bool,
 }
 
+/// Tighten to sound: where the sound really starts and stops between `from` and `to`
+/// seconds of a file, from its waveform `peaks` (`rate` per second), with
+/// `pad` seconds of room kept at each end. Quiet is measured against the
+/// loudest moment in that stretch, so a soft voice and loud music both work.
+/// `None` when the stretch is silent.
+pub fn sound_span(peaks: &[f32], rate: f64, from: f64, to: f64, pad: f64) -> Option<(f64, f64)> {
+    let i0 = ((from * rate).floor().max(0.0) as usize).min(peaks.len());
+    let i1 = ((to * rate).ceil().max(0.0) as usize).min(peaks.len());
+    let part = peaks.get(i0..i1)?;
+    let loudest = part.iter().copied().fold(0.0f32, f32::max);
+    if loudest < 0.01 {
+        return None;
+    }
+    let quiet = (loudest * 0.08).max(0.012);
+    let first = part.iter().position(|&p| p >= quiet)?;
+    let last = part.iter().rposition(|&p| p >= quiet)?;
+    let start = ((i0 + first) as f64 / rate - pad).max(from);
+    let end = ((i0 + last + 1) as f64 / rate + pad).min(to);
+    (end > start).then_some((start, end))
+}
+
 /// Background rows sit under V1. Their clips keep a lane below this number
 /// (BG1 = -101, BG2 = -102, ...), well clear of the sound lanes (-1, -2, ...).
 pub const BG_LANE_BASE: i32 = -100;
@@ -1973,6 +1994,21 @@ mod tests {
         let n = t.near_misses(0.5);
         assert_eq!(n.len(), 1);
         assert!((n[0].1 - 2.0).abs() < 1e-9 && (n[0].2 - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tighten_keeps_the_sound_and_a_little_room() {
+        // 10 per second: silence, sound from 1.0 s to 2.0 s, silence.
+        let mut peaks = vec![0.0f32; 40];
+        for p in &mut peaks[10..20] {
+            *p = 0.5;
+        }
+        let (a, b) = super::sound_span(&peaks, 10.0, 0.0, 4.0, 0.2).unwrap();
+        assert!((a - 0.8).abs() < 1e-9 && (b - 2.2).abs() < 1e-9);
+        // Never past the clip's own ends, and nothing for silence.
+        let (a, _) = super::sound_span(&peaks, 10.0, 0.9, 4.0, 0.2).unwrap();
+        assert!((a - 0.9).abs() < 1e-9);
+        assert!(super::sound_span(&peaks, 10.0, 2.5, 4.0, 0.2).is_none());
     }
 
     #[test]
