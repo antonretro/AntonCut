@@ -851,6 +851,77 @@ impl Timeline {
         out
     }
 
+    /// Tighten & close up: takes the stretch `a`..`b` out of the video and
+    /// pulls everything after it back, so voice and gameplay stay lined up.
+    /// Connected clips that `cut` picks (the voice, the picture rows) lose
+    /// that stretch; the rest (a music bed) stay whole, and are only trimmed
+    /// at the end where they would now run into the next part. The main-track
+    /// clip under the stretch gets shorter by the same amount at its end,
+    /// which carries the rest of the video back with it.
+    pub fn close_up(&mut self, a: Time, b: Time, cut: impl Fn(&Connected) -> bool) -> Result<(), EditError> {
+        let d = b - a;
+        if d <= Time::ZERO {
+            return Ok(());
+        }
+        let mid = Time::from_secs((a.secs() + b.secs()) / 2.0);
+        let Some(span) = self.span_at(mid) else { return Ok(()) };
+        // Never across into the next part of the video.
+        let (a, b) = (a.max(span.start), b.min(span.end));
+        let d = b - a;
+        if d <= Time::ZERO {
+            return Ok(());
+        }
+        let tiny = Time::from_secs(1e-4);
+        // Only this part of the video: what comes after rides on the main track.
+        let here: Vec<(ClipId, Time, Time, bool)> = self
+            .connected
+            .iter()
+            .filter_map(|c| {
+                let s = self.connected_start(c)?;
+                (s < span.end && s + c.duration > span.start).then_some((c.id, s, s + c.duration, cut(c)))
+            })
+            .collect();
+        let mut keep: Vec<ClipId> = Vec::new();
+        for (id, s, e, cuts) in here {
+            if !cuts {
+                keep.push(id);
+                continue;
+            }
+            if e <= a + tiny {
+                continue;
+            }
+            if s >= b - tiny {
+                self.move_connected(id, s - d, None)?;
+            } else if s >= a - tiny && e <= b + tiny {
+                self.remove_connected(id)?;
+            } else if s < a && e > b {
+                // Runs right across: take the middle out and close it up.
+                let (_, right) = self.split_connected_at(id, b)?;
+                let (_, middle) = self.split_connected_at(id, a)?;
+                self.remove_connected(middle)?;
+                self.move_connected(right, a, None)?;
+            } else if s < a {
+                self.trim_connected_end(id, a - e, e)?;
+            } else {
+                self.trim_connected_start(id, b - s)?;
+                self.move_connected(id, a, None)?;
+            }
+        }
+        let new_end = span.end - d;
+        self.trim_end(span.id, Time::ZERO - d)?;
+        // A music bed that now runs into the next part ends with this one.
+        for id in keep {
+            let Some(c) = self.connected.iter().find(|c| c.id == id) else { continue };
+            let Some(s) = self.connected_start(c) else { continue };
+            let e = s + c.duration;
+            if s < new_end && e > new_end + tiny {
+                let over = (e - new_end).min(d);
+                self.trim_connected_end(id, Time::ZERO - over, e)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Magnet: the clips `ids` slide back, row by row, to meet the clip before
     /// them (any size of gap), keeping their order. Returns how many moved.
     pub fn magnet_together(&mut self, ids: &[ClipId]) -> usize {
@@ -2009,6 +2080,32 @@ mod tests {
         let (a, _) = super::sound_span(&peaks, 10.0, 0.9, 4.0, 0.2).unwrap();
         assert!((a - 0.9).abs() < 1e-9);
         assert!(super::sound_span(&peaks, 10.0, 2.5, 4.0, 0.2).is_none());
+    }
+
+    #[test]
+    fn close_up_pulls_voice_and_gameplay_back_and_keeps_the_music_whole() {
+        let (mut t, a, b, _c) = three();
+        let a_end = t.span_of(a).unwrap().end;
+        let b_start = t.span_of(b).unwrap().start;
+        // Voice 0.5..1.5 s and 2.5..3.5 s; gameplay 0..4 s across both; music 0..4 s.
+        let v1 = t.connect(a, s(0.5), 9, "v1", s(0.0), s(1.0), -1).unwrap();
+        let v2 = t.connect(a, s(2.5), 9, "v2", s(10.0), s(1.0), -1).unwrap();
+        t.connect(a, s(0.0), 8, "game", s(0.0), s(4.0), 1).unwrap();
+        let m = t.connect(a, s(0.0), 7, "music", s(0.0), a_end, -2).unwrap();
+        // Take out the gap 1.5..2.5 s between the two voice clips.
+        t.close_up(s(1.5), s(2.5), |c| c.lane != -2).unwrap();
+        let start = |t: &Timeline, id| t.connected_start(t.connected.iter().find(|c| c.id == id).unwrap()).unwrap();
+        assert_eq!(start(&t, v2), s(1.5));
+        assert_eq!(start(&t, v1), s(0.5));
+        // The gameplay lost the same second: two pieces, 3 s in all.
+        let game: Vec<_> = t.connected.iter().filter(|c| c.media == 8).collect();
+        assert_eq!(game.len(), 2);
+        assert_eq!(game.iter().map(|c| c.duration).fold(Time::ZERO, |x, y| x + y), s(3.0));
+        // The section is a second shorter, and the next one starts a second sooner.
+        assert_eq!(t.span_of(b).unwrap().start, b_start - s(1.0));
+        // The music is whole but ends with its section.
+        let mc = t.connected.iter().find(|c| c.id == m).unwrap();
+        assert_eq!(mc.duration, a_end - s(1.0));
     }
 
     #[test]

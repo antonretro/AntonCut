@@ -1646,6 +1646,10 @@ impl App {
                         self.tightan(id);
                         done = true;
                     }
+                    if ui.button("✂ Tighten & close up").on_hover_text("Takes the silence at the ends of the selected voice clips, and the gaps between them, out of the whole video: the gameplay above moves up with the voice, so everything stays lined up. Music stays whole and just ends with its section").clicked() {
+                        self.tighten_close_up(id);
+                        done = true;
+                    }
                 }
                 // Several clips selected: pulling them together is one click away.
                 if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
@@ -2012,6 +2016,71 @@ impl crate::App {
             Ok(())
         });
         self.status = format!("Tightened {n} clip{} to the sound, with a little room at each end.", if n == 1 { "" } else { "s" });
+    }
+}
+
+impl crate::App {
+    /// Tighten & close up on `id`, or on every selected sound clip when `id`
+    /// is one of them: the silence at their ends and the gaps between them
+    /// come out of the whole video.
+    pub(crate) fn tighten_close_up(&mut self, id: ClipId) {
+        const PAD: f64 = 0.15;
+        let ids: Vec<ClipId> = if self.tracks.multi.contains(&id) { self.tracks.multi.clone() } else { vec![id] };
+        let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+        let tl = &self.project.timeline;
+        // The voice clips, in order on the timeline: (lane, start, end, sound start, sound end).
+        let mut voice: Vec<(i32, f64, f64, f64, f64)> = Vec::new();
+        for c in tl.connected.iter().filter(|c| ids.contains(&c.id) && retrocut_core::timeline::lane_is_sound(c.lane)) {
+            let Some(start) = tl.connected_start(c) else { continue };
+            let Some(peaks) = self.waves.get(&c.media) else {
+                self.status = "Still reading that clip's sound; try again in a moment.".into();
+                return;
+            };
+            let (from, to) = (c.source_in.secs(), (c.source_in + c.duration).secs());
+            let (s, e) = (start.secs(), (start + c.duration).secs());
+            let (a, b) = retrocut_core::timeline::sound_span(peaks, rate, from, to, PAD).unwrap_or((from, to));
+            voice.push((c.lane, s, e, s + (a - from), e - (to - b)));
+        }
+        if voice.is_empty() {
+            self.status = "Pick the voice clips to tighten (right-click one of them).".into();
+            return;
+        }
+        voice.sort_by(|x, y| x.1.total_cmp(&y.1));
+        let lanes: Vec<i32> = voice.iter().map(|v| v.0).collect();
+        // The stretches to take out: before each clip's sound, after it, and
+        // the gap up to the next selected clip.
+        let mut ranges: Vec<(f64, f64)> = Vec::new();
+        for (i, v) in voice.iter().enumerate() {
+            ranges.push((v.1, v.3));
+            let next = voice.get(i + 1).map_or(v.2, |n| n.1.max(v.2));
+            ranges.push((v.4, next));
+        }
+        // Touching stretches become one; tiny ones are left.
+        ranges.retain(|r| r.1 - r.0 > 0.02);
+        ranges.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for r in ranges {
+            match merged.last_mut() {
+                Some(m) if r.0 <= m.1 + 0.001 => m.1 = m.1.max(r.1),
+                _ => merged.push(r),
+            }
+        }
+        if merged.is_empty() {
+            self.status = "Already tight: no silence to take out.".into();
+            return;
+        }
+        let saved: f64 = merged.iter().map(|r| r.1 - r.0).sum();
+        let n = merged.len();
+        self.edit("Tighten & close up", |t| {
+            // Last first, so the earlier ones stay where they are.
+            for &(a, b) in merged.iter().rev() {
+                t.close_up(Time::from_secs(a), Time::from_secs(b), |c| {
+                    lanes.contains(&c.lane) || c.linked || !retrocut_core::timeline::lane_is_sound(c.lane)
+                })?;
+            }
+            Ok(())
+        });
+        self.status = format!("Tightened and closed up {n} gap{} ({saved:.1} s shorter). The gameplay moved with the voice. Undo puts it back.", if n == 1 { "" } else { "s" });
     }
 }
 
