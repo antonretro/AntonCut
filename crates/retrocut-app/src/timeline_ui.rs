@@ -860,7 +860,22 @@ impl App {
                                     if matches!(drag.kind, edit_tools::TrimKind::TitleStart | edit_tools::TrimKind::TitleEnd) {
                                         format!("{} {:+.2}s: reached timeline start or minimum title length", drag.kind.label(), dt.secs())
                                     } else {
-                                        format!("{} {:+.2}s: can't go further, a clip's footage ends here", drag.kind.label(), dt.secs())
+                                        // Say which clip ran out, and whether it's sound or picture.
+                                        let what = |id: ClipId| {
+                                            let tl = &self.project.timeline;
+                                            let m = tl.connected.iter().find(|c| c.id == id).map(|c| c.media).or_else(|| tl.clip(id).map(|c| c.media));
+                                            if m.and_then(|m| self.project.media(m)).is_some_and(|m| !m.has_video) { "recording" } else { "footage" }
+                                        };
+                                        match partner {
+                                            Some((other, _)) => format!(
+                                                "{} {:+.2}s: can't go further, the clip next to it has reached the {} of its {}",
+                                                drag.kind.label(),
+                                                dt.secs(),
+                                                if dt.secs() > 0.0 { "start" } else { "end" },
+                                                what(other)
+                                            ),
+                                            None => format!("{} {:+.2}s: can't go further, this clip's {} ends here", drag.kind.label(), dt.secs(), what(drag.clip_id)),
+                                        }
                                     }
                                 } else {
                                     format!("{} {:+.2}s", drag.kind.label(), dt.secs())

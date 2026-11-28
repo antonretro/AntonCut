@@ -620,6 +620,11 @@ impl App {
 
     pub(crate) fn help_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Help", |ui| {
+            if ui.button("Open crash & log folder").on_hover_text("AntonCut.log (what it was doing, memory use, the last words of a crash) and any crash reports").clicked() {
+                ui.close_menu();
+                let dir = crate::settings::Settings::file().parent().map(|d| d.join("sessions")).unwrap_or_default();
+                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            }
             if ui.add(crate::theme::menu_button("📘 Documentation   F1")).clicked() {
                 ui.close_menu();
                 self.learn.open = true;

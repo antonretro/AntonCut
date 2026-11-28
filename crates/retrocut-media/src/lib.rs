@@ -9,6 +9,7 @@ pub mod listen;
 pub mod menu_spot;
 pub mod onnx;
 pub mod quiet;
+pub mod debug_log;
 pub mod scenes;
 pub mod setup;
 pub mod sound_events;

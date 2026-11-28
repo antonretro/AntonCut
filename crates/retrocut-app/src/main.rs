@@ -511,6 +511,8 @@ fn main() -> eframe::Result {
     }
     // A crash leaves a report the next start can point at.
     crash_recovery::install_panic_report();
+    // The log: what happened, and the last words of a crash that skips the report.
+    retrocut_media::debug_log::start(&settings::Settings::file().parent().map(|d| d.join("sessions")).unwrap_or_default(), &format!("AntonCut {} started", env!("CARGO_PKG_VERSION")));
     let drive = perf_drive::wanted();
     if drive {
         // A speed test: never touch his settings or window place.
@@ -1845,6 +1847,29 @@ impl App {
     }
 
     /// Pause, leaving the playhead where playback had got to.
+    /// Every minute, a line in the log with the memory in use, and each new
+    /// status message, so a crash leaves a trail.
+    fn log_tick(&mut self, ctx: &egui::Context) {
+        if self.windowless {
+            return;
+        }
+        let id = egui::Id::new("log-last");
+        let now = ctx.input(|i| i.time);
+        let last = ctx.data(|d| d.get_temp::<f64>(id));
+        let status_id = egui::Id::new("log-status");
+        let seen = ctx.data(|d| d.get_temp::<String>(status_id));
+        if seen.as_deref() != Some(self.status.as_str()) && !self.status.is_empty() {
+            retrocut_media::debug_log::line(&format!("status: {}", self.status));
+            let s = self.status.clone();
+            ctx.data_mut(|d| d.insert_temp(status_id, s));
+        }
+        if last.is_none_or(|t| now - t >= 60.0) {
+            ctx.data_mut(|d| d.insert_temp(id, now));
+            let mem = retrocut_media::debug_log::memory_mb().map_or("?".into(), |m| format!("{m} MB"));
+            retrocut_media::debug_log::line(&format!("memory {mem}, {} clips", self.project.timeline.clips.len() + self.project.timeline.connected.len()));
+        }
+    }
+
     /// Quiet mode while a voice recording runs: playback stops, background
     /// jobs wait and helper programs drop to the lowest priority, so the fans
     /// stay calm and out of the mic. Everything carries on when it stops.
@@ -2379,6 +2404,7 @@ impl App {
         }
         let collect_span = perf::span("background jobs");
         self.quiet_mode(ctx);
+        self.log_tick(ctx);
         self.trim_avatar_texture_cache();
         self.avatar_builder(ctx);
         if self.first_frame_ms.is_none() {
