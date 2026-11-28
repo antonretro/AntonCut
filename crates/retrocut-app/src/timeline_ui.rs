@@ -1182,6 +1182,9 @@ impl App {
 
                     // Footage used twice: red on both clips.
                     self.paint_repeats(ui, &p, &story_rects, &conn_rects);
+                    // The edge a drag will move (or is moving) glows red.
+                    let glow_at = ui.ctx().pointer_hover_pos().filter(|h| rows_view.contains(*h));
+                    self.paint_edge_glow(&p, glow_at, &story_rects, &conn_rects, ui.input(|i| i.modifiers.shift));
 
                     // Transitions sit over their cuts, on top of the clips.
                     // A right-click finds them too, for the menu.
