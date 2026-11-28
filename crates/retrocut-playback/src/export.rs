@@ -127,6 +127,12 @@ fn secs(t: Time) -> String {
 /// Sample rate of the mixed sound track.
 pub const AUDIO_RATE: u32 = 48000;
 
+/// The peak limiter after the loudness gain. It caps samples at -2 dBFS
+/// (0.794): the true peak between samples and the AAC encoder's overshoot
+/// add up to about 1 dB, so a -1 dBFS cap (0.891) ended at -0.7 dBTP and
+/// -1.5 dBFS at -0.9, both over the -1 dBTP that uploads need.
+const LIMITER: &str = "alimiter=limit=0.794:level=false:latency=1";
+
 /// Measures the loudness of the plan's mixed sound: (integrated LUFS, true
 /// peak dBTP). `None` for silence.
 pub fn measure_loudness(plan: &Plan, mut on_progress: impl FnMut(f64) -> bool) -> Result<Option<(f32, f32)>, String> {
@@ -314,7 +320,7 @@ fn build_composite(
         add(&mut args, &["-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
         let loud = match loudness_db {
             // Bring it to the target, with a limiter so peaks stay under -1 dBTP.
-            Some(g) => format!("volume={g:.2}dB,alimiter=limit=0.891:level=false:latency=1,"),
+            Some(g) => format!("volume={g:.2}dB,{LIMITER},"),
             None => String::new(),
         };
         filter += &format!(";[{n_in}:a]{loud}aresample=48000,atrim=duration={total}[aout]");
@@ -652,7 +658,7 @@ fn export_in_parts(job: &ExportJob, on_progress: &mut impl FnMut(f64, &str) -> b
         let mut cmd = retrocut_media::command("ffmpeg");
         cmd.args(["-v", "error", "-y", "-f", "f32le", "-ar", &AUDIO_RATE.to_string(), "-ac", "2", "-i", "pipe:0"]);
         let loud = match loudness_db {
-            Some(g) => format!("volume={g:.2}dB,alimiter=limit=0.891:level=false:latency=1,"),
+            Some(g) => format!("volume={g:.2}dB,{LIMITER},"),
             None => String::new(),
         };
         cmd.args(["-af", &format!("{loud}aresample=48000,atrim=duration={}", secs(job.plan.duration))]);
