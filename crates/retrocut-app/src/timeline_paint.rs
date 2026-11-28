@@ -35,20 +35,20 @@ pub(crate) fn ruler(p: &egui::Painter, ruler: Rect, origin_x: f32, pps: f32, lef
 
 /// A clip's box: fill, a darker name band along the top, outline, name.
 pub(crate) fn clip_box(p: &egui::Painter, lane: Rect, name: &str, fill: Color32, selected: bool) {
-    // A fixed half-pixel off each side leaves the same gap between clips at any
-    // zoom, and swallows clips narrower than a pixel when zoomed far out. Take off
-    // less from narrow clips, and never draw one thinner than 2 px.
-    let side = (lane.width() * 0.2).min(0.5);
-    let mut r = lane.shrink2(Vec2::new(side, 2.0));
+    // Clips that touch are drawn edge to edge: their dark outlines make the
+    // thin line between them, with no visible gap (Anthony, Nov 28). Square-ish
+    // corners, so no notch shows where two clips meet. Never thinner than 2 px.
+    let mut r = lane.shrink2(Vec2::new(0.0, 2.0));
     if r.width() < 2.0 {
         r = Rect::from_min_size(Pos2::new(lane.center().x - 1.0, r.top()), Vec2::new(2.0, r.height()));
     }
-    p.rect_filled(r, 3.0, fill);
+    const ROUND: f32 = 1.0;
+    p.rect_filled(r, ROUND, fill);
     // Darker title band along the top of the clip.
     let band = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height().min(15.0)));
-    p.rect_filled(band, 3.0, Color32::from_black_alpha(70));
+    p.rect_filled(band, ROUND, Color32::from_black_alpha(70));
     let edge = if selected { Stroke::new(2.0_f32, accent()) } else { Stroke::new(1.0_f32, Color32::from_black_alpha(190)) };
-    p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
+    p.rect_stroke(r, ROUND, edge, StrokeKind::Inside);
     p.with_clip_rect(r.shrink2(Vec2::new(4.0, 0.0))).text(
         r.left_top() + Vec2::new(6.0, 1.5),
         Align2::LEFT_TOP,

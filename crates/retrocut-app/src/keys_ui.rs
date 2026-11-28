@@ -151,11 +151,13 @@ impl App {
             // or when nothing else is selected: a clip picked afterwards is
             // what the person means to delete.
             let avatar_picked = self.av.selected.is_some_and(|(e, _)| e == self.epoch);
-            let picked = !self.selection().is_empty() || self.ti.selected.is_some() || self.t.selected.is_some() || avatar_picked;
+            let picked = !self.selection().is_empty() || self.ti.selected.is_some() || self.t.selected.is_some() || avatar_picked || !self.tracks.markers.is_empty();
             let range = self.tracks.range.filter(|_| self.tool == edit_tools::EditTool::Range || !picked);
             if let Some((ra, rb)) = range {
                 self.tracks.range = None;
                 self.delete_range(ra, rb);
+            } else if !self.tracks.markers.is_empty() {
+                self.delete_selected_markers();
             } else if !self.delete_selected_avatar() && !self.delete_selected_title() && !self.delete_selected_transition() {
                 self.delete_selected();
             }

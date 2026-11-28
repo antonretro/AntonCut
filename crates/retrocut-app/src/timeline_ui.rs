@@ -1360,6 +1360,7 @@ impl App {
                             self.tracks.box_select = Some((pos, pos));
                             if !shift {
                                 self.tracks.multi.clear();
+                                self.tracks.markers.clear();
                                 self.selected = None;
                             }
                         } else if let Some(&(tid, _)) = press.filter(|p| title_row.contains(*p)).and_then(|pos| title_rects.iter().rev().find(|r| r.1.contains(pos))) {
@@ -1372,6 +1373,15 @@ impl App {
                                 if !self.tracks.multi.contains(&tid) {
                                     self.tracks.multi.push(tid);
                                 }
+                            }
+                        } else if let Some(pos) = press.filter(|p| title_row.contains(*p)).filter(|_| self.tool == edit_tools::EditTool::Select) {
+                            // Empty space on the titles row starts a box too, so titles and
+                            // markers (drag up onto the ruler) can be box-selected.
+                            self.tracks.box_select = Some((pos, pos));
+                            if !shift {
+                                self.tracks.multi.clear();
+                                self.tracks.markers.clear();
+                                self.selected = None;
                             }
                         } else {
                             // Clips on a locked track stay where they are.
@@ -1494,6 +1504,7 @@ impl App {
                                 self.tracks.box_select = Some((pos, pos));
                                 if !shift {
                                     self.tracks.multi.clear();
+                                    self.tracks.markers.clear();
                                     self.selected = None;
                                 }
                             }
@@ -1527,16 +1538,30 @@ impl App {
                         }
                         self.tracks.multi = picked;
                         self.selected = self.tracks.multi.first().copied();
+                        // Markers whose flag on the ruler the box touches.
+                        self.tracks.markers = self
+                            .project
+                            .timeline
+                            .markers
+                            .iter()
+                            .filter(|m| timeline_marks::marker_pill(x_of(m.at), ruler.bottom(), &m.name).intersects(box_rect))
+                            .map(|m| m.id)
+                            .collect();
                         // Paint crisp marquee selection rectangle + live counter badge on top of clips and title rows
-                        let box_clip = Rect::from_min_max(Pos2::new(view.left(), title_row.top()), view.max);
+                        let box_clip = Rect::from_min_max(Pos2::new(view.left(), ruler.top()), view.max);
                         let bp = full.with_clip_rect(box_clip);
                         bp.rect_filled(box_rect, 3.0, Color32::from_rgba_unmultiplied(64, 175, 255, 52));
                         bp.rect_stroke(box_rect, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
                         let count = self.tracks.multi.len();
+                        let marks = self.tracks.markers.len();
                         if box_rect.width() > 12.0 || box_rect.height() > 12.0 {
-                            let badge_txt = format!("▣ {count} clip{} selected", if count == 1 { "" } else { "s" });
+                            let badge_txt = if marks > 0 {
+                                format!("▣ {count} clip{}, {marks} marker{}", if count == 1 { "" } else { "s" }, if marks == 1 { "" } else { "s" })
+                            } else {
+                                format!("▣ {count} clip{} selected", if count == 1 { "" } else { "s" })
+                            };
                             let badge_pos = Pos2::new(box_rect.left() + 6.0, (box_rect.top() - 20.0).max(box_clip.top() + 4.0));
-                            let badge_r = Rect::from_min_size(badge_pos, Vec2::new(118.0, 18.0));
+                            let badge_r = Rect::from_min_size(badge_pos, Vec2::new(if marks > 0 { 150.0 } else { 118.0 }, 18.0));
                             bp.rect_filled(badge_r, 4.0, Color32::from_rgba_unmultiplied(8, 28, 68, 230));
                             bp.rect_stroke(badge_r, 4.0, Stroke::new(1.0_f32, Color32::from_rgb(110, 205, 255)), StrokeKind::Inside);
                             bp.text(badge_r.center(), Align2::CENTER_CENTER, badge_txt, FontId::proportional(10.5), Color32::WHITE);
@@ -1545,6 +1570,9 @@ impl App {
                             self.tracks.box_select = None;
                             if count > 0 {
                                 self.status = format!("Selected {count} clip{} — press Del to delete, G to group, or Ctrl+Alt+V to paste attributes", if count == 1 { "" } else { "s" });
+                            }
+                            if marks > 0 {
+                                self.status = format!("Selected {marks} marker{}{} — press Del to delete", if marks == 1 { "" } else { "s" }, if count > 0 { format!(" and {count} clip{}", if count == 1 { "" } else { "s" }) } else { String::new() });
                             }
                         }
                     }

@@ -546,6 +546,47 @@ mod tests {
     }
 
     #[test]
+    fn markers_select_by_click_shift_click_and_box_and_delete_as_one_undo() {
+        let (mut w, _, _) = editor();
+        let ids: Vec<u64> = [(1.0, "A"), (4.0, "B"), (9.0, "C")].iter().map(|&(t, n)| w.app.project.timeline.add_marker(Time::from_secs(t), n, 0)).collect();
+        w.app.history.clear();
+        w.frames(3);
+        // The flag sits on the ruler, just above the sections strip. A click
+        // seeks, which can scroll the timeline, so look again each time.
+        let flag = |w: &Windowless, secs: f64| {
+            let s = w.timeline().expect("timeline drawn");
+            Pos2::new(s.origin_x + secs as f32 * s.pps + 4.0, s.title_row.top() - 20.0 - 8.0)
+        };
+        let at = flag(&w, 1.0);
+        w.click(at);
+        assert_eq!(w.app.tracks.markers, vec![ids[0]], "a click selects one marker");
+        w.frames(30); // not a double-click
+        let at = flag(&w, 4.0);
+        w.modifiers = Modifiers::SHIFT;
+        w.click(at);
+        w.modifiers = Modifiers::NONE;
+        assert_eq!(w.app.tracks.markers, vec![ids[0], ids[1]], "Shift+click adds one");
+        // A plain click on empty rows lets go of them.
+        w.frames(30);
+        let s = w.timeline().unwrap();
+        w.click(Pos2::new(s.rows_view.right() - 10.0, s.rows_view.bottom() - 4.0));
+        assert!(w.app.tracks.markers.is_empty(), "a click elsewhere clears: {:?}", w.app.tracks.markers);
+        // Box from empty title strip up onto the ruler, over B and C.
+        w.frames(3);
+        let s = w.timeline().unwrap();
+        let from = Pos2::new(s.origin_x + 3.0 * s.pps, s.title_row.center().y);
+        let to = flag(&w, 10.0) - egui::vec2(0.0, 4.0);
+        w.drag(from, to);
+        assert_eq!(w.app.tracks.markers, vec![ids[1], ids[2]], "the box picks the flags it covers");
+        w.key(Key::Delete);
+        let left: Vec<u64> = w.app.project.timeline.markers.iter().map(|m| m.id).collect();
+        assert_eq!(left, vec![ids[0]], "Delete removes the picked markers");
+        assert_eq!(w.app.history.names().len(), 1, "one undo step");
+        assert!(w.app.history.undo(&mut w.app.project.timeline));
+        assert_eq!(w.app.project.timeline.markers.len(), 3);
+    }
+
+    #[test]
     fn a_page_can_be_saved_as_a_picture() {
         let (mut w, _, _) = editor();
         let out = std::env::temp_dir().join("antoncut-windowless-test.png");

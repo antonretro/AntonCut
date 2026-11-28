@@ -574,6 +574,9 @@ pub struct State {
     pub box_select: Option<(Pos2, Pos2)>,
     /// Multi-clip selection across any track (`V1`, `V2+`, `A1`, `A2+`).
     pub multi: Vec<ClipId>,
+    /// Selected timeline markers (click, Shift/Ctrl-click or box select;
+    /// Delete removes them).
+    pub markers: Vec<ClipId>,
     /// How far the lanes are scrolled sideways, in pixels, and where they
     /// were on screen last frame: zooming keeps a point in place with these.
     pub scroll_x: f32,
@@ -622,6 +625,7 @@ impl Default for State {
             range_anchor: None,
             box_select: None,
             multi: Vec::new(),
+            markers: Vec::new(),
             scroll_x: 0.0,
             follow_off: false,
             zoom_goal: None,

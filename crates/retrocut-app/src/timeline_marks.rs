@@ -31,6 +31,12 @@ impl Geo {
     }
 }
 
+/// A marker's flag on the ruler (also used by box select).
+pub(crate) fn marker_pill(mx: f32, ruler_bottom: f32, name: &str) -> Rect {
+    let label_w = if name.is_empty() { 14.0 } else { (name.len() as f32 * 6.2 + 16.0).clamp(24.0, 110.0) };
+    Rect::from_min_size(Pos2::new(mx - 4.0, ruler_bottom - 16.0), Vec2::new(label_w, 15.0))
+}
+
 impl App {
     pub(crate) fn timeline_markers(&mut self, ui: &mut egui::Ui, p: &egui::Painter, g: &Geo) {
         // Markers along the bottom of the ruler: bright blue vertical line + draggable/editable flag pill.
@@ -40,6 +46,10 @@ impl App {
         let mut seek_marker: Option<Time> = None;
         let mut delete_marker: Option<usize> = None;
         let mut open_edit_marker: Option<(usize, String)> = None;
+        // A click on a flag: (marker id, Shift or Ctrl held).
+        let mut pick_marker: Option<(ClipId, bool)> = None;
+        let mut over_pill = false;
+        self.tracks.markers.retain(|id| self.project.timeline.markers.iter().any(|m| m.id == *id));
 
         for mi in 0..marker_count {
             let mk = self.project.timeline.markers[mi].clone();
@@ -47,10 +57,11 @@ impl App {
             if mx < g.o.x - 40.0 || mx > g.ruler.right() + 40.0 {
                 continue;
             }
-            let label_w = if mk.name.is_empty() { 14.0 } else { (mk.name.len() as f32 * 6.2 + 16.0).clamp(24.0, 110.0) };
-            let pill = Rect::from_min_size(Pos2::new(mx - 4.0, g.ruler.bottom() - 16.0), Vec2::new(label_w, 15.0));
+            let pill = marker_pill(mx, g.ruler.bottom(), &mk.name);
             let m_resp = ui.interact(pill.expand(2.0), ui.id().with(("tl_marker", mi)), Sense::click_and_drag());
-            let hot = m_resp.hovered() || m_resp.dragged();
+            over_pill |= m_resp.hovered();
+            let picked = self.tracks.markers.contains(&mk.id);
+            let hot = m_resp.hovered() || m_resp.dragged() || picked;
 
             // Full-height blue line through the timeline tracks
             p.line_segment(
@@ -63,7 +74,12 @@ impl App {
                 3.0,
                 if hot { Color32::from_rgb(14, 116, 184) } else { Color32::from_rgb(12, 74, 110) },
             );
-            p.rect_stroke(pill, 3.0, Stroke::new(1.0_f32, marker_blue), StrokeKind::Inside);
+            if picked {
+                // Selected: white outline, like a selected clip.
+                p.rect_stroke(pill.expand(1.0), 3.0, Stroke::new(2.0_f32, Color32::WHITE), StrokeKind::Inside);
+            } else {
+                p.rect_stroke(pill, 3.0, Stroke::new(1.0_f32, marker_blue), StrokeKind::Inside);
+            }
             let txt = if mk.name.is_empty() { "◆".into() } else { format!("◆ {}", mk.name) };
             p.with_clip_rect(pill.shrink2(Vec2::new(3.0, 0.0))).text(
                 Pos2::new(pill.left() + 4.0, pill.center().y),
@@ -97,10 +113,16 @@ impl App {
                     };
                     move_marker = Some((mi, snapped));
                 }
-            } else if m_resp.double_clicked() {
-                open_edit_marker = Some((mi, mk.name.clone()));
             } else if m_resp.clicked() {
-                seek_marker = Some(mk.at);
+                let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                if m_resp.double_clicked() && !add {
+                    open_edit_marker = Some((mi, mk.name.clone()));
+                } else {
+                    pick_marker = Some((mk.id, add));
+                    if !add {
+                        seek_marker = Some(mk.at);
+                    }
+                }
             }
             m_resp.clone().on_hover_text(format!("Marker: {}\n{}\nDrag to move (Shift = free place) · Double-click or Right-click to rename", mk.name, mk.at.timecode()));
             m_resp.context_menu(|ui| {
@@ -118,6 +140,33 @@ impl App {
                     ui.close_menu();
                 }
             });
+        }
+        if let Some((id, add)) = pick_marker {
+            if add {
+                if let Some(i) = self.tracks.markers.iter().position(|m| *m == id) {
+                    self.tracks.markers.remove(i);
+                } else {
+                    self.tracks.markers.push(id);
+                }
+            } else {
+                self.tracks.markers = vec![id];
+                self.tracks.multi.clear();
+                self.selected = None;
+                self.ti.selected = None;
+                self.t.selected = None;
+            }
+            let n = self.tracks.markers.len();
+            if n > 0 {
+                self.status = format!("{n} marker{} selected. Press Del to delete.", if n == 1 { "" } else { "s" });
+            }
+        } else if !over_pill && self.tracks.box_select.is_none() && !self.tracks.markers.is_empty() {
+            // A plain click anywhere else on the timeline lets go of them.
+            let clicked_elsewhere = ui.input(|i| {
+                i.pointer.primary_clicked() && !i.modifiers.shift && !i.modifiers.command && i.pointer.interact_pos().is_some_and(|pos| g.view.contains(pos))
+            });
+            if clicked_elsewhere {
+                self.tracks.markers.clear();
+            }
         }
         if let Some((mi, new_t)) = move_marker {
             // One undo step per drag: the timeline from before the

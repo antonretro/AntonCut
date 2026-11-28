@@ -908,6 +908,45 @@ impl App {
         }
     }
 
+    /// Delete with markers selected: the markers go, with any clips and
+    /// titles selected alongside them, as one undo step.
+    fn delete_selected_markers(&mut self) {
+        let marks = std::mem::take(&mut self.tracks.markers);
+        let items: Vec<ClipId> = if self.tracks.multi.is_empty() { self.selected.into_iter().collect() } else { std::mem::take(&mut self.tracks.multi) };
+        if !items.is_empty() {
+            self.selected = None;
+            if self.ti.selected.is_some_and(|tid| items.contains(&tid)) {
+                self.ti.selected = None;
+            }
+        }
+        let what = match (marks.len(), items.len()) {
+            (1, 0) => "Deleted marker".to_string(),
+            (m, 0) => format!("Deleted {m} markers"),
+            (m, n) => format!("Deleted {m} marker{} and {n} item{}", if m == 1 { "" } else { "s" }, if n == 1 { "" } else { "s" }),
+        };
+        self.edit(&what, |t| {
+            t.markers.retain(|m| !marks.contains(&m.id));
+            for &id in &items {
+                if t.title(id).is_some() {
+                    let _ = t.remove_title(id);
+                }
+            }
+            for &id in &items {
+                if t.connected.iter().any(|c| c.id == id) {
+                    let _ = t.remove_connected(id);
+                }
+            }
+            for &id in &items {
+                if t.index_of(id).is_ok() {
+                    let _ = t.remove_keep_unlinked(id);
+                }
+            }
+            Ok(())
+        });
+        self.playhead = self.playhead.min(self.project.timeline.duration());
+        self.status = format!("{what}. Ctrl+Z brings it back.");
+    }
+
     fn delete_selected(&mut self) {
         let mut range = self.selection();
         if let Some(tid) = self.ti.selected {
