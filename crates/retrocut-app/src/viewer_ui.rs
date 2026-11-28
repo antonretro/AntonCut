@@ -345,7 +345,7 @@ impl App {
             let mut v_resp = None;
             ui.scope_builder(egui::UiBuilder::new().max_rect(vol_r), |ui| {
                 ui.spacing_mut().slider_width = 68.0;
-                v_resp = Some(ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)));
+                v_resp = Some(crate::bar_slider::bar_slider(ui, &mut pct, 0.0..=100.0, false));
             });
             if v_resp.is_some_and(|r| r.changed()) {
                 self.monitor_vol = (pct / 100.0).clamp(0.0, 1.0);
@@ -430,7 +430,7 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(vol_rect), |ui| {
                 ui.spacing_mut().slider_width = 72.0;
                 resp = Some(
-                    ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false))
+                    crate::bar_slider::bar_slider(ui, &mut pct, 0.0..=100.0, false)
                         .on_hover_text(format!("Editor speaker volume: {pct:.0}%\nOnly turns down your preview speakers — never changes clip audio or exports")),
                 );
             });
