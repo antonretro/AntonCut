@@ -719,49 +719,91 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
             letter *= room / width;
         }
     }
-    let size = layout(letter, true, &|_| Color32::WHITE).size();
-    let pos = centre - size / 2.0;
+    // The line is always laid out and placed at its resting size, on whole
+    // pixels, so it never shifts while a word animates. Growing the spoken
+    // word inside the line used to re-centre the whole line every frame and
+    // the other words shimmered by fractions of a pixel.
+    let base = layout(letter, false, &|_| Color32::WHITE);
+    let size = base.size();
+    let pos = (centre - size / 2.0).round();
     let edge = letter * look.outline_size;
     if look.boxed {
         p.rect_filled(Rect::from_min_size(pos, size).expand2(Vec2::new(edge * 1.4, edge * 0.4)), letter * 0.25, rgb(look.outline));
     }
-    // A moving word is drawn on its own, moved, over the line drawn without
-    // it; the two layouts match, so it lands in its place.
-    let bouncing = lift != 0.0 && on.is_some();
-    let passes: &[(bool, f32)] = if bouncing { &[(false, 0.0), (true, -lift * letter)] } else { &[(false, 0.0)] };
-    for &(alone, dy) in passes {
-        let shows = |i: usize| !unspoken(i) && (!bouncing || (Some(i) == on) == alone);
-        let tint = |i: usize, c: Color32| {
-            if !shows(i) {
-                Color32::TRANSPARENT
-            } else if Some(i) == on {
-                c.gamma_multiply(solid)
-            } else {
-                c
-            }
-        };
-        let at = pos + Vec2::new(0.0, dy);
+    // A word that grows or moves is drawn on its own, over its own slot in
+    // the resting line, with the rest of the line drawn without it.
+    let moving = on.is_some() && ((grow - 1.0).abs() > 1e-3 || lift != 0.0);
+    let slot = on.filter(|_| moving).and_then(|i| word_slot(&base, i));
+    let tint = |i: usize, c: Color32| {
+        if unspoken(i) || (slot.is_some() && Some(i) == on) {
+            Color32::TRANSPARENT
+        } else if Some(i) == on {
+            c.gamma_multiply(solid)
+        } else {
+            c
+        }
+    };
+    // Shadow, outline and fill of one galley at `at`; `make` lays it out in a colour.
+    let stamp = |at: Pos2, make: &dyn Fn(&dyn Fn(usize) -> Color32) -> std::sync::Arc<egui::Galley>| {
         if !look.boxed {
             if look.shadow {
                 let dark = (look.shadow_dark.clamp(0.0, 1.0) * 255.0) as u8;
                 let [sr, sg, sb] = look.shadow_colour;
-                let shadow = layout(letter, true, &|i| tint(i, Color32::from_rgba_unmultiplied(sr, sg, sb, dark)));
+                let shadow = make(&|i| tint(i, Color32::from_rgba_unmultiplied(sr, sg, sb, dark)));
                 let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
                 let reach = (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2;
                 p.galley(at + Vec2::new(ca, sa) * reach, shadow, Color32::WHITE);
             }
             // The outline: the text stamped close enough all round itself to
             // read as one solid stroke.
-            let outline = layout(letter, true, &|i| tint(i, rgb(look.outline)));
+            let outline = make(&|i| tint(i, rgb(look.outline)));
             for o in outline_offsets(edge) {
-                {
+                p.galley(at + o, outline.clone(), Color32::WHITE);
+            }
+        }
+        p.galley(at, make(&|i| tint(i, if Some(i) == on { spoken_colour } else { rgb(look.fill) })), Color32::WHITE);
+    };
+    stamp(pos, &|colour| layout(letter, false, colour));
+    if let (Some(i), Some(slot)) = (on, slot) {
+        if !unspoken(i) {
+            // The spoken word alone, grown about the middle of its slot and
+            // lifted; its own colours, ignoring the hide-in-line rule above.
+            let word = |colour: Color32| {
+                let mut job = LayoutJob::default();
+                job.append(words[i], 0.0, TextFormat { font_id: FontId::new(letter * grow, caption_family.clone()), color: colour.gamma_multiply(solid), ..Default::default() });
+                p.layout_job(job)
+            };
+            let probe = word(Color32::WHITE);
+            let at = pos + slot.center().to_vec2() - probe.size() / 2.0 + Vec2::new(0.0, -lift * letter);
+            if !look.boxed {
+                if look.shadow {
+                    let dark = (look.shadow_dark.clamp(0.0, 1.0) * 255.0) as u8;
+                    let [sr, sg, sb] = look.shadow_colour;
+                    let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
+                    let reach = (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2;
+                    p.galley(at + Vec2::new(ca, sa) * reach, word(Color32::from_rgba_unmultiplied(sr, sg, sb, dark)), Color32::WHITE);
+                }
+                let outline = word(rgb(look.outline));
+                for o in outline_offsets(edge * grow) {
                     p.galley(at + o, outline.clone(), Color32::WHITE);
                 }
             }
+            p.galley(at, word(spoken_colour), Color32::WHITE);
         }
-        let text = layout(letter, true, &|i| tint(i, if Some(i) == on { spoken_colour } else { rgb(look.fill) }));
-        p.galley(at, text, Color32::WHITE);
     }
+}
+
+/// Where word `i` of a caption line laid out by `paint_words` sits in the
+/// galley (each word is its own section; the space before it is left out).
+fn word_slot(galley: &egui::Galley, i: usize) -> Option<Rect> {
+    let mut slot: Option<Rect> = None;
+    for row in &galley.rows {
+        for g in row.glyphs.iter().filter(|g| g.section_index as usize == i && !g.chr.is_whitespace()) {
+            let r = g.logical_rect();
+            slot = Some(slot.map_or(r, |s| s.union(r)));
+        }
+    }
+    slot
 }
 
 impl App {
@@ -1404,6 +1446,31 @@ pub(crate) fn time_left(spent: f32, done: f32) -> Option<String> {
     } else {
         format!("about {} min left", (left / 60.0).round().max(1.0))
     })
+}
+
+#[cfg(test)]
+mod word_slot_tests {
+    use eframe::egui::{self, text::LayoutJob, FontId, TextFormat};
+
+    /// Each word's slot is found in order, left to right, without the space
+    /// before it: the spoken word is drawn on its own exactly there.
+    #[test]
+    fn word_slots_run_left_to_right_without_spaces() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut job = LayoutJob::default();
+        for (i, w) in ["I", "got", "the", "phone."].iter().enumerate() {
+            let text = if i > 0 { format!(" {w}") } else { w.to_string() };
+            job.append(&text, 0.0, TextFormat { font_id: FontId::proportional(20.0), ..Default::default() });
+        }
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let slots: Vec<_> = (0..4).map(|i| super::word_slot(&galley, i).unwrap()).collect();
+        for pair in slots.windows(2) {
+            assert!(pair[0].max.x <= pair[1].min.x + 0.01, "{pair:?}");
+            assert!(pair[1].min.x - pair[0].max.x > 1.0, "the space between words is left out");
+        }
+        assert!(super::word_slot(&galley, 9).is_none());
+    }
 }
 
 #[cfg(test)]
