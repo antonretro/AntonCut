@@ -190,7 +190,11 @@ impl App {
                     if ui.available_width() >= 118.0 {
                         ui.spacing_mut().slider_width = 88.0;
                         let mut pps = self.px_per_sec;
+                        // Pill handles, like the scroll bar below the timeline.
+                        let round = ui.style().visuals.handle_shape;
+                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 };
                         let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
+                        ui.style_mut().visuals.handle_shape = round;
                         if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() && self.px_per_sec > 0.0 {
                             self.zoom_timeline(pps / self.px_per_sec, None);
                         }
@@ -205,7 +209,10 @@ impl App {
                     if ui.available_width() >= 76.0 {
                         ui.add_space(4.0);
                         ui.spacing_mut().slider_width = 50.0;
+                        let round = ui.style().visuals.handle_shape;
+                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 };
                         let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
+                        ui.style_mut().visuals.handle_shape = round;
                         if h_slider.double_clicked() {
                             self.tracks.height_scale = 1.0;
                         }
@@ -2519,16 +2526,27 @@ impl App {
             p.rect_filled(bar.shrink2(Vec2::new(0.0, 4.0)), 3.0, Color32::from_gray(40));
             p.rect_filled(thumb, 5.0, if resp.dragged() || resp.hovered() { accent() } else { Color32::from_gray(120) });
             if max_offset > 0.0 {
+                // Where the drag began (view offset and pointer), so the view
+                // follows the hand from there and never creeps while held still.
+                let grab = egui::Id::new("timeline-bar-grab");
+                if resp.drag_started() {
+                    let x = ui.input(|i| i.pointer.interact_pos()).map_or(0.0, |p| p.x);
+                    ui.ctx().data_mut(|d| d.insert_temp(grab, (offset, x)));
+                }
                 if resp.dragged() {
-                    let dx = ui.input(|i| i.pointer.delta().x);
+                    let (start, x0) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(grab)).unwrap_or((offset, 0.0));
+                    let x = ui.input(|i| i.pointer.interact_pos()).map_or(x0, |p| p.x);
                     let fine = ui.input(|i| i.modifiers.shift);
                     // Content pixels per bar pixel, as a normal scroll bar would move…
                     let ratio = max_offset / room;
                     // …slowed when zoomed in, so a small move is a small move.
                     let speed = self.x.settings.scroll_bar_speed().clamp(0.05, 1.0) * if fine { 0.2 } else { 1.0 };
-                    let step = dx * (ratio * speed).max(1.0).min(ratio);
-                    self.s.scroll_to = Some((offset + step).clamp(0.0, max_offset));
-                    ui.ctx().request_repaint();
+                    let k = (ratio * speed).max(1.0).min(ratio);
+                    let target = (start + (x - x0) * k).clamp(0.0, max_offset);
+                    if (target - offset).abs() >= 0.5 {
+                        self.s.scroll_to = Some(target);
+                        ui.ctx().request_repaint();
+                    }
                 } else if resp.clicked() {
                     // A click beside the handle pages one screen that way.
                     if let Some(pos) = resp.interact_pointer_pos() {

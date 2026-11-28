@@ -552,6 +552,8 @@ fn main() -> eframe::Result {
                 theme::set_accent(rgb);
             }
             theme::apply(&cc.egui_ctx);
+            // Every slider gets the pill handle of the timeline's scroll bar.
+            cc.egui_ctx.style_mut(|s| s.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 });
             // Ctrl + and Ctrl − zoom the timeline, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let mut app = App::new(&cc.egui_ctx);
@@ -2017,6 +2019,41 @@ impl App {
             self.stop_playback();
             return;
         }
+        let Some(plan) = self.play_plan() else { return };
+        if self.playhead >= plan.duration {
+            self.playhead = Time::ZERO;
+        }
+        self.player.play(plan, self.playhead);
+    }
+
+    /// While playing, an edit to the timeline (a clip made longer, moved,
+    /// trimmed...) is picked up where it is playing once the mouse lets go,
+    /// without stopping: as in Resolve. Settings changed in the panels wait.
+    fn follow_edits_while_playing(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::new("playing-rev");
+        if !self.player.is_playing() {
+            ctx.data_mut(|d| d.remove::<u64>(id));
+            return;
+        }
+        let seen = ctx.data(|d| d.get_temp::<u64>(id));
+        if seen.is_none() {
+            ctx.data_mut(|d| d.insert_temp(id, self.rev));
+            return;
+        }
+        let dragging = self.trim_drag.is_some() || self.tracks.drag.is_some() || self.tracks.story_drag.is_some() || ctx.input(|i| i.pointer.primary_down());
+        if seen != Some(self.rev) && !dragging {
+            ctx.data_mut(|d| d.insert_temp(id, self.rev));
+            if let Some(plan) = self.play_plan() {
+                let at = self.player.position();
+                if at < plan.duration {
+                    self.player.play(plan, at);
+                }
+            }
+        }
+    }
+
+    /// What playback plays: the timeline as it is now.
+    fn play_plan(&mut self) -> Option<retrocut_playback::Plan> {
         let mut plan = self.view_plan();
         if self.preview_quality == PreviewQuality::Fast
             && plan.video.iter().any(|segment| segment.layered() || segment.blend.is_some())
@@ -2025,12 +2062,9 @@ impl App {
         }
         if plan.duration <= Time::ZERO {
             self.status = "Nothing to play yet.".into();
-            return;
+            return None;
         }
-        if self.playhead >= plan.duration {
-            self.playhead = Time::ZERO;
-        }
-        self.player.play(plan, self.playhead);
+        Some(plan)
     }
 
     /// Move the playhead by hand. This pauses, so dragging scrubs.
@@ -2405,6 +2439,7 @@ impl App {
         let collect_span = perf::span("background jobs");
         self.quiet_mode(ctx);
         self.log_tick(ctx);
+        self.follow_edits_while_playing(ctx);
         self.trim_avatar_texture_cache();
         self.avatar_builder(ctx);
         if self.first_frame_ms.is_none() {
