@@ -1869,6 +1869,50 @@ impl App {
             let mem = retrocut_media::debug_log::memory_mb().map_or("?".into(), |m| format!("{m} MB"));
             retrocut_media::debug_log::line(&format!("memory {mem}, {} clips", self.project.timeline.clips.len() + self.project.timeline.connected.len()));
         }
+        self.low_resources_guard(ctx, now);
+    }
+
+    /// Every few seconds: when the computer runs low on memory, or the
+    /// system drive (where Windows keeps its swap file) or the project's
+    /// drive runs low on space, save the project at once and say so, before
+    /// anything can crash. Warns again at most every two minutes.
+    fn low_resources_guard(&mut self, ctx: &egui::Context, now: f64) {
+        const LOW_MEMORY_MB: u64 = 1200;
+        const LOW_DISK_MB: u64 = 5000;
+        let check_id = egui::Id::new("low-res-check");
+        if ctx.data(|d| d.get_temp::<f64>(check_id)).is_some_and(|t| now - t < 5.0) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(check_id, now));
+        use retrocut_media::debug_log::{free_disk_mb, free_memory_mb};
+        let system = std::path::PathBuf::from(std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()) + "\\");
+        let mut problems = Vec::new();
+        if let Some(mb) = free_memory_mb().filter(|&mb| mb < LOW_MEMORY_MB) {
+            problems.push(format!("memory ({mb} MB left; close other programs)"));
+        }
+        if let Some(mb) = free_disk_mb(&system).filter(|&mb| mb < LOW_DISK_MB) {
+            problems.push(format!("space on {} ({:.1} GB left)", system.display(), mb as f64 / 1024.0));
+        }
+        if let Some(dir) = self.path.as_deref().and_then(|p| p.parent()) {
+            let same = dir.to_string_lossy().get(..2).map(str::to_lowercase) == system.to_string_lossy().get(..2).map(str::to_lowercase);
+            if !same {
+                if let Some(mb) = free_disk_mb(dir).filter(|&mb| mb < LOW_DISK_MB) {
+                    problems.push(format!("space on the project's drive ({:.1} GB left)", mb as f64 / 1024.0));
+                }
+            }
+        }
+        if problems.is_empty() {
+            return;
+        }
+        let warned_id = egui::Id::new("low-res-warned");
+        if ctx.data(|d| d.get_temp::<f64>(warned_id)).is_some_and(|t| now - t < 120.0) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(warned_id, now));
+        self.save_now();
+        let msg = format!("Running low on {}. Your project is saved, so nothing is lost if Windows gives out.", problems.join(" and "));
+        retrocut_media::debug_log::line(&msg);
+        self.status = msg;
     }
 
     /// Quiet mode while a voice recording runs: playback stops, background

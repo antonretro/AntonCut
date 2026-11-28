@@ -51,7 +51,7 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(580.0)
+            .default_width(720.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -65,8 +65,10 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.set_min_width(390.0);
-                        egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| match tab {
+                        ui.set_min_width(540.0);
+                        // As tall as the window allows, so most pages need no scroll bar.
+                        let tall = (ctx.screen_rect().height() - 140.0).clamp(430.0, 900.0);
+                        egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, true]).show(ui, |ui| match tab {
                             0 => {
                                 self.prefs_general(ui);
                                 self.prefs_saving(ui);

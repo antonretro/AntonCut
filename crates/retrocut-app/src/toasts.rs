@@ -42,7 +42,7 @@ pub struct State {
 /// Messages about something going wrong stay up longer and show in red.
 pub(crate) fn is_problem(text: &str) -> bool {
     let t = text.to_lowercase();
-    ["failed", "could not", "couldn't", "error"].iter().any(|w| t.contains(w))
+    ["failed", "could not", "couldn't", "error", "running low"].iter().any(|w| t.contains(w))
 }
 
 fn life(problem: bool) -> f64 {

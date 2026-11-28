@@ -67,6 +67,42 @@ pub fn memory_mb() -> Option<u64> {
     None
 }
 
+/// Memory the whole computer has left for programs, in megabytes.
+pub fn free_memory_mb() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: a plain query into a struct we own.
+        unsafe {
+            let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+            m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            if GlobalMemoryStatusEx(&mut m) != 0 {
+                // What can still be handed out, swap file included.
+                return Some(m.ullAvailPageFile / (1024 * 1024));
+            }
+        }
+    }
+    None
+}
+
+/// Free space on the drive holding `path`, in megabytes.
+pub fn free_disk_mb(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0u64;
+        // SAFETY: a NUL-terminated path and an out value we own.
+        if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+            return Some(free / (1024 * 1024));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    None
+}
+
 /// How loud a recording is: its integrated loudness (LUFS) and its true
 /// peak (dBFS), measured with ffmpeg's EBU R128 meter.
 pub fn loudness(path: &Path) -> Option<(f32, f32)> {
@@ -93,6 +129,13 @@ pub fn level_gain(lufs: f32, peak: f32, target: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn free_memory_and_disk_are_read() {
+        assert!(super::free_memory_mb().is_some_and(|m| m > 0));
+        assert!(super::free_disk_mb(std::path::Path::new("C:\\")).is_some_and(|m| m > 0));
+    }
+
     #[test]
     fn a_quiet_recording_is_raised_but_never_past_its_peak() {
         // Quiet with room to spare: raised all the way to the target.

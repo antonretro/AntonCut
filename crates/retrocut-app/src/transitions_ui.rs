@@ -147,8 +147,13 @@ fn map_plugin_template(filename: &str, content: &str) -> ImportedPlugin {
 }
 
 /// Renders a small looping preview of every transition with ffmpeg, from a
-/// gradient to colour bars, on one background thread.
-fn make_previews(tx: Sender<Preview>, ctx: egui::Context) {
+/// gradient in the accent colour to colour bars, on one background thread.
+fn make_previews(tx: Sender<Preview>, ctx: egui::Context, accent: Color32) {
+    let dark = accent.linear_multiply(0.25);
+    let (c0, c1) = (
+        format!("0x{:02x}{:02x}{:02x}", dark.r(), dark.g(), dark.b()),
+        format!("0x{:02x}{:02x}{:02x}", accent.r(), accent.g(), accent.b()),
+    );
     std::thread::spawn(move || {
         let (w, h) = PREVIEW;
         let rate = PREVIEW_FRAMES as f64 / 1.2;
@@ -157,7 +162,7 @@ fn make_previews(tx: Sender<Preview>, ctx: egui::Context) {
             let look = retrocut_core::fusion_fx::graph(kind, "a", "b", (w as u32, h as u32), ((rate * 1000.0).round() as u32, 1000), 1.1)
                 .unwrap_or_else(|| format!("[a][b]xfade=transition={kind}:duration=1:offset=0.1"));
             let graph = format!(
-                "gradients=s={w}x{h}:c0=0x16224a:c1=0x7c5cff:x0=0:y0=0:x1={w}:y1={h}:r={rate}:d=2,format=gbrap[a];\
+                "gradients=s={w}x{h}:c0={c0}:c1={c1}:x0=0:y0=0:x1={w}:y1={h}:r={rate}:d=2,format=gbrap[a];\
                  smptehdbars=s={w}x{h}:r={rate}:d=2,format=gbrap[b];\
                  {look},trim=duration=1.2,format=rgba[out]"
             );
@@ -497,9 +502,13 @@ impl App {
 
     /// The transitions browser, in place of the media pool.
     pub(crate) fn transitions_browser(&mut self, ui: &mut egui::Ui) {
-        if !self.t.asked {
+        // Previews are drawn in the accent colour: again when it changes.
+        let acc = accent();
+        let key = egui::Id::new("transition-previews-accent");
+        if !self.t.asked || ui.ctx().data(|d| d.get_temp::<Color32>(key)) != Some(acc) {
             self.t.asked = true;
-            make_previews(self.t.tx.clone(), ui.ctx().clone());
+            ui.ctx().data_mut(|d| d.insert_temp(key, acc));
+            make_previews(self.t.tx.clone(), ui.ctx().clone(), acc);
         }
         let now = ui.input(|i| i.time);
         let mut apply: Option<String> = None;
