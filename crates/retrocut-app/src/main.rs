@@ -3077,7 +3077,7 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
             let count = if job.still { 1 } else { thumbs_for(job.secs) };
             let size = thumbs::thumb_size(job.size.0, job.size.1, THUMB_HEIGHT);
             let at = (index as f64 + 0.5) / count as f64 * job.secs;
-            if let Some(rgba) = thumbs::thumbnail(&job.path, job.still, at, size) {
+            if let Some(rgba) = thumbs::cached_thumbnail(&job.path, job.still, at, size) {
                 tx.send(Asset::Thumb { epoch: job.epoch, id: job.id, index, count, size, rgba }).ok();
                 ctx.request_repaint();
             }
@@ -3093,6 +3093,17 @@ fn asset_worker(ctx: egui::Context, live: Arc<AtomicU64>) -> (Sender<AssetJob>, 
             // Not while recording a voice: wait until it stops.
             retrocut_media::quiet::wait();
             first.extend(job_rx.try_iter());
+            // Waveforms saved on an earlier run are a quick read: show them all
+            // straight away, before any picture is made.
+            for job in first.iter_mut().filter(|j| j.has_audio && live.load(Relaxed) == j.epoch) {
+                if retrocut_media::cache::waveform_path(&job.path).is_some_and(|p| p.is_file()) {
+                    if let Some(peaks) = thumbs::cached_waveform(&job.path) {
+                        tx.send(Asset::Wave { epoch: job.epoch, id: job.id, peaks }).ok();
+                        ctx.request_repaint();
+                        job.has_audio = false;
+                    }
+                }
+            }
             let stale = |job: &AssetJob| live.load(Relaxed) != job.epoch;
             if let Some(mut job) = first.pop_front() {
                 if !stale(&job) {

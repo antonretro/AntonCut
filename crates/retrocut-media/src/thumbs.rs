@@ -20,6 +20,27 @@ pub fn thumb_size(w: u32, h: u32, height: u32) -> (u32, u32) {
 }
 
 /// One RGBA frame from `at_secs` into the file, scaled to `size`.
+/// [`thumbnail`], kept on disk (in the app's cache, by the file and its date)
+/// so opening a project again shows its strips at once instead of running
+/// ffmpeg again for every picture.
+pub fn cached_thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Option<Vec<u8>> {
+    let want = size.0 as usize * size.1 as usize * 4;
+    let file = crate::cache::asset_key(path).map(|k| {
+        crate::cache::root_dir().join("thumbs").join(format!("{k}-{}x{}-{}.rgba", size.0, size.1, (at_secs * 1000.0).round() as i64))
+    });
+    if let Some(bytes) = file.as_ref().and_then(|f| std::fs::read(f).ok()).filter(|b| b.len() == want) {
+        return Some(bytes);
+    }
+    let rgba = thumbnail(path, still, at_secs, size)?;
+    if let Some(f) = file.filter(|_| rgba.len() == want) {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, &rgba);
+    }
+    Some(rgba)
+}
+
 pub fn thumbnail(path: &Path, still: bool, at_secs: f64, size: (u32, u32)) -> Option<Vec<u8>> {
     if let Some(crate::background::Background::Scene(scene, colours)) = crate::background::parse(path) {
         // The app draws these itself, so there is no need to run ffmpeg.
