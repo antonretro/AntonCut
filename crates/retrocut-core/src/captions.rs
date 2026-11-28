@@ -990,7 +990,11 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
             // a real part of it is inside the clip, not only when its start is.
             let overlap = to.min(b) - at.max(a);
             let enough = (0.6 * (to - at).min(0.3)).max(0.02);
-            let inside = if to - at < 1e-6 { at >= a - 1e-6 && at < b } else { overlap >= enough };
+            // A word wholly inside the clip always shows, however quickly it
+            // was said ("has a Mii", "but I don't"): the overlap test is only
+            // for words cut at a clip's edge.
+            let whole = at >= a - 1e-6 && to <= b + 1e-6;
+            let inside = if to - at < 1e-6 { at >= a - 1e-6 && at < b } else { whole || overlap >= enough };
             if inside {
                 let shown = at.max(a);
                 out.push(Spoken { text: w.text.clone(), start: shown, end: to.min(b).max(shown), cut: Some(clip_cut), media, index });
@@ -1193,11 +1197,14 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
             }
         }
         let limit = clip.map_or(f64::INFINITY, |c| c.1);
-        let next = caps.get(i + 1).map(|n| n.start).filter(|n| *n < limit);
+        // A line stays up until the next one starts, even across a cut or the
+        // gap between two voice pieces, so the screen never blinks empty in a
+        // short pause. Only a long silence clears it.
+        let next = caps.get(i + 1).map(|n| n.start);
         let end = caps[i].speech_end;
         caps[i].finish = match next {
             Some(n) if n - end <= s.hold_gap => n,
-            Some(_) => end + s.tail,
+            Some(_) => (end + s.tail).min(limit.max(end)),
             None if limit - end <= s.hold_gap => limit,
             None => (end + s.tail).min(limit),
         };
@@ -1639,6 +1646,27 @@ mod tests {
         assert_eq!(lines[1].end, Time::from_secs(2.05));
     }
 
+    /// A voice cut into takes (one clip per take, small gaps between) must
+    /// not blink empty between takes: each line holds until the next starts.
+    #[test]
+    fn a_line_holds_across_the_gap_between_two_voice_pieces() {
+        let mut words = say("into a three ds. well sort of");
+        // "well sort of" is said in a second voice piece, after a 0.5 s gap.
+        for w in words.iter_mut().skip(4) {
+            w.start += 0.5;
+            w.end += 0.5;
+        }
+        let first_end = words[3].end;
+        let second_start = words[4].start;
+        for (i, w) in words.iter_mut().enumerate() {
+            w.cut = Some(if i < 4 { 0 } else { 1 });
+        }
+        let cuts = [(0.0, first_end), (second_start, 10.0)];
+        let lines = build(words, &cuts, (60, 1), &CaptionRules::default());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].end, lines[1].start, "no empty frames between the two lines");
+    }
+
     /// A voiceover on its own sound row (A2) used to crash the app: its words
     /// pointed past the end of the list of clip stretches.
     #[test]
@@ -1739,6 +1767,34 @@ mod tests {
         assert_eq!(said, ["And", "not", "that", "runs", "in", "rust"]);
         // A word is never shown before the clip it is heard in starts.
         assert!(words.iter().all(|w| w.start >= 0.0 && w.end >= w.start));
+    }
+
+    /// "It even has a Mii Maker": the "a" was said in 0.02 s and used to be
+    /// dropped as if it were a scrap at a cut. A word wholly inside its clip
+    /// always shows.
+    #[test]
+    fn a_quickly_said_word_inside_the_clip_still_shows() {
+        let mut p = Project::default();
+        let id = p.add_media(MediaItem {
+            id: 0,
+            path: "vo.wav".into(),
+            name: "vo.wav".into(),
+            duration: Time::from_secs(60.0),
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: true,
+            vfr: false,
+            still: false,
+            codec: String::new(),
+        });
+        let w = |t: &str, s: f64, e: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(e) };
+        p.transcripts.insert(id, vec![w("It", 83.284, 83.324), w("even", 83.425, 83.566), w("has", 83.626, 83.787), w("a", 83.887, 83.907), w("Mii", 84.008, 84.108), w("Maker", 84.189, 84.51)]);
+        p.timeline.append(id, "vo", Time::from_secs(83.12), Time::from_secs(3.0), Time::from_secs(60.0)).unwrap();
+        let (words, _) = spoken(&p);
+        let said: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(said, ["It", "even", "has", "a", "Mii", "Maker"]);
     }
 
     #[test]
