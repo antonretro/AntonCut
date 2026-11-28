@@ -346,10 +346,14 @@ impl App {
 
     // ---- frame rate ------------------------------------------------------
 
-    /// New projects start at the frame rate picked last.
+    /// New projects start at the frame rate picked last, and with the caption
+    /// hold set in Preferences.
     pub(crate) fn apply_default_fps(&mut self) {
         if let Some((n, d)) = self.x.settings.fps {
             self.project.set_fps(n, d);
+        }
+        if let Some(hold) = self.x.settings.caption_hold {
+            self.project.captions.rules.hold_gap = hold;
         }
     }
 

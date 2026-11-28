@@ -696,7 +696,7 @@ pub struct CaptionRules {
 
 impl Default for CaptionRules {
     fn default() -> Self {
-        CaptionRules { min_words: 3, max_words: 6, max_chars: 22, break_pause: 0.7, hold_gap: 3.0, tail: 0.5, cut_lead: 0.6 }
+        CaptionRules { min_words: 3, max_words: 6, max_chars: 22, break_pause: 0.7, hold_gap: 1.5, tail: 0.5, cut_lead: 0.6 }
     }
 }
 

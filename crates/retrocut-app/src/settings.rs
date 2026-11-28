@@ -86,6 +86,10 @@ pub struct Settings {
     pub default_preview_quality: u8,
     /// Cross-track vertical drag lock deadzone in pixels (None = 32 px).
     pub default_cross_track_lock_px: Option<f32>,
+    /// How long a caption stays up through a pause in new projects, in
+    /// seconds (None = the Anton default, 1.5 s). Each project can still
+    /// change its own in the Captions tab.
+    pub caption_hold: Option<f64>,
 }
 
 fn home(var: &str) -> Option<PathBuf> {

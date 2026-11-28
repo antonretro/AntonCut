@@ -1143,7 +1143,7 @@ impl App {
         // What a caption does when nobody is talking: (name, hint, pauses it
         // stays through, how long it stays after the last word otherwise).
         const PAUSES: [(&str, &str, f64, f64); 4] = [
-            ("Anton default", "Stays through pauses up to 3 seconds, otherwise goes half a second after the last word", 3.0, 0.5),
+            ("Anton default", "Stays through pauses up to 1.5 seconds, otherwise goes half a second after the last word", 1.5, 0.5),
             ("Stay until the next line", "The caption stays up until the next one starts", 600.0, 0.5),
             ("Hide after 1 second of silence", "Goes away when nothing has been said for a second, and comes back with the next words", 1.0, 1.0),
             ("Hide when the voice stops", "Goes away right after the last word", 0.0, 0.15),

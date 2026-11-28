@@ -294,6 +294,19 @@ impl App {
                 self.x.settings.save();
             }
         });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Captions stay up through pauses up to").color(DIM));
+            let default = retrocut_core::captions::CaptionRules::default().hold_gap;
+            let mut hold = self.x.settings.caption_hold.unwrap_or(default);
+            let slider = ui
+                .add(egui::Slider::new(&mut hold, 0.0..=6.0).step_by(0.1).suffix(" s"))
+                .on_hover_text("For new projects. Longer pauses clear the caption until the next words. Each project can change its own on the Captions tab.");
+            if slider.changed() {
+                self.x.settings.caption_hold = if (hold - default).abs() < 1e-9 { None } else { Some(hold) };
+                self.x.settings.save();
+            }
+        });
         ui.add_space(10.0);
         heading(ui, "AI Assistant (MCP)");
         ui.label(egui::RichText::new("Paste into your AI client's mcpServers config so it can edit projects with AntonCut.").color(DIM));
