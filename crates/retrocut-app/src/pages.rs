@@ -64,6 +64,10 @@ pub struct State {
     /// The look for missing footage, running apart from the window: it reads
     /// every media file's details, 70-90 ms on a USB drive.
     missing_rx: Option<Receiver<Vec<u64>>>,
+    /// Clips remembered on their side, found once per opened project (see
+    /// `relink::upright_sizes`): the project it was asked for, and the answer.
+    sizes_for: Option<PathBuf>,
+    sizes_rx: Option<Receiver<Vec<(u64, u32, u32)>>>,
 }
 
 /// The Ship page's one-click shapes: (button, format name, width, height,
@@ -154,6 +158,8 @@ impl State {
             stamp: None,
             checked: Instant::now(),
             missing_rx: None,
+            sizes_for: None,
+            sizes_rx: None,
         }
     }
 
@@ -287,6 +293,35 @@ impl App {
             }
             Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => self.x.missing_rx = None,
             _ => {}
+        }
+        // Phone clips remembered on their side, once per opened project.
+        if let Some(Ok(turned)) = self.x.sizes_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.x.sizes_rx = None;
+            if !turned.is_empty() {
+                for (id, w, h) in &turned {
+                    if let Some(m) = self.project.media.iter_mut().find(|m| m.id == *id) {
+                        (m.width, m.height) = (*w, *h);
+                    }
+                }
+                self.rev += 1;
+                self.dirty = true;
+                self.status = format!("Turned {} phone clip(s) upright: they were filmed standing up.", turned.len());
+            }
+        }
+        if self.path.is_some() && self.x.sizes_for != self.path && self.x.sizes_rx.is_none() {
+            self.x.sizes_for = self.path.clone();
+            let media: Vec<(u64, PathBuf, (u32, u32))> = self
+                .project
+                .media
+                .iter()
+                .filter(|m| m.has_video && !m.still)
+                .map(|m| (m.id, m.path.clone(), (m.width, m.height)))
+                .collect();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.x.sizes_rx = Some(rx);
+            std::thread::spawn(move || {
+                tx.send(relink::upright_sizes(media)).ok();
+            });
         }
         if self.x.checked.elapsed() > Duration::from_millis(700) {
             self.x.checked = Instant::now();

@@ -25,6 +25,29 @@ pub fn is_lost(path: &Path) -> bool {
     !path.is_file() && !retrocut_media::background::is_generated(path) && !retrocut_core::effects::is_layer(path)
 }
 
+/// A clip remembered on its side: the file is now read as `probed` but the
+/// project still holds `stored` with width and height swapped. Phones film
+/// upright by saving the picture sideways with a note to turn it; projects
+/// made before AntonCut read that note kept the sideways size, so the clip
+/// showed small and squashed.
+pub fn turned(stored: (u32, u32), probed: (u32, u32)) -> bool {
+    stored.0 != stored.1 && stored == (probed.1, probed.0)
+}
+
+/// The video clips of `media` (id, path, remembered size) whose file is now
+/// read as the other way up, with the size to use instead. Reads every
+/// file's details (70-90 ms each on a USB drive), so run it off the window.
+pub fn upright_sizes(media: Vec<(MediaId, PathBuf, (u32, u32))>) -> Vec<(MediaId, u32, u32)> {
+    media
+        .into_iter()
+        .filter(|(_, p, _)| p.is_file())
+        .filter_map(|(id, p, stored)| {
+            let info = retrocut_media::probe(&p).ok()?;
+            (info.has_video && !info.still && turned(stored, (info.width, info.height))).then_some((id, info.width, info.height))
+        })
+        .collect()
+}
+
 pub fn missing(project: &Project) -> Vec<MediaId> {
     // Built-in backgrounds have no file to find.
     project.media.iter().filter(|m| is_lost(&m.path)).map(|m| m.id).collect()
@@ -174,6 +197,16 @@ pub fn apply(project: &mut Project, found: &[(MediaId, PathBuf)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_clip_remembered_on_its_side_is_turned_upright() {
+        // Remembered as 1920x1080, read now as the upright 1080x1920.
+        assert!(turned((1920, 1080), (1080, 1920)));
+        // Same size, a square, or a different size altogether: left alone.
+        assert!(!turned((1920, 1080), (1920, 1080)));
+        assert!(!turned((1080, 1080), (1080, 1080)));
+        assert!(!turned((1920, 1080), (720, 1280)));
+    }
 
     #[test]
     fn walking_finds_a_moved_file_by_name_and_skips_system_folders() {
