@@ -217,6 +217,10 @@ impl App {
                         ui.add_space(6.0);
                         self.repeats_button(ui);
                     }
+                    if ui.available_width() >= 70.0 {
+                        ui.add_space(6.0);
+                        self.push_button(ui);
+                    }
                     if ui.available_width() >= 48.0 {
                         ui.add_space(6.0);
                         let on = !self.tracks.snap_off;
@@ -813,6 +817,15 @@ impl App {
                                 _ => None,
                             };
                             let overwrite = !self.x.settings.stack_clips;
+                            // Push: a voice clip changed on its own moves the rest of its section.
+                            let push = self.x.settings.push_mode
+                                && partner.is_none()
+                                && matches!(drag.kind, edit_tools::TrimKind::ConnStart | edit_tools::TrimKind::ConnEnd)
+                                && drag.snapshot.connected.iter().any(|c| c.id == drag.clip_id && retrocut_core::timeline::lane_is_sound(c.lane));
+                            let push_len = {
+                                let project = &self.project;
+                                move |m: retrocut_core::MediaId| project.media(m).map_or(Time::ZERO, Self::media_len)
+                            };
                             let apply = |dt: Time| -> (Timeline, Result<(), retrocut_core::EditError>) {
                                 let mut next = drag.snapshot.clone();
                                 if let Some((other, other_len)) = partner {
@@ -840,6 +853,9 @@ impl App {
                                 // A connected clip made longer overwrites what it now covers
                                 // on its row (unless stacking is chosen).
                                 let res = match (res, drag.kind) {
+                                    (Ok(()), _) if push => {
+                                        crate::push::after_trim(&mut next, &drag.snapshot, drag.clip_id, drag.kind == edit_tools::TrimKind::ConnEnd, push_len)
+                                    }
                                     (Ok(()), edit_tools::TrimKind::ConnStart | edit_tools::TrimKind::ConnEnd) if overwrite => next.overwrite_under(drag.clip_id, &[]).map(|_| ()),
                                     (r, _) => r,
                                 };

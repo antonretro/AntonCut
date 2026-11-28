@@ -240,7 +240,21 @@ impl App {
             let at = self.playhead;
             if let Some(span) = self.project.timeline.span_at(at) {
                 let off = at - span.start;
-                self.edit("Record voiceover", |t| t.connect(span.id, off, mid, &name, Time::ZERO, dur, -1).map(|_| ()));
+                // Push: if it would land on another voice clip, make room first.
+                let tl = &self.project.timeline;
+                let in_the_way = self.x.settings.push_mode
+                    && tl.connected.iter().any(|c| c.lane == -1 && tl.connected_start(c).is_some_and(|s| s < at + dur && s + c.duration > at && s < span.end));
+                let media_len = |m| self.project.media(m).map_or(Time::ZERO, Self::media_len);
+                let mut pushed = self.project.timeline.clone();
+                let room = in_the_way && pushed.open_up(at, dur, None, crate::push::moves(-1), media_len).is_ok();
+                self.edit("Record voiceover", |t| {
+                    if room {
+                        *t = pushed;
+                    }
+                    let span = t.span_at(at).filter(|s| s.start <= at).map_or(span.id, |s| s.id);
+                    let off = t.span_of(span).map_or(off, |s| at - s.start);
+                    t.connect(span, off, mid, &name, Time::ZERO, dur, -1).map(|_| ())
+                });
             } else {
                 self.edit("Record voiceover", |t| t.append(mid, &name, Time::ZERO, dur, dur).map(|_| ()));
             }

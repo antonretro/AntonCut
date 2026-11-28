@@ -76,6 +76,9 @@ pub struct Settings {
     /// of overwriting it (the default, as in other editors). Alt does the
     /// other one for a single drop.
     pub stack_clips: bool,
+    /// Push: changing or adding a voice clip moves the rest of its section
+    /// with it (see `push.rs`).
+    pub push_mode: bool,
     /// How fast dragging the timeline's scroll bar moves the view, as a share
     /// of a normal scroll bar (0 = the default, 0.3).
     pub scroll_bar_speed_set: Option<f32>,
