@@ -66,3 +66,40 @@ pub fn memory_mb() -> Option<u64> {
     }
     None
 }
+
+/// How loud a recording is: its integrated loudness (LUFS) and its true
+/// peak (dBFS), measured with ffmpeg's EBU R128 meter.
+pub fn loudness(path: &Path) -> Option<(f32, f32)> {
+    let out = crate::command("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(path)
+        .args(["-vn", "-af", "ebur128=peak=true", "-f", "null", "-"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stderr);
+    let summary = &text[text.rfind("Integrated loudness:")?..];
+    let num = |key: &str| -> Option<f32> {
+        let at = summary.find(key)? + key.len();
+        summary[at..].split_whitespace().next()?.parse().ok()
+    };
+    Some((num("I:")?, num("Peak:")?))
+}
+
+/// The volume change that brings a recording to `target` LUFS without its
+/// loudest moment passing -1 dBFS, within what a clip allows (-12..12 dB).
+pub fn level_gain(lufs: f32, peak: f32, target: f32) -> f32 {
+    (target - lufs).min(-1.0 - peak).clamp(-12.0, 12.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_quiet_recording_is_raised_but_never_past_its_peak() {
+        // Quiet with room to spare: raised all the way to the target.
+        assert_eq!(super::level_gain(-36.0, -20.0, -26.0), 10.0);
+        // Quiet but with loud moments: only as far as the peaks allow.
+        assert!((super::level_gain(-36.8, -6.0, -26.0) - 5.0).abs() < 1e-4);
+        // Already loud: turned down.
+        assert_eq!(super::level_gain(-18.0, -3.0, -26.0), -8.0);
+    }
+}

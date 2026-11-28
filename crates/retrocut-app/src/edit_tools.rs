@@ -245,6 +245,7 @@ impl App {
                 self.edit("Record voiceover", |t| t.append(mid, &name, Time::ZERO, dur, dur).map(|_| ()));
             }
             self.queue_assets(mid);
+            self.auto_level_recording(mid, wav_path.clone(), ctx);
             self.status = format!("Added voiceover \"{name}\" ({:.1}s)", dur.secs());
             if self.vo.auto_transcribe {
                 self.start_transcribe(ctx, false);
@@ -253,5 +254,59 @@ impl App {
             return Some(mid);
         }
         None
+    }
+}
+
+/// New recordings measured in the background, waiting to be levelled:
+/// (media, its volume change once known).
+type Levelling = std::sync::Arc<std::sync::Mutex<Vec<(retrocut_core::MediaId, Option<f32>)>>>;
+
+/// Where a recording's voice should sit: the level the voices in this
+/// project are mixed at, so music set under one is under all of them.
+pub(crate) const VOICE_LUFS_TARGET: f32 = -26.0;
+
+impl App {
+    /// Measures a finished recording in the background and, once known,
+    /// sets its clips' volume so it sounds as loud as the rest of the voice,
+    /// never peaking (see `debug_log::level_gain`). One undo step.
+    pub(crate) fn auto_level_recording(&mut self, mid: retrocut_core::MediaId, path: PathBuf, ctx: &egui::Context) {
+        let jobs: Levelling = ctx.data_mut(|d| d.get_temp_mut_or_default::<Levelling>(egui::Id::new("auto-level")).clone());
+        jobs.lock().unwrap_or_else(|e| e.into_inner()).push((mid, None));
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let gain = retrocut_media::debug_log::loudness(&path).map(|(l, p)| retrocut_media::debug_log::level_gain(l, p, VOICE_LUFS_TARGET));
+            if let Some(slot) = jobs.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|j| j.0 == mid) {
+                slot.1 = Some(gain.unwrap_or(f32::NAN));
+            }
+            ctx2.request_repaint();
+        });
+    }
+
+    /// Once a frame: applies the volume of recordings that have been measured.
+    pub(crate) fn poll_auto_level(&mut self, ctx: &egui::Context) {
+        let Some(jobs) = ctx.data(|d| d.get_temp::<Levelling>(egui::Id::new("auto-level"))) else { return };
+        let done: Vec<(retrocut_core::MediaId, f32)> = {
+            let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let done = j.iter().filter_map(|(m, g)| g.map(|g| (*m, g))).collect();
+            j.retain(|(_, g)| g.is_none());
+            done
+        };
+        for (mid, gain) in done {
+            if gain.is_nan() {
+                continue;
+            }
+            let ids: Vec<u64> = self.project.timeline.connected.iter().filter(|c| c.media == mid).map(|c| c.id).chain(self.project.timeline.clips.iter().filter(|c| c.media == mid).map(|c| c.id)).collect();
+            self.edit("Levelled the new recording", |t| {
+                for id in &ids {
+                    if let Some(c) = t.connected.iter_mut().find(|c| c.id == *id) {
+                        c.sound.gain_db = gain;
+                    } else if let Some(c) = t.clips.iter_mut().find(|c| c.id == *id) {
+                        c.sound.gain_db = gain;
+                    }
+                }
+                Ok(())
+            });
+            self.status = format!("Levelled your new recording ({gain:+.1} dB) so it sounds like the rest of the voice, without peaking.");
+        }
     }
 }

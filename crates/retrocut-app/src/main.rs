@@ -2439,6 +2439,7 @@ impl App {
         self.quiet_mode(ctx);
         self.log_tick(ctx);
         self.follow_edits_while_playing(ctx);
+        self.poll_auto_level(ctx);
         self.trim_avatar_texture_cache();
         self.avatar_builder(ctx);
         if self.first_frame_ms.is_none() {
