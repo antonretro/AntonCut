@@ -213,6 +213,10 @@ impl App {
                         h_slider.on_hover_text(format!("Track & clip height: {:.0}% (double-click to reset)", self.tracks.height_scale * 100.0));
                         ui.label(egui::RichText::new("H").color(DIM).small());
                     }
+                    if ui.available_width() >= 90.0 {
+                        ui.add_space(6.0);
+                        self.repeats_button(ui);
+                    }
                     if ui.available_width() >= 48.0 {
                         ui.add_space(6.0);
                         let on = !self.tracks.snap_off;
@@ -1175,6 +1179,9 @@ impl App {
                             hit = Some(c.id);
                         }
                     }
+
+                    // Footage used twice: red on both clips.
+                    self.paint_repeats(ui, &p, &story_rects, &conn_rects);
 
                     // Transitions sit over their cuts, on top of the clips.
                     // A right-click finds them too, for the menu.

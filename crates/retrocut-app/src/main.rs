@@ -21,6 +21,7 @@ mod voice_ui;
 mod voice_takes;
 mod second_screen;
 mod view_memory;
+mod repeats;
 mod bar_slider;
 mod voice_editor_ui;
 mod footage_picker_ui;

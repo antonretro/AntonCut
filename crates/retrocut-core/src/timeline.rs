@@ -792,6 +792,44 @@ impl Timeline {
         out
     }
 
+    /// Footage used more than once: picture clips (the storyline and the rows
+    /// above it) from the same file whose used parts overlap by at least
+    /// `min` seconds. `footage` says which media count (gameplay, not stills
+    /// or logos). Each repeated clip maps to where the other uses start on
+    /// the timeline, earliest first.
+    pub fn repeated_footage(&self, min: f64, footage: impl Fn(MediaId) -> bool) -> std::collections::HashMap<ClipId, Vec<Time>> {
+        // (clip, media, source from, source to, timeline start)
+        let mut uses: Vec<(ClipId, MediaId, f64, f64, Time)> = Vec::new();
+        for s in self.spans() {
+            if let Some(c) = self.clips.get(s.index) {
+                uses.push((c.id, c.media, c.source_in.secs(), (c.source_in + c.duration).secs(), s.start));
+            }
+        }
+        for c in &self.connected {
+            if c.lane < 1 || c.blurred_background {
+                continue;
+            }
+            if let Some(start) = self.connected_start(c) {
+                uses.push((c.id, c.media, c.source_in.secs(), (c.source_in + c.duration).secs(), start));
+            }
+        }
+        uses.retain(|u| footage(u.1));
+        let mut out: std::collections::HashMap<ClipId, Vec<Time>> = Default::default();
+        for (i, a) in uses.iter().enumerate() {
+            for b in &uses[i + 1..] {
+                if a.1 == b.1 && a.0 != b.0 && a.3.min(b.3) - a.2.max(b.2) >= min {
+                    out.entry(a.0).or_default().push(b.4);
+                    out.entry(b.0).or_default().push(a.4);
+                }
+            }
+        }
+        for v in out.values_mut() {
+            v.sort();
+            v.dedup();
+        }
+        out
+    }
+
     /// Magnet: the clips `ids` slide back, row by row, to meet the clip before
     /// them (any size of gap), keeping their order. Returns how many moved.
     pub fn magnet_together(&mut self, ids: &[ClipId]) -> usize {
@@ -1935,6 +1973,23 @@ mod tests {
         let n = t.near_misses(0.5);
         assert_eq!(n.len(), 1);
         assert!((n[0].1 - 2.0).abs() < 1e-9 && (n[0].2 - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn repeated_footage_finds_the_same_moment_used_twice() {
+        let (mut t, a, _b, _c) = three();
+        // Same file 8, overlapping 2 s of source: a repeat.
+        let x = t.connect(a, s(0.0), 8, "x", s(10.0), s(4.0), 1).unwrap();
+        let y = t.connect(a, s(5.0), 8, "y", s(12.0), s(4.0), 1).unwrap();
+        // Same file, a different part: fine. Audio of the same part: not picture.
+        let z = t.connect(a, s(9.0), 8, "z", s(30.0), s(2.0), 1).unwrap();
+        let v = t.connect(a, s(0.0), 8, "voice", s(10.0), s(4.0), -1).unwrap();
+        let r = t.repeated_footage(0.5, |_| true);
+        assert!(r.contains_key(&x) && r.contains_key(&y));
+        assert!(!r.contains_key(&z) && !r.contains_key(&v));
+        assert_eq!(r[&x], vec![t.connected_start(t.connected.iter().find(|c| c.id == y).unwrap()).unwrap()]);
+        // Media that is not footage is never flagged.
+        assert!(t.repeated_footage(0.5, |_| false).is_empty());
     }
 
     #[test]
