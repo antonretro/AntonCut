@@ -901,7 +901,11 @@ impl Timeline {
                 self.remove_connected(middle)?;
                 self.move_connected(right, a, None)?;
             } else if s < a {
-                self.trim_connected_end(id, a - e, e)?;
+                // Only ever shortens, so the clip's own end in its file is
+                // the limit (not its end on the timeline: a voice take from
+                // 40 s into a recording can sit at 2 s).
+                let out = self.connected.iter().find(|c| c.id == id).map_or(Time::ZERO, |c| c.source_in + c.duration);
+                self.trim_connected_end(id, a - e, out)?;
             } else {
                 self.trim_connected_start(id, b - s)?;
                 self.move_connected(id, a, None)?;
@@ -916,7 +920,8 @@ impl Timeline {
             let e = s + c.duration;
             if s < new_end && e > new_end + tiny {
                 let over = (e - new_end).min(d);
-                self.trim_connected_end(id, Time::ZERO - over, e)?;
+                let out = c.source_in + c.duration;
+                self.trim_connected_end(id, Time::ZERO - over, out)?;
             }
         }
         Ok(())
@@ -2269,6 +2274,22 @@ mod tests {
         // The music is whole but ends with its section.
         let mc = t.connected.iter().find(|c| c.id == m).unwrap();
         assert_eq!(mc.duration, a_end - s(1.0));
+    }
+
+    /// A voice take from far into its recording (40 s in) sitting early on
+    /// the timeline (0.5 s) used to refuse with "no more source media": the
+    /// trim was checked against the clip's timeline end, not its file.
+    #[test]
+    fn close_up_trims_a_take_from_late_in_its_recording() {
+        let (mut t, a, _b, _c) = three();
+        let v1 = t.connect(a, s(0.5), 9, "v1", s(40.0), s(1.0), -1).unwrap();
+        let v2 = t.connect(a, s(2.5), 9, "v2", s(60.0), s(1.0), -1).unwrap();
+        // Silence at the end of v1 and the gap after it: 1.2 .. 2.5 s.
+        t.close_up(s(1.2), s(2.5), |_| true).unwrap();
+        let clip = |t: &Timeline, id| t.connected.iter().find(|c| c.id == id).unwrap().clone();
+        assert_eq!(clip(&t, v1).duration, s(0.7));
+        assert_eq!(clip(&t, v1).source_in, s(40.0));
+        assert_eq!(t.connected_start(&clip(&t, v2)).unwrap(), s(1.2));
     }
 
     #[test]
