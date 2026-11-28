@@ -623,6 +623,8 @@ impl App {
                                 });
                                 let is_fav = self.t.favs.iter().any(|f| f == kind);
                                 let star_r = Rect::from_min_size(Pos2::new(tile.response.rect.right() - 18.0, tile.response.rect.top() + 2.0), Vec2::splat(16.0));
+                                let resp = ui.interact(tile.response.rect, id.with("click"), Sense::click());
+                                // The star after the tile, so it is on top and gets its own clicks.
                                 let star_resp = ui.interact(star_r, id.with("star"), Sense::click());
                                 ui.painter().text(
                                     star_r.center(),
@@ -638,7 +640,6 @@ impl App {
                                         self.t.favs.push((*kind).to_string());
                                     }
                                 }
-                                let resp = ui.interact(tile.response.rect, id.with("click"), Sense::click());
                                 if resp.hovered() {
                                     if self.t.hover_since.as_ref().is_none_or(|(k, _)| k != kind) {
                                         self.t.hover_since = Some((kind.to_string(), now));

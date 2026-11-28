@@ -47,11 +47,15 @@ impl App {
             "AI packs",
         ];
 
+        // A fixed size from the screen, so the window never comes up squeezed
+        // to an old remembered size: most pages fit with no scroll bar.
+        let screen = ctx.screen_rect().size();
+        let size = Vec2::new((screen.x - 80.0).clamp(560.0, 820.0), (screen.y - 140.0).clamp(400.0, 820.0));
         egui::Window::new("Preferences")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(720.0)
+            .fixed_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -65,10 +69,7 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        ui.set_min_width(540.0);
-                        // As tall as the window allows, so most pages need no scroll bar.
-                        let tall = (ctx.screen_rect().height() - 140.0).clamp(430.0, 900.0);
-                        egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, true]).show(ui, |ui| match tab {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
                             0 => {
                                 self.prefs_general(ui);
                                 self.prefs_saving(ui);
