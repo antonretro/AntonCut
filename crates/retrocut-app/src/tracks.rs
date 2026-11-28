@@ -1940,11 +1940,17 @@ pub fn snap_span(start: f64, len: f64, candidates: &[f64], pixels_per_second: f3
 /// and end of every title. `skip` leaves out the clip being dragged, so it
 /// doesn't stick to where it already is.
 pub fn snap_points(tl: &Timeline, playhead: Option<Time>, skip: Option<ClipId>) -> Vec<f64> {
+    snap_points_skipping(tl, playhead, skip.as_slice())
+}
+
+/// `snap_points` leaving out every clip in `skip` (all the clips being
+/// dragged together).
+pub fn snap_points_skipping(tl: &Timeline, playhead: Option<Time>, skip: &[ClipId]) -> Vec<f64> {
     let mut out: Vec<f64> = playhead.map(|t| t.secs()).into_iter().collect();
-    for s in tl.spans().into_iter().filter(|s| Some(s.id) != skip) {
+    for s in tl.spans().into_iter().filter(|s| !skip.contains(&s.id)) {
         out.extend([s.start.secs(), s.end.secs()]);
     }
-    for c in tl.connected.iter().filter(|c| Some(c.id) != skip) {
+    for c in tl.connected.iter().filter(|c| !skip.contains(&c.id)) {
         if let Some(start) = tl.connected_start(c) {
             out.extend([start.secs(), (start + c.duration).secs()]);
         }

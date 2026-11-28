@@ -1654,22 +1654,35 @@ impl App {
                                     // Snapping: clip edges, the playhead and markers (not every caption
                                     // line: with a long transcript that grabbed everything). With snapping
                                     // off, a clip still meets the clips on its own row edge to edge.
+                                    // Several clips dragged together snap as one: the start of
+                                    // the first and the end of the last, never their own edges.
+                                    let tl = &self.project.timeline;
+                                    let picked = self.selection();
+                                    let group: Vec<ClipId> = if picked.len() > 1 && picked.contains(&drag.id) { picked } else { vec![drag.id] };
+                                    let (mut g0, mut g1) = (drag.orig_start, drag.orig_start + drag.duration);
+                                    for c in tl.connected.iter().filter(|c| group.contains(&c.id)) {
+                                        if let Some(s) = tl.connected_start(c) {
+                                            g0 = g0.min(s);
+                                            g1 = g1.max(s + c.duration);
+                                        }
+                                    }
+                                    let lead = drag.orig_start - g0;
                                     let mut points = if snapping {
-                                        tracks::snap_points(&self.project.timeline, Some(self.playhead), Some(drag.id))
+                                        tracks::snap_points_skipping(tl, Some(self.playhead), &group)
                                     } else {
                                         let row = to.unwrap_or(drag.from);
-                                        let tl = &self.project.timeline;
                                         tl.connected
                                             .iter()
-                                            .filter(|c| c.id != drag.id && c.lane == row)
+                                            .filter(|c| !group.contains(&c.id) && c.lane == row)
                                             .filter_map(|c| tl.connected_start(c).map(|s| [s.secs(), (s + c.duration).secs()]))
                                             .flatten()
                                             .collect()
                                     };
                                     if cross_track {
-                                        points.push(drag.orig_start.secs());
+                                        points.push(g0.secs());
                                     }
-                                    snap_place(raw, drag.duration, &points, &mut guide)
+                                    let group_at = Time::from_secs((raw - lead).secs().max(0.0));
+                                    snap_place(group_at, g1 - g0, &points, &mut guide) + lead
                                 }
                             };
                             // Over V1, a video clip only goes INTO the main track at an insert
