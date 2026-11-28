@@ -552,8 +552,6 @@ fn main() -> eframe::Result {
                 theme::set_accent(rgb);
             }
             theme::apply(&cc.egui_ctx);
-            // Every slider gets the pill handle of the timeline's scroll bar.
-            cc.egui_ctx.style_mut(|s| s.visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 });
             // Ctrl + and Ctrl − zoom the timeline, not the whole window.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
             let mut app = App::new(&cc.egui_ctx);

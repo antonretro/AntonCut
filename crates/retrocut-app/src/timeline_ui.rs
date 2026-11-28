@@ -190,11 +190,17 @@ impl App {
                     if ui.available_width() >= 118.0 {
                         ui.spacing_mut().slider_width = 88.0;
                         let mut pps = self.px_per_sec;
-                        // Pill handles, like the scroll bar below the timeline.
-                        let round = ui.style().visuals.handle_shape;
-                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 };
+                        // Handles coloured like the scroll bar below the timeline.
+                        let round = ui.style().visuals.clone();
+                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Circle;
+                        // Coloured like the scroll bar's handle: grey, the accent when used.
+                        let w = &mut ui.style_mut().visuals.widgets;
+                        w.inactive.bg_fill = Color32::from_gray(120);
+                        w.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(150));
+                        w.hovered.bg_fill = accent();
+                        w.active.bg_fill = accent();
                         let slider = ui.add(egui::Slider::new(&mut pps, MIN_PPS..=MAX_PPS).logarithmic(true).show_value(false));
-                        ui.style_mut().visuals.handle_shape = round;
+                        ui.style_mut().visuals = round;
                         if slider.on_hover_text("Zoom. Shift+Z fits the whole video").changed() && self.px_per_sec > 0.0 {
                             self.zoom_timeline(pps / self.px_per_sec, None);
                         }
@@ -209,10 +215,16 @@ impl App {
                     if ui.available_width() >= 76.0 {
                         ui.add_space(4.0);
                         ui.spacing_mut().slider_width = 50.0;
-                        let round = ui.style().visuals.handle_shape;
-                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 1.8 };
+                        let round = ui.style().visuals.clone();
+                        ui.style_mut().visuals.handle_shape = egui::style::HandleShape::Circle;
+                        // Coloured like the scroll bar's handle: grey, the accent when used.
+                        let w = &mut ui.style_mut().visuals.widgets;
+                        w.inactive.bg_fill = Color32::from_gray(120);
+                        w.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(150));
+                        w.hovered.bg_fill = accent();
+                        w.active.bg_fill = accent();
                         let h_slider = ui.add(egui::Slider::new(&mut self.tracks.height_scale, 0.65..=2.2).show_value(false));
-                        ui.style_mut().visuals.handle_shape = round;
+                        ui.style_mut().visuals = round;
                         if h_slider.double_clicked() {
                             self.tracks.height_scale = 1.0;
                         }
