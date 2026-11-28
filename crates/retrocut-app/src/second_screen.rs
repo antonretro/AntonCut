@@ -25,24 +25,41 @@ impl App {
         if !is_on(ctx) {
             return;
         }
-        let tex = self.texture.as_ref().map(|t| (t.id(), t.size_vec2()));
         let mut close = false;
+        let format = self.project.format().clone();
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("antoncut-second-screen"),
             egui::ViewportBuilder::default().with_title("AntonCut Viewer").with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]),
             |ctx, _class| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                     let area = ui.max_rect();
-                    match tex {
-                        Some((id, size)) if size.x > 0.0 && size.y > 0.0 => {
-                            let k = (area.width() / size.x).min(area.height() / size.y);
-                            let r = Rect::from_center_size(area.center(), size * k);
-                            ui.painter().image(id, r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                        }
-                        _ => {
-                            ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, "The picture shows here", egui::FontId::proportional(16.0), Color32::GRAY);
+                    // The same picture as the viewer: the video (with its live colour
+                    // grade), the backdrop, avatars, titles and captions.
+                    let (w, h) = if area.width() / area.height() > format.aspect() {
+                        (area.height() * format.aspect(), area.height())
+                    } else {
+                        (area.width(), area.width() / format.aspect())
+                    };
+                    let canvas = Rect::from_center_size(area.center(), Vec2::new(w, h));
+                    let p = ui.painter().with_clip_rect(area);
+                    if let Some(tex) = self.x.backdrop_texture() {
+                        crate::paint_cover(&p, tex, canvas);
+                    }
+                    if let Some((id, size)) = self.texture.as_ref().map(|t| (t.id(), t.size_vec2())).filter(|(_, s)| s.x > 0.0 && s.y > 0.0) {
+                        let k = (canvas.width() / size.x).min(canvas.height() / size.y);
+                        let r = Rect::from_center_size(canvas.center(), size * k);
+                        match self.live_callback() {
+                            Some(cb) => {
+                                p.add(eframe::egui_wgpu::Callback::new_paint_callback(r, cb));
+                            }
+                            None => {
+                                p.image(id, r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            }
                         }
                     }
+                    self.paint_avatars(&p, canvas);
+                    self.titles_on_canvas(ui, canvas);
+                    self.draw_captions(&p, canvas);
                     let r = ui.interact(area, ui.id().with("second-screen-area"), egui::Sense::click());
                     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                     if r.double_clicked() || ctx.input(|i| i.key_pressed(egui::Key::F11)) {
@@ -51,7 +68,6 @@ impl App {
                     if full && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                     }
-                    r.on_hover_text("Drag this window to your other screen. Double-click (or F11) for full screen; Esc leaves it.");
                 });
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close = true;
@@ -61,6 +77,5 @@ impl App {
         if close {
             set(ctx, false);
         }
-        let _ = Vec2::ZERO;
     }
 }

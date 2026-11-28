@@ -1640,6 +1640,20 @@ impl App {
                     }
                 });
                 let sel_count = self.tracks.multi.len();
+                // Several clips selected: pulling them together is one click away.
+                if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
+                    if ui.button("🧲 Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
+                        let ids = self.tracks.multi.clone();
+                        let mut n = 0;
+                        self.edit("Magnet together", |t| {
+                            n = t.magnet_together(&ids);
+                            Ok(())
+                        });
+                        self.status = if n == 0 { "Already touching: no gaps between the selected clips.".into() } else { format!("Pulled {n} clip{} together. Undo puts them back.", if n == 1 { "" } else { "s" }) };
+                        done = true;
+                    }
+                    ui.separator();
+                }
                 ui.menu_button("Track & Link", |ui| {
                     ui.set_min_width(230.0);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
@@ -1665,16 +1679,6 @@ impl App {
                     }
                     done |= self.link_and_preset_menu(ui, id);
                     if sel_count > 1 {
-                        if ui.button("🧲 Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
-                            let ids = self.tracks.multi.clone();
-                            let mut n = 0;
-                            self.edit("Magnet together", |t| {
-                                n = t.magnet_together(&ids);
-                                Ok(())
-                            });
-                            self.status = if n == 0 { "Already touching: no gaps between the selected clips.".into() } else { format!("Pulled {n} clip{} together. Undo puts them back.", if n == 1 { "" } else { "s" }) };
-                            done = true;
-                        }
                         ui.separator();
                         if ui
                             .button("Bake to one row")

@@ -2563,23 +2563,34 @@ impl App {
                         .width_range(140.0..=450.0)
                         .show(ctx, |ui| self.sections_panel(ui));
                 }
-                if !self.viewer_fullscreen && self.show_timeline {
-                    let timeline = egui::TopBottomPanel::bottom("timeline")
-                        .frame(flat(BG0))
-                        .resizable(true)
-                        .default_height(300.0)
-                        .min_height(220.0)
-                        .show(ctx, |ui| {
-                            let _s = perf::span("timeline");
-                            self.timeline(ui)
-                        });
+                // With the viewer on a second screen, the timeline takes the
+                // viewer's place here (close that window to bring it back).
+                if crate::second_screen::is_on(ctx) && !self.viewer_fullscreen {
+                    self.second_screen(ctx);
+                    let timeline = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| {
+                        let _s = perf::span("timeline");
+                        self.timeline(ui)
+                    });
                     self.h.areas.insert("timeline", timeline.response.rect);
+                } else {
+                    if !self.viewer_fullscreen && self.show_timeline {
+                        let timeline = egui::TopBottomPanel::bottom("timeline")
+                            .frame(flat(BG0))
+                            .resizable(true)
+                            .default_height(300.0)
+                            .min_height(220.0)
+                            .show(ctx, |ui| {
+                                let _s = perf::span("timeline");
+                                self.timeline(ui)
+                            });
+                        self.h.areas.insert("timeline", timeline.response.rect);
+                    }
+                    let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| {
+                        let _s = perf::span("viewer");
+                        self.viewer(ui)
+                    });
+                    self.h.areas.insert("viewer", viewer.response.rect);
                 }
-                let viewer = egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| {
-                    let _s = perf::span("viewer");
-                    self.viewer(ui)
-                });
-                self.h.areas.insert("viewer", viewer.response.rect);
             }
             Page::Look => {
                 // Laid out like a colour page in a pro editor: the grading
@@ -3283,7 +3294,7 @@ fn paint_wave(p: &egui::Painter, body: Rect, view: Rect, peaks: &[f32], source_i
 }
 
 /// Draws a texture so it fills `rect`, cropping the edges that don't fit.
-fn paint_cover(p: &egui::Painter, tex: &egui::TextureHandle, rect: Rect) {
+pub(crate) fn paint_cover(p: &egui::Painter, tex: &egui::TextureHandle, rect: Rect) {
     let size = tex.size_vec2();
     let (ta, ra) = (size.x / size.y, rect.width() / rect.height());
     let uv = if ta > ra {
