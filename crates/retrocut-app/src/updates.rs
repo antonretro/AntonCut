@@ -22,6 +22,18 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.7",
+        &[
+            "Captions stay up until the next line, even between voice takes, so the screen no longer blinks empty. Pauses over 1.5 s still clear them: set your own default in Preferences > General.",
+            "Quickly said words (\"has a Mii\", \"but I don't\") always show in captions now.",
+            "No more shimmer while a caption word pops or bounces.",
+            "Phone videos filmed upright show full-frame instead of small and squashed, in old projects too.",
+            "Tighten & close up works when a voice take comes from later in its recording, and sound effects stay on their moment.",
+            "Exports keep sound peaks safely under -1 dB, so they don't crackle after upload.",
+            "Timeline zoom is instant (no wobble), and saving is safer if the PC loses power. AI tools: tighten.",
+        ],
+    ),
+    (
         "0.3.6",
         &[
             "Much faster in big projects: clicking, trimming and the Blade no longer freeze, and reopening a project shows thumbnails and waveforms at once.",
