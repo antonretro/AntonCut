@@ -145,6 +145,29 @@ impl App {
         });
         p.rect_filled(area, 0.0, BG0);
         let avail = area.shrink(10.0);
+        // Ctrl+scroll or a pinch over the picture zooms it: round levels while
+        // snapping is on (N, as on the timeline), free otherwise.
+        if area_resp.hovered() {
+            let fit_pct = (avail.width() / f.width as f32).min(avail.height() / f.height as f32);
+            let delta = ui.input(|i| i.zoom_delta());
+            if (delta - 1.0).abs() > 1e-4 && fit_pct > 0.0 {
+                let snap = !self.tracks.snap_off ^ ui.input(|i| i.key_down(egui::Key::N));
+                let id = egui::Id::new("viewer_zoom_pending");
+                let mut pending: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+                pending += delta.ln();
+                if snap {
+                    // One notch of the wheel (about 10%) moves one level.
+                    if pending.abs() >= 0.09 {
+                        self.viewer_scale = zoom_to(self.viewer_scale, pending.signum(), true, fit_pct);
+                        pending = 0.0;
+                    }
+                } else {
+                    self.viewer_scale = zoom_to(self.viewer_scale, delta.ln(), false, fit_pct);
+                    pending = 0.0;
+                }
+                ui.data_mut(|d| d.insert_temp(id, pending));
+            }
+        }
         let (w, h) = match self.viewer_scale {
             ViewerScale::Fit => {
                 if avail.width() / avail.height() > f.aspect() {
@@ -624,4 +647,67 @@ fn paint_phone_guide(p: &egui::Painter, r: Rect, app: u8) {
     // Where captions must stay above.
     let y = r.bottom() - h * PHONE_CLEAR;
     p.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 210, 0, 90)));
+}
+
+/// The viewer scale after a zoom gesture. `amount` is the sign of the gesture
+/// when snapping (up = in), or the natural log of the zoom factor when free.
+/// Snapping steps through Fit, 50%, 100% and 200% (`fit_pct` is what Fit is
+/// worth in percent of the picture's own size); free zoom is 10% to 800%.
+pub(crate) fn zoom_to(current: crate::ViewerScale, amount: f32, snap: bool, fit_pct: f32) -> crate::ViewerScale {
+    use crate::ViewerScale;
+    let now = match current {
+        ViewerScale::Fit => fit_pct,
+        ViewerScale::Percent(p) => p,
+    };
+    if !snap {
+        return ViewerScale::Percent((now * amount.exp()).clamp(0.1, 8.0));
+    }
+    let mut levels = vec![fit_pct, 0.5, 1.0, 2.0];
+    levels.sort_by(|a, b| a.total_cmp(b));
+    let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+    let pick = if amount > 0.0 {
+        levels.iter().copied().find(|l| *l > now + 0.005).unwrap_or(2.0f32.max(now))
+    } else {
+        levels.iter().rev().copied().find(|l| *l < now - 0.005).unwrap_or(levels[0])
+    };
+    if near(pick, fit_pct) { ViewerScale::Fit } else { ViewerScale::Percent(pick) }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::zoom_to;
+    use crate::ViewerScale::{Fit, Percent};
+
+    #[test]
+    fn snapping_steps_through_the_round_levels() {
+        // Fit is 40% of the picture's size here.
+        assert!(zoom_to(Fit, 1.0, true, 0.4) == Percent(0.5));
+        assert!(zoom_to(Percent(0.5), 1.0, true, 0.4) == Percent(1.0));
+        assert!(zoom_to(Percent(1.0), 1.0, true, 0.4) == Percent(2.0));
+        assert!(zoom_to(Percent(2.0), 1.0, true, 0.4) == Percent(2.0));
+        assert!(zoom_to(Percent(2.0), -1.0, true, 0.4) == Percent(1.0));
+        assert!(zoom_to(Percent(0.5), -1.0, true, 0.4) == Fit);
+        assert!(zoom_to(Fit, -1.0, true, 0.4) == Fit);
+        // A free level in between snaps to the next round one.
+        assert!(zoom_to(Percent(0.7), 1.0, true, 0.4) == Percent(1.0));
+        assert!(zoom_to(Percent(0.7), -1.0, true, 0.4) == Percent(0.5));
+    }
+
+    #[test]
+    fn fit_bigger_than_a_level_is_still_a_step() {
+        // Fit is 75%: 50% sits below it.
+        assert!(zoom_to(Fit, 1.0, true, 0.75) == Percent(1.0));
+        assert!(zoom_to(Fit, -1.0, true, 0.75) == Percent(0.5));
+        assert!(zoom_to(Percent(0.5), 1.0, true, 0.75) == Fit);
+    }
+
+    #[test]
+    fn free_zoom_follows_the_gesture_and_stays_in_range() {
+        match zoom_to(Percent(1.0), 0.1, false, 0.4) {
+            Percent(p) => assert!((p - 1.1052).abs() < 0.01),
+            Fit => panic!(),
+        }
+        assert!(zoom_to(Percent(7.9), 1.0, false, 0.4) == Percent(8.0));
+        assert!(zoom_to(Fit, 0.0, false, 0.4) == Percent(0.4));
+    }
 }

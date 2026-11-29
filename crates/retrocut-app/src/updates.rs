@@ -229,6 +229,8 @@ pub struct Release {
 #[derive(Default)]
 pub struct State {
     rx: Option<Receiver<Option<Release>>>,
+    /// A check asked for from Help > Check for updates: Err = couldn't reach GitHub.
+    manual: Option<Receiver<Result<Option<Release>, ()>>>,
     asked: bool,
     /// A newer version, until its note is closed.
     newer: Option<Release>,
@@ -372,6 +374,27 @@ fn pick(json: &str, ours: &str, pre: bool) -> Option<Release> {
 fn check(pre: bool) -> Receiver<Option<Release>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        tx.send(fetch(pre).ok().flatten()).ok();
+    });
+    rx
+}
+
+/// Like `check`, but says when GitHub couldn't be reached.
+fn check_loudly(pre: bool) -> Receiver<Result<Option<Release>, ()>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        tx.send(fetch(pre)).ok();
+    });
+    rx
+}
+
+/// Whether a GitHub answer is a release list at all.
+fn is_release_list(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v.is_array())
+}
+
+fn fetch(pre: bool) -> Result<Option<Release>, ()> {
+    {
         // curl ships with Windows 10 and later, macOS and most Linux.
         let mut cmd = std::process::Command::new("curl");
         cmd.args(["-s", "-L", "-m", "8", "-H", "User-Agent: AntonCut", "-H", "Accept: application/vnd.github+json", RELEASES_API]);
@@ -380,10 +403,13 @@ fn check(pre: bool) -> Receiver<Option<Release>> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let found = cmd.output().ok().and_then(|out| pick(&String::from_utf8_lossy(&out.stdout), &running_version(), pre));
-        tx.send(found).ok();
-    });
-    rx
+        let out = cmd.output().map_err(|_| ())?;
+        let body = String::from_utf8_lossy(&out.stdout);
+        if !is_release_list(&body) {
+            return Err(());
+        }
+        Ok(pick(&body, &running_version(), pre))
+    }
 }
 
 /// The two update choices, shared by the What's new window and Preferences.
@@ -402,6 +428,14 @@ pub(crate) fn update_checkboxes(ui: &mut egui::Ui, settings: &mut crate::setting
 
 impl App {
     /// Open the What's new window (from the Help menu).
+    /// Help > Check for updates: the same check as at start-up, on demand.
+    pub(crate) fn check_for_updates_now(&mut self) {
+        if self.h.updates.manual.is_none() {
+            self.h.updates.manual = Some(check_loudly(self.x.settings.update_previews));
+            self.status = "Checking for a new version…".into();
+        }
+    }
+
     pub(crate) fn show_whats_new(&mut self) {
         self.h.updates.whats_new = true;
     }
@@ -426,6 +460,21 @@ impl App {
         if let Some(found) = self.h.updates.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.h.updates.newer = found;
             self.h.updates.rx = None;
+        }
+
+        if let Some(answer) = self.h.updates.manual.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.h.updates.manual = None;
+            match answer {
+                Ok(Some(r)) => {
+                    self.status = format!("A new version is out: {}.", r.version);
+                    self.h.updates.newer = Some(r);
+                }
+                Ok(None) => self.status = format!("AntonCut is up to date (version {}).", running_version()),
+                Err(()) => self.status = "Couldn't reach GitHub to check for updates. Check your internet and try again.".into(),
+            }
+        }
+        if self.h.updates.manual.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
 
         let mut open = self.h.updates.whats_new;
@@ -521,6 +570,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_release_list_counts_as_an_answer() {
+        assert!(is_release_list("[]"));
+        assert!(!is_release_list(""));
+        assert!(!is_release_list("{\"message\":\"rate limit\"}"));
+    }
 
     #[test]
     fn versions_compare_by_their_numbers() {

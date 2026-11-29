@@ -87,6 +87,7 @@ mod timeline_paint;
 mod timeline_ui;
 mod transitions_ui;
 mod updates;
+mod phone_inbox;
 mod settings;
 mod sound_ui;
 mod takes_ui;
@@ -2897,6 +2898,7 @@ impl App {
         self.sponsors_window(ctx);
         self.footage_download_window(ctx);
         self.autosave(ctx);
+        self.phone_inbox_tick(ctx);
         self.exit_confirm(ctx);
         self.setup_window(ctx);
         self.tour_overlay(ctx);
