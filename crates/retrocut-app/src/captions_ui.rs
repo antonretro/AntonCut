@@ -212,6 +212,7 @@ impl App {
         let mut shadow_col = look.shadow_colour;
         let mut angle = look.shadow_angle;
         let mut dark = look.shadow_dark * 100.0;
+        let mut soft = look.shadow_soft * 100.0;
         let mut auto = c.auto_size;
         egui::Grid::new("caption-size").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(egui::RichText::new("Size").color(TEXT));
@@ -250,6 +251,9 @@ impl App {
                 ui.label(egui::RichText::new("Opacity").color(TEXT));
                 ui.add(egui::Slider::new(&mut dark, 0.0..=100.0).suffix(" %").step_by(1.0)).on_hover_text("How dark the shadow is");
                 ui.end_row();
+                ui.label(egui::RichText::new("Softness").color(TEXT));
+                ui.add(egui::Slider::new(&mut soft, 0.0..=100.0).suffix(" %").step_by(1.0)).on_hover_text("How blurred the shadow's edge is: 0 is a sharp copy, 100 is soft like the Drop shadow effect. The words stay sharp");
+                ui.end_row();
             });
         }
         // Only what was changed is kept, so switching style keeps the rest
@@ -272,9 +276,10 @@ impl App {
         }
         c.shadow_angle = angle;
         c.shadow_dark = dark / 100.0;
-        let tweaked = c.scale != 1.0 || c.raise != 0.0 || c.auto_size || c.outline_colour.is_some() || c.outline_size.is_some() || c.shadow_size.is_some() || c.shadow_colour.is_some() || c.shadow_angle != 45.0 || c.shadow_dark != 0.5;
+        c.shadow_soft = soft / 100.0;
+        let tweaked = c.scale != 1.0 || c.raise != 0.0 || c.auto_size || c.outline_colour.is_some() || c.outline_size.is_some() || c.shadow_size.is_some() || c.shadow_colour.is_some() || c.shadow_angle != 45.0 || c.shadow_dark != 0.5 || c.shadow_soft != 0.0;
         if tweaked && ui.small_button("Reset to the style").on_hover_text("Size, place, outline and shadow back to the style's own").clicked() {
-            (c.scale, c.raise, c.auto_size, c.shadow_angle, c.shadow_dark) = (1.0, 0.0, false, 45.0, 0.5);
+            (c.scale, c.raise, c.auto_size, c.shadow_angle, c.shadow_dark, c.shadow_soft) = (1.0, 0.0, false, 45.0, 0.5, 0.0);
             (c.outline_colour, c.outline_size, c.shadow_size, c.shadow_colour) = (None, None, None, None);
         }
         if c != self.project.captions {
@@ -747,12 +752,13 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
     let stamp = |at: Pos2, make: &dyn Fn(&dyn Fn(usize) -> Color32) -> std::sync::Arc<egui::Galley>| {
         if !look.boxed {
             if look.shadow {
-                let dark = (look.shadow_dark.clamp(0.0, 1.0) * 255.0) as u8;
                 let [sr, sg, sb] = look.shadow_colour;
-                let shadow = make(&|i| tint(i, Color32::from_rgba_unmultiplied(sr, sg, sb, dark)));
                 let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
-                let reach = (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2;
-                p.galley(at + Vec2::new(ca, sa) * reach, shadow, Color32::WHITE);
+                let reach = if look.shadow_depth > 1e-4 { (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2 } else { 0.0 };
+                for (o, a) in shadow_taps(soft_spread(letter, look), look.shadow_dark) {
+                    let shadow = make(&|i| tint(i, Color32::from_rgba_unmultiplied(sr, sg, sb, a)));
+                    p.galley(at + Vec2::new(ca, sa) * reach + o, shadow, Color32::WHITE);
+                }
             }
             // The outline: the text stamped close enough all round itself to
             // read as one solid stroke.
@@ -777,11 +783,12 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
             let at = pos + slot.center().to_vec2() - probe.size() / 2.0 + Vec2::new(0.0, -lift * letter);
             if !look.boxed {
                 if look.shadow {
-                    let dark = (look.shadow_dark.clamp(0.0, 1.0) * 255.0) as u8;
                     let [sr, sg, sb] = look.shadow_colour;
                     let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
-                    let reach = (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2;
-                    p.galley(at + Vec2::new(ca, sa) * reach, word(Color32::from_rgba_unmultiplied(sr, sg, sb, dark)), Color32::WHITE);
+                    let reach = if look.shadow_depth > 1e-4 { (edge + letter * look.shadow_depth) * std::f32::consts::SQRT_2 } else { 0.0 };
+                    for (o, a) in shadow_taps(soft_spread(letter, look), look.shadow_dark) {
+                        p.galley(at + Vec2::new(ca, sa) * reach + o, word(Color32::from_rgba_unmultiplied(sr, sg, sb, a)), Color32::WHITE);
+                    }
                 }
                 let outline = word(rgb(look.outline));
                 for o in outline_offsets(edge * grow) {
@@ -791,6 +798,38 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
             p.galley(at, word(spoken_colour), Color32::WHITE);
         }
     }
+}
+
+/// How far the preview's soft shadow spreads, in points, for captions with
+/// letters `letter` points big: twice the export's blur (the Drop shadow
+/// effect's), taking the frame as tall (9:16), where its width is the
+/// shorter side.
+fn soft_spread(letter: f32, look: captions::Look) -> f32 {
+    let frame_w = letter / look.size.max(0.001);
+    2.0 * captions::shadow_blur_px(look.shadow_soft, frame_w, frame_w)
+}
+
+/// Where to stamp a caption's shadow and how see-through each stamp is, for
+/// a shadow `spread` pixels soft and `dark` (0..1) in the middle. A sharp
+/// shadow is one stamp. A soft one is a small cloud of fainter stamps: where
+/// they all overlap it is as dark as asked, and it fades towards the edge,
+/// close to the blurred shadow the export draws.
+fn shadow_taps(spread: f32, dark: f32) -> Vec<(Vec2, u8)> {
+    let dark = dark.clamp(0.0, 1.0);
+    if spread < 0.5 {
+        return vec![(Vec2::ZERO, (dark * 255.0) as u8)];
+    }
+    let mut taps = vec![Vec2::ZERO];
+    for (ring, count) in [(0.5_f32, 6), (1.0, 10)] {
+        for k in 0..count {
+            let a = std::f32::consts::TAU * k as f32 / count as f32 + ring;
+            taps.push(Vec2::angled(a) * spread * ring);
+        }
+    }
+    // n stamps of alpha a cover 1 - (1 - a)^n where they all overlap.
+    let each = 1.0 - (1.0 - dark).powf(1.0 / taps.len() as f32);
+    let alpha = (each * 255.0).round().clamp(1.0, 255.0) as u8;
+    taps.into_iter().map(|o| (o, alpha)).collect()
 }
 
 /// Where word `i` of a caption line laid out by `paint_words` sits in the
@@ -1470,6 +1509,19 @@ mod word_slot_tests {
             assert!(pair[1].min.x - pair[0].max.x > 1.0, "the space between words is left out");
         }
         assert!(super::word_slot(&galley, 9).is_none());
+    }
+
+    /// A sharp shadow is one full stamp; a soft one is many faint stamps
+    /// that add back up to the asked darkness where they all overlap.
+    #[test]
+    fn soft_shadow_stamps_add_up_to_the_asked_darkness() {
+        assert_eq!(super::shadow_taps(0.0, 0.8), vec![(egui::Vec2::ZERO, 204)]);
+        let taps = super::shadow_taps(10.0, 0.8);
+        assert!(taps.len() > 10);
+        assert!(taps.iter().all(|(o, _)| o.length() <= 10.0 + 1e-3));
+        let a = taps[0].1 as f32 / 255.0;
+        let middle = 1.0 - (1.0 - a).powi(taps.len() as i32);
+        assert!((middle - 0.8).abs() < 0.03, "{middle}");
     }
 }
 

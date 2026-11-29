@@ -176,6 +176,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::Box => Look {
@@ -190,6 +191,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::Rounded => Look {
@@ -204,6 +206,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::AntonRed => Look {
@@ -218,6 +221,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::Hormozi => Look {
@@ -232,6 +236,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::PixelRPG => Look {
@@ -246,6 +251,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::CinemaYellow => Look {
@@ -260,6 +266,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::NeonCyber => Look {
@@ -274,6 +281,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::Sunset => Look {
@@ -288,6 +296,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::MintPop => Look {
@@ -302,6 +311,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::SkyBox => Look {
@@ -316,6 +326,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::GoldBar => Look {
@@ -330,6 +341,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::Minimal => Look {
@@ -344,6 +356,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::RoyalPurple => Look {
@@ -358,6 +371,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::GameBoy => Look {
@@ -372,6 +386,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::Arcade => Look {
@@ -386,6 +401,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::Ice => Look {
@@ -400,6 +416,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::Bubblegum => Look {
@@ -414,6 +431,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::ImpactClassic => Look {
@@ -428,6 +446,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::BoldRed => Look {
@@ -442,6 +461,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::ComicYellow => Look {
@@ -456,6 +476,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::CleanShadow => Look {
@@ -470,6 +491,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::PurpleBox => Look {
@@ -484,6 +506,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::Fire => Look {
@@ -498,6 +521,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::MintBox => Look {
@@ -512,6 +536,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::RetroPink => Look {
@@ -526,6 +551,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::Newsroom => Look {
@@ -540,6 +566,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
             CaptionStyle::LimePunch => Look {
@@ -554,6 +581,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             // Set per project; this is only what a new custom style starts as.
@@ -570,6 +598,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: false,
             },
             CaptionStyle::DarkPill => Look {
@@ -584,6 +613,7 @@ impl CaptionStyle {
                 shadow_dark: 0.5,
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
+                shadow_soft: 0.0,
                 boxed: true,
             },
         }
@@ -609,7 +639,17 @@ pub struct Look {
     pub shadow_colour: [u8; 3],
     /// Which way the shadow falls, degrees: 0 right, 90 down.
     pub shadow_angle: f32,
+    /// How blurred the shadow is, 0 (a sharp copy) to 1 (soft, like the
+    /// Drop shadow effect). Only the shadow blurs; the text stays sharp.
+    pub shadow_soft: f32,
     pub boxed: bool,
+}
+
+/// How blurred a caption shadow is, in pixels of a `w`×`h` frame: at full
+/// softness exactly the Drop shadow effect's blur (the frame's shorter side
+/// over 40, see `effects::shadow_filter`), so captions and pictures match.
+pub fn shadow_blur_px(soft: f32, w: f32, h: f32) -> f32 {
+    soft.clamp(0.0, 1.0) * w.min(h) / 40.0
 }
 
 impl Look {
@@ -667,6 +707,7 @@ impl CustomLook {
             shadow_dark: 0.5,
             shadow_colour: [0, 0, 0],
             shadow_angle: 45.0,
+            shadow_soft: 0.0,
             boxed: self.boxed,
         }
     }
@@ -733,6 +774,10 @@ pub struct CaptionOptions {
     /// Which way the shadow falls, degrees (45 = down and right).
     #[serde(default = "down_right")]
     pub shadow_angle: f32,
+    /// How blurred the shadow is, 0 (sharp) to 1 (soft, like the Drop shadow
+    /// effect).
+    #[serde(default)]
+    pub shadow_soft: f32,
     /// Outline colour (box colour for boxed styles), if not the style's.
     #[serde(default)]
     pub outline_colour: Option<[u8; 3]>,
@@ -770,13 +815,17 @@ impl CaptionOptions {
         }
         look.shadow_colour = self.shadow_colour.unwrap_or([0, 0, 0]);
         look.shadow_angle = self.shadow_angle;
+        look.shadow_soft = self.shadow_soft.clamp(0.0, 1.0);
         if self.auto_size {
             look.size *= self.auto_scale(&look);
         } else {
             look.size *= self.scale.clamp(0.4, 2.0);
         }
         if let Some(s) = self.shadow_size {
-            look.shadow = s > 0.01;
+            // Distance 0 with some softness is a soft shadow right under the
+            // words (like the Drop shadow effect's own default); without
+            // softness it means no shadow.
+            look.shadow = s > 0.01 || look.shadow_soft > 0.005;
             look.shadow_depth = 0.04 * s.clamp(0.0, 4.0);
         }
         look.shadow_dark = self.shadow_dark.clamp(0.0, 1.0);
@@ -934,7 +983,7 @@ impl CaptionAnim {
 
 impl Default for CaptionOptions {
     fn default() -> Self {
-        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default(), scale: 1.0, raise: 0.0, shadow_size: None, shadow_dark: 0.5, shadow_colour: None, shadow_angle: 45.0, outline_colour: None, outline_size: None, auto_size: false }
+        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default(), scale: 1.0, raise: 0.0, shadow_size: None, shadow_dark: 0.5, shadow_colour: None, shadow_angle: 45.0, shadow_soft: 0.0, outline_colour: None, outline_size: None, auto_size: false }
     }
 }
 
@@ -1210,6 +1259,15 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
         };
     }
 
+    // A video whose voice starts in its first moments has its first caption
+    // up from the very first frame, as in Anthony's Shorts made in Resolve
+    // (music, picture and caption at 0:00, the voice by about 0.1 s). After
+    // the rule above, which starts a line with its own clip.
+    if let Some(first) = caps.first_mut() {
+        if first.start > 0.0 && first.start <= s.cut_lead {
+            first.start = 0.0;
+        }
+    }
     let frame = |t: f64| (t * fps.0 as f64 / fps.1 as f64).round() as i64;
     let at = |frames: i64| Time::from_frames(frames, fps.0 as i64, fps.1 as i64);
     let mut out: Vec<Line> = Vec::new();
@@ -1305,7 +1363,10 @@ pub fn ass_look(lines: &[Line], look: Look, height: f32, anim: CaptionAnim, size
     let (border, outline, shadow) = if look.boxed {
         (3, letter * look.outline_size, 0.0)
     } else {
-        (1, letter * look.outline_size, if look.shadow { letter * look.shadow_depth } else { 0.0 })
+        // A soft shadow right under the words still needs a shadow for
+        // libass to draw, so it gets a sliver of distance.
+        let soft = look.shadow_soft > 0.005;
+        (1, letter * look.outline_size, if look.shadow { (letter * look.shadow_depth).max(if soft { 0.05 } else { 0.0 }) } else { 0.0 })
     };
     let back = ((1.0 - look.shadow_dark.clamp(0.0, 1.0)) * 255.0).round() as u8;
     let [sr, sg, sb] = look.shadow_colour;
@@ -1372,6 +1433,39 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         let (sa, ca) = look.shadow_angle.to_radians().sin_cos();
         let d = shadow * std::f32::consts::SQRT_2;
         out = out.replace(",Cap,,0,0,0,,", &format!(",Cap,,0,0,0,,{{\\xshad{:.1}\\yshad{:.1}}}", d * ca, d * sa));
+    }
+    if shadow > 0.0 && look.shadow_soft > 0.005 {
+        out = soft_shadow(&out, shadow_blur_px(look.shadow_soft, w, h), back);
+    }
+    out
+}
+
+/// A soft shadow under sharp text. Blurring a whole caption would smear its
+/// outline too, so every caption event is written twice: a copy that shows
+/// only its shadow, blurred `blur` pixels (`back` is the shadow's alpha), on
+/// the layers below; and the text itself, with its shadow hidden, ten layers
+/// up. The words' own alpha tags are split the same way, so fades and hidden
+/// words still work in both.
+fn soft_shadow(script: &str, blur: f32, back: u8) -> String {
+    const AT: &str = ",Cap,,0,0,0,,";
+    let mut out = String::with_capacity(script.len() * 2);
+    for line in script.lines() {
+        let parsed = line.strip_prefix("Dialogue: ").and_then(|rest| {
+            let (layer, rest) = rest.split_once(',')?;
+            let layer: u32 = layer.trim().parse().ok()?;
+            let at = rest.find(AT)? + AT.len();
+            Some((layer, &rest[..at], &rest[at..]))
+        });
+        let Some((layer, head, text)) = parsed else {
+            out += line;
+            out.push('\n');
+            continue;
+        };
+        let shown = format!(r"\1a&HFF&\3a&HFF&\4a&H{back:02X}&");
+        let shadow = text.replace(r"\alpha&H00&", &shown);
+        let solid = text.replace(r"\alpha&H00&", r"\1a&H00&\3a&H00&");
+        out += &format!("Dialogue: {layer},{head}{{\\blur{blur:.1}\\1a&HFF&\\3a&HFF&}}{shadow}\n");
+        out += &format!("Dialogue: {},{head}{{\\4a&HFF&}}{solid}\n", layer + 10);
     }
     out
 }
@@ -1646,6 +1740,33 @@ mod tests {
         assert_eq!(lines[1].end, Time::from_secs(2.05));
     }
 
+    /// When the voice starts in the first moments of the video, the first
+    /// caption is up from frame one; a later start keeps its own time.
+    #[test]
+    fn the_first_caption_starts_with_the_video() {
+        let mut words = say("i got the three ds phone");
+        for w in &mut words {
+            w.start += 0.1;
+            w.end += 0.1;
+        }
+        let lines = build(words.clone(), &[], (60, 1), &CaptionRules::default());
+        assert_eq!(lines[0].start, Time::ZERO);
+        for w in &mut words {
+            w.start += 2.0;
+            w.end += 2.0;
+        }
+        let late = build(words.clone(), &[], (60, 1), &CaptionRules::default());
+        assert_eq!(late[0].start, Time::from_secs(2.1));
+        // Also when the voice is its own clip starting at 0.1 s (a voice row).
+        for (i, w) in words.iter_mut().enumerate() {
+            w.start -= 2.0;
+            w.end -= 2.0;
+            w.cut = Some(if i < 6 { 0 } else { 1 });
+        }
+        let cut = build(words, &[(0.1, 5.0)], (60, 1), &CaptionRules::default());
+        assert_eq!(cut[0].start, Time::ZERO);
+    }
+
     /// A voice cut into takes (one clip per take, small gaps between) must
     /// not blink empty between takes: each line holds until the next starts.
     #[test]
@@ -1831,6 +1952,33 @@ mod tests {
         let words = &p.transcripts[&1];
         assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["the", "big", "decomp", "project"]);
         assert_eq!((words[1].start, words[2].end), (Time::from_secs(0.2), Time::from_secs(0.6)));
+    }
+
+    /// A soft shadow is its own blurred, text-less copy below the sharp text,
+    /// which hides its own shadow; hidden words stay hidden in both.
+    #[test]
+    fn a_soft_shadow_blurs_under_sharp_text() {
+        let lines = build(say("one two three"), &[], (60, 1), &CaptionRules::default());
+        let mut look = CaptionStyle::Outline.look();
+        let hard = ass_look(&lines, look, 0.2, CaptionAnim::Appear, (1080, 1920), Time::ZERO);
+        look.shadow_soft = 1.0;
+        let soft = ass_look(&lines, look, 0.2, CaptionAnim::Appear, (1080, 1920), Time::ZERO);
+        let count = |s: &str| s.lines().filter(|l| l.starts_with("Dialogue")).count();
+        assert_eq!(count(&soft), 2 * count(&hard));
+        let shadows: Vec<&str> = soft.lines().filter(|l| l.contains(r"\blur")).collect();
+        let texts: Vec<&str> = soft.lines().filter(|l| l.contains(r"{\4a&HFF&}")).collect();
+        assert_eq!((shadows.len(), texts.len()), (count(&hard), count(&hard)));
+        // Shadows on the low layers, text ten up; no fill or outline in a shadow,
+        // and a word's own "show" tag never brings them back.
+        assert!(shadows.iter().all(|l| l.starts_with("Dialogue: 0,") || l.starts_with("Dialogue: 1,")));
+        assert!(texts.iter().all(|l| l.starts_with("Dialogue: 10,") || l.starts_with("Dialogue: 11,")));
+        assert!(shadows.iter().all(|l| l.contains(r"\1a&HFF&\3a&HFF&") && !l.contains(r"\alpha&H00&")));
+        assert!(texts.iter().all(|l| !l.contains(r"\alpha&H00&")));
+        // Unspoken words stay hidden in both copies.
+        assert!(soft.matches(r"\alpha&HFF&").count() >= 2 * hard.matches(r"\alpha&HFF&").count());
+        // Sharp by default: nothing changes.
+        look.shadow_soft = 0.0;
+        assert_eq!(ass_look(&lines, look, 0.2, CaptionAnim::Appear, (1080, 1920), Time::ZERO), hard);
     }
 
     #[test]
