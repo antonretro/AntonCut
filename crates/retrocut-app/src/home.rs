@@ -46,6 +46,8 @@ pub struct State {
     pub areas: HashMap<&'static str, Rect>,
     /// New-version note and the What's new window.
     pub updates: crate::updates::State,
+    /// Phone inbox polling (see `phone_inbox.rs`).
+    pub phone: crate::phone_inbox::State,
     /// The Ideas board (see `ideas.rs`).
     pub ideas: crate::ideas::State,
     /// The Cutting Board's scrubber and preview (see `cutting_ui.rs`).
@@ -61,7 +63,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (tx, rx) = channel();
-        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default(), shots: Default::default(), survey: None }
+        State { cards: HashMap::new(), tx, rx, setup: None, take_tour: true, tour: None, about: false, keys: false, prefs: false, areas: HashMap::new(), updates: Default::default(), phone: Default::default(), ideas: Default::default(), cutting: Default::default(), check: Default::default(), shots: Default::default(), survey: None }
     }
 }
 
@@ -647,6 +649,10 @@ impl App {
             if ui.button("What's new").clicked() {
                 ui.close_menu();
                 self.show_whats_new();
+            }
+            if ui.button("Check for updates").on_hover_text("Asks GitHub now whether a newer AntonCut is out").clicked() {
+                ui.close_menu();
+                self.check_for_updates_now();
             }
             ui.separator();
             if ui.button("About AntonCut").clicked() {

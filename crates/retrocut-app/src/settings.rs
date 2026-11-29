@@ -38,6 +38,13 @@ pub struct Settings {
     pub onboarded: bool,
     /// "youtube", "shorts" or "both": what new projects start as.
     pub makes: Option<String>,
+    /// Bring in videos the AntonDrop phone app saves into `phone_dir`.
+    pub phone_inbox: bool,
+    /// The phone inbox folder; `None` = the default (see `phone_inbox.rs`).
+    pub phone_dir: Option<PathBuf>,
+    /// Per project (its path, "" when unsaved): inbox files already brought
+    /// in, or that were there before the switch was first turned on.
+    pub phone_seen: std::collections::BTreeMap<String, Vec<String>>,
     /// Don't ask GitHub for a newer version when the app starts.
     pub no_update_check: bool,
     /// Count alpha and beta versions as updates.

@@ -52,7 +52,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("fill_offline", "Fill the offline clips of a section (their files are missing) with good moments from `paths` (that game's videos in the library): each offline clip keeps its place, length, row, motion and effects; only its footage changes. Moments are picked like fill_section (no black, menus or still frames). Slow: looks at the footage.", &["section:string", "paths:strings"]),
     ("fill_section", "Fill a section (group_id from list_timeline's sections) with good moments from the videos in a media pool folder (folder: its name as the pool shows it, usually the game's folder on disk, e.g. \"Metroid Dread\"): about a shot every 3 s, quick cuts mixed with holds, picked for brightness, detail and movement (no black, menus or still frames). They go on V2 over the section, replacing what is there; one undo step. Slow: it looks at the footage (about a minute).", &["group_id:number", "folder:string"]),
     ("show_as_4_3", "For an old console game (GameCube, Wii, N64, SNES...) captured stretched to fill 16:9: crops its black border, brings the picture back to its true 4:3 shape filling the height (a copy on the row above), and turns the clip itself into the blurred, zoomed background. One undo step. Returns the copy's clip id.", &["clip_id:number"]),
-    ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:array"]),
+    ("batch", "Run several tools in one go, in order, on one copy of the project: calls is an array of {\"tool\": name, \"args\": {...}}. In an open AntonCut window they land as ONE undo step, and if any step fails nothing is kept (the error says which step). Much quicker than one call per edit. Reads (list_timeline, project_info...) can be steps too; batch can't hold another batch.", &["calls:objects"]),
     ("new_project", "Start an empty project. Give a path to save it straight away (.acproj).", &["name?:string", "path?:string"]),
     ("open_project", "Open an .acproj or .rcproj project file.", &["path:string"]),
     ("open_resolve_project", "Open a DaVinci Resolve project (by name, or a Project.db path) as a new AntonCut project, read-only. Leave out the timeline to get the biggest one. Returns what matched and what was drawn differently or skipped. Give path to save it as .acproj.", &["project:string", "timeline?:string", "path?:string"]),
@@ -290,6 +290,9 @@ fn schema(tool: &(&str, &str, &[&str])) -> Value {
         let mut prop = json!({ "type": kind });
         if kind == "array" {
             prop["items"] = json!({ "type": "string" });
+        }
+        if kind == "objects" {
+            prop = json!({ "type": "array", "items": { "type": "object", "properties": { "tool": { "type": "string" }, "args": { "type": "object" } }, "required": ["tool"] } });
         }
         if kind == "numbers" {
             prop = json!({ "type": "array", "items": { "type": "number" } });
@@ -647,16 +650,12 @@ impl Server {
 
     /// The `batch` tool: every step on this one copy; all or nothing.
     fn batch(&mut self, a: &Value) -> Result<Value, String> {
-        let calls = a["calls"].as_array().ok_or("calls must be an array of {\"tool\": name, \"args\": {...}}")?;
-        if calls.is_empty() {
-            return Err("calls is empty".into());
-        }
+        let calls = parse_batch_calls(&a["calls"])?;
         let before = self.project.clone();
         let mut said = Vec::new();
-        for (i, c) in calls.iter().enumerate() {
-            let tool = c["tool"].as_str().ok_or(format!("step {}: no \"tool\" name", i + 1))?;
-            let args = if c["args"].is_null() { json!({}) } else { c["args"].clone() };
-            let step = check_args(tool, &args).and_then(|_| if tool == "batch" { Err("a batch can't hold another batch".into()) } else { self.call(tool, &args) });
+        for (i, (tool, args)) in calls.iter().enumerate() {
+            let (tool, args) = (tool.as_str(), args);
+            let step = check_args(tool, args).and_then(|_| if tool == "batch" { Err("a batch can't hold another batch".into()) } else { self.call(tool, args) });
             match step {
                 Ok(v) => said.push(format!("{}. {tool}: {}", i + 1, v[0]["text"].as_str().map_or_else(|| v.to_string(), str::to_string))),
                 Err(why) => {
@@ -2924,6 +2923,40 @@ pub(crate) fn tool_list(skip: &[&str]) -> String {
 
 /// A setting a tool doesn't have is an error, not quietly ignored: a typo
 /// (gain_db for volume_db) would otherwise look like it worked.
+/// Read the `calls` of a batch: real objects or JSON-encoded strings, each
+/// `{"tool": name, "args": {...}}`. `calls` itself may also be a JSON string.
+fn parse_batch_calls(calls: &Value) -> Result<Vec<(String, Value)>, String> {
+    let owned;
+    let calls = if let Some(s) = calls.as_str() {
+        owned = serde_json::from_str::<Value>(s).map_err(|_| "calls must be an array of {\"tool\": name, \"args\": {...}}".to_string())?;
+        &owned
+    } else {
+        calls
+    };
+    let list = calls.as_array().ok_or("calls must be an array of {\"tool\": name, \"args\": {...}}")?;
+    if list.is_empty() {
+        return Err("calls is empty".into());
+    }
+    let mut out = Vec::new();
+    for (i, c) in list.iter().enumerate() {
+        let parsed;
+        let c = if let Some(s) = c.as_str() {
+            parsed = serde_json::from_str::<Value>(s).map_err(|_| format!("step {}: expected {{\"tool\": name, \"args\": {{...}}}}, got text that isn't JSON", i + 1))?;
+            &parsed
+        } else {
+            c
+        };
+        let tool = c["tool"].as_str().ok_or(format!("step {}: no \"tool\" name", i + 1))?;
+        let args = match &c["args"] {
+            Value::Null => json!({}),
+            Value::String(s) => serde_json::from_str(s).map_err(|_| format!("step {}: args must be an object", i + 1))?,
+            v => v.clone(),
+        };
+        out.push((tool.to_string(), args));
+    }
+    Ok(out)
+}
+
 fn check_args(name: &str, a: &Value) -> Result<(), String> {
     let Some(tool) = TOOLS.iter().find(|t| t.0 == name) else { return Ok(()) };
     let Some(given) = a.as_object() else { return Ok(()) };
@@ -3012,6 +3045,20 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_calls_take_objects_and_json_strings() {
+        let c = parse_batch_calls(&json!([{"tool": "list_timeline"}, {"tool": "x", "args": {"a": 1}}, "{\"tool\":\"project_info\",\"args\":{}}"])).unwrap();
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0], ("list_timeline".to_string(), json!({})));
+        assert_eq!(c[1].1["a"], 1);
+        assert_eq!(c[2].0, "project_info");
+        assert!(parse_batch_calls(&json!("[{\"tool\":\"gaps\"}]")).is_ok());
+        assert!(parse_batch_calls(&json!(["not json"])).is_err());
+        assert!(parse_batch_calls(&json!([{"args": {}}])).unwrap_err().contains("no \"tool\""));
+        let schema = schema(TOOLS.iter().find(|t| t.0 == "batch").unwrap());
+        assert_eq!(schema["inputSchema"]["properties"]["calls"]["items"]["type"], "object");
+    }
 
     #[test]
     fn base64_matches_the_standard() {

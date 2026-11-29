@@ -73,6 +73,7 @@ impl App {
                             0 => {
                                 self.prefs_general(ui);
                                 self.prefs_saving(ui);
+                                self.prefs_phone(ui);
                                 self.prefs_library(ui, ctx);
                                 heading(ui, "Updates");
                                 crate::updates::update_checkboxes(ui, &mut self.x.settings);
@@ -379,6 +380,25 @@ impl App {
         let folder = crate::autosave::projects_folder().map(|f| f.display().to_string()).unwrap_or_else(|| "Your Documents folder".into());
         ui.label(egui::RichText::new("New projects are saved in").color(DIM));
         ui.label(folder);
+    }
+
+    fn prefs_phone(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "Phone");
+        let mut on = self.x.settings.phone_inbox;
+        if ui.checkbox(&mut on, "Bring in videos from my phone").on_hover_text("While a project is open, new videos and photos the AntonDrop app saves into the folder below are added to its Media pool. What is already in the folder is left alone.").changed() {
+            self.x.settings.phone_inbox = on;
+            self.x.settings.save();
+        }
+        let dir = self.x.settings.phone_dir.clone().unwrap_or_else(crate::phone_inbox::default_dir);
+        ui.horizontal(|ui| {
+            if ui.button("Choose folder…").clicked() {
+                if let Some(d) = rfd::FileDialog::new().set_directory(&dir).pick_folder() {
+                    self.x.settings.phone_dir = Some(d);
+                    self.x.settings.save();
+                }
+            }
+            ui.add(egui::Label::new(dir.display().to_string()).truncate());
+        });
     }
 
     fn prefs_library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
