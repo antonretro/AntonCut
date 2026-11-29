@@ -183,10 +183,25 @@ impl App {
             return;
         }
         let Some(t) = self.viewer_frame_time else { return };
-        let Some(line) = self.c.lines.iter().find(|l| t >= l.start && t < l.end) else { return };
+        let Some(li) = self.c.lines.iter().position(|l| t >= l.start && t < l.end) else { return };
+        let line = &self.c.lines[li];
         let look = self.project.captions.look();
         let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
-        let centre = Pos2::new(canvas.center().x, canvas.bottom() - self.project.captions.height_from_bottom() * canvas.height());
+        let mut centre = Pos2::new(canvas.center().x, canvas.bottom() - self.project.captions.height_from_bottom() * canvas.height());
+        let mut letter = look.size * canvas.width();
+        let mut painter = p.with_clip_rect(canvas);
+        // How the caption leaves: only when no caption follows straight away.
+        let exit = self.project.captions.exit;
+        let left = line.end.secs() - t.secs();
+        if exit != captions::CaptionExit::Cut && left < captions::EXIT_SECS && captions::leaves_into_gap(&self.c.lines, li) {
+            let k = (1.0 - left / captions::EXIT_SECS).clamp(0.0, 1.0) as f32;
+            painter.multiply_opacity(1.0 - k);
+            match exit {
+                captions::CaptionExit::Pop => letter *= 1.0 - 0.4 * k,
+                captions::CaptionExit::Drop => centre.y += 0.6 * letter * k,
+                _ => {}
+            }
+        }
         let on = line.spoken_at(t);
         // How long the spoken word has been heard, and how long it lasts
         // (until the next word, as the export counts it).
@@ -196,7 +211,7 @@ impl App {
             (t.secs() - start, next - start)
         });
         // Never past the frame's edges, even if a line is longer than expected.
-        paint_words(&p.with_clip_rect(canvas), look, self.project.captions.anim, &words, on, timing, look.size * canvas.width(), centre, Some(canvas.width() * 0.96));
+        paint_words(&painter, look, self.project.captions.anim, &words, on, timing, letter, centre, Some(canvas.width() * 0.96));
     }
 
     /// Size and place of every caption at once (in the Captions tab and in
@@ -214,6 +229,7 @@ impl App {
         let mut dark = look.shadow_dark * 100.0;
         let mut soft = look.shadow_soft * 100.0;
         let mut auto = c.auto_size;
+        let (mut gradient, mut grad_top, mut grad_bottom) = (c.gradient, c.gradient_top, c.gradient_bottom);
         egui::Grid::new("caption-size").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
             ui.label(egui::RichText::new("Size").color(TEXT));
             ui.horizontal(|ui| {
@@ -224,6 +240,15 @@ impl App {
             ui.label(egui::RichText::new("Height").color(TEXT));
             ui.add(egui::Slider::new(&mut raise, -10.0..=70.0).suffix(" %").step_by(1.0)).on_hover_text("Move every caption up or down the frame");
             ui.end_row();
+        });
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Fill").color(TEXT).strong());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut gradient, "Gradient").on_hover_text("Colour the letters from top to bottom instead of one colour. The word being spoken keeps its highlight colour");
+            ui.add_enabled_ui(gradient, |ui| {
+                ui.color_edit_button_srgb(&mut grad_top).on_hover_text("Top colour");
+                ui.color_edit_button_srgb(&mut grad_bottom).on_hover_text("Bottom colour");
+            });
         });
         ui.add_space(6.0);
         ui.label(egui::RichText::new(if look.boxed { "Box" } else { "Outline" }).color(TEXT).strong());
@@ -262,6 +287,7 @@ impl App {
         c.scale = scale / 100.0;
         c.raise = raise / 100.0;
         c.auto_size = auto;
+        (c.gradient, c.gradient_top, c.gradient_bottom) = (gradient, grad_top, grad_bottom);
         if outline_col != look.outline {
             c.outline_colour = Some(outline_col);
         }
@@ -767,7 +793,15 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
                 p.galley(at + o, outline.clone(), Color32::WHITE);
             }
         }
-        p.galley(at, make(&|i| tint(i, if Some(i) == on { spoken_colour } else { rgb(look.fill) })), Color32::WHITE);
+        if let Some((top, bottom)) = look.gradient {
+            // Letters in the gradient: the fill is laid out in a marker
+            // colour and each marked vertex takes its height's colour.
+            let galley = make(&|i| tint(i, if Some(i) == on { spoken_colour } else { GRADIENT_MARK }));
+            let (y0, y1) = (centre.y - 0.5 * letter, centre.y + 0.5 * letter);
+            paint_gradient(p, at, galley, (rgb(top), rgb(bottom)), (y0, y1));
+        } else {
+            p.galley(at, make(&|i| tint(i, if Some(i) == on { spoken_colour } else { rgb(look.fill) })), Color32::WHITE);
+        }
     };
     stamp(pos, &|colour| layout(letter, false, colour));
     if let (Some(i), Some(slot)) = (on, slot) {
@@ -798,6 +832,33 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
             p.galley(at, word(spoken_colour), Color32::WHITE);
         }
     }
+}
+
+/// Stands in for the fill colour in a laid-out galley that [`paint_gradient`]
+/// repaints.
+const GRADIENT_MARK: Color32 = Color32::from_rgb(1, 2, 3);
+
+/// Draw `galley` at `at` with every glyph vertex of the marker colour
+/// coloured by its height: `top` at `y.0` fading to `bottom` at `y.1`.
+fn paint_gradient(p: &egui::Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>, (top, bottom): (Color32, Color32), (y0, y1): (f32, f32)) {
+    let [tw, th] = p.ctx().fonts(|f| f.font_image_size());
+    let norm = Vec2::new(1.0 / tw.max(1) as f32, 1.0 / th.max(1) as f32);
+    let mut mesh = egui::Mesh::with_texture(egui::TextureId::default());
+    for row in &galley.rows {
+        let base = mesh.vertices.len() as u32;
+        mesh.indices.extend(row.visuals.mesh.indices.iter().map(|i| i + base));
+        for v in &row.visuals.mesh.vertices {
+            let pos = v.pos + at.to_vec2();
+            let colour = if v.color == GRADIENT_MARK {
+                let k = ((pos.y - y0) / (y1 - y0).max(1.0)).clamp(0.0, 1.0);
+                top.lerp_to_gamma(bottom, k)
+            } else {
+                v.color
+            };
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::pos2(v.uv.x * norm.x, v.uv.y * norm.y), color: colour });
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 /// How far the preview's soft shadow spreads, in points, for captions with
@@ -1238,6 +1299,19 @@ impl App {
                     (r.hold_gap, r.tail) = (hold_gap, tail);
                     changed = true;
                 }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("When a caption ends:");
+            let mut exit = self.project.captions.exit;
+            egui::ComboBox::from_id_salt("caption-exit").selected_text(exit.name()).width(90.0).show_ui(ui, |ui| {
+                for e in captions::CaptionExit::ALL {
+                    ui.selectable_value(&mut exit, e, e.name());
+                }
+            }).response.on_hover_text("How a caption leaves when nothing follows it straight away. Captions that go straight into the next one just swap");
+            if exit != self.project.captions.exit {
+                self.project.captions.exit = exit;
+                changed = true;
             }
         });
         ui.collapsing("Line rules", |ui| {
