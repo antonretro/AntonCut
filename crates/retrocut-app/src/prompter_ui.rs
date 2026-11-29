@@ -134,9 +134,8 @@ pub(crate) struct Prompting {
 
 /// Where the next Prompter recording is saved.
 fn new_file(app: &App) -> PathBuf {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let dir = app.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("AntonCut-Voiceovers"));
-    dir.join(format!("prompter-{stamp}.wav"))
+    crate::library::new_recording_path(&dir, "Prompter")
 }
 
 /// Eases 0..1 to 0..1 with a small overshoot, for things that pop in.

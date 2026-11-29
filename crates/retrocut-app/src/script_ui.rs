@@ -577,9 +577,8 @@ They export as YouTube chapters. Running it again moves them instead of adding m
     /// Where the next recording is saved: next to the project, or in the
     /// temp folder until the project has a file.
     fn new_voiceover_file(&self) -> PathBuf {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let dir = self.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("AntonCut-Voiceovers"));
-        dir.join(format!("voiceover-{stamp}.wav"))
+        crate::library::new_recording_path(&dir, "Voiceover")
     }
 }
 

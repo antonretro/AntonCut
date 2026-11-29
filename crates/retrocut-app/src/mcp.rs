@@ -115,7 +115,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("save_script", "Save a new script for the Scripts tab. steps: a list of {\"script\": id} or {\"tool\": name, \"args\": {...}} using these tools; avoid ids that differ between projects. Ask the user before saving.", &["name:string", "about?:string", "steps:array"]),
     ("set_frame_rate", "Set the timeline frame rate: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60.", &["fps:number"]),
     ("relink_missing", "Search this PC for footage that was moved and link it back. Only files whose length and size match are linked. Looks next to the project, in the library folders, where the files used to be and in the user's folders; everywhere=true searches every drive too, which can take minutes.", &["everywhere?:boolean"]),
-    ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id: just that file. Without it: the sound-only files on the timeline (voice recordings), not game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "all?:boolean", "again?:boolean"]),
+    ("transcribe", "Make word-timed captions for a recording (runs on this PC; a 20-minute voice takes about a minute on a graphics card). media_id (one recording) or media_ids (several): just those. With neither: only the voice clips on the timeline (clips marked as voice, or voice recordings by name), never game footage or music unless all=true. Files already done are skipped unless again=true. The open AntonCut window shows how far it is.", &["media_id?:number", "media_ids?:array", "all?:boolean", "again?:boolean"]),
     ("voice_off_main_track", "Move voice (sound-only clips) off the main track onto a sound row: each such main-track clip becomes a black placeholder of the same length (so the video above it and everything after stays exactly where it is) and its sound goes on `lane` (default -1 = A2, Voice) at the same time, with its volume and fades. clip_ids: just these; default every sound-only main-track clip. One undo step.", &["clip_ids?:array", "lane?:number"]),
     ("gaps", "Do the clips touch? For every row above or below the main track, lists where two clips almost meet but don't: a gap or an overlap under `max` seconds (default 0.5), as row, time and size. Empty means every clip on every row either touches the next one exactly or has a real gap.", &["max?:number"]),
     ("close_tiny_gaps", "Close every gap under `max` seconds (default 0.5) between clips on each row by sliding the later clip back to meet the earlier one. Bigger gaps stay. One undo step.", &["max?:number"]),
@@ -2403,22 +2403,8 @@ impl Server {
             "transcribe" => {
                 let again = a["again"].as_bool().unwrap_or(false);
                 let all = a["all"].as_bool().unwrap_or(false);
-                let ids: Vec<u64> = match a["media_id"].as_u64() {
-                    Some(one) => {
-                        self.project.media(one).filter(|m| m.has_audio).ok_or("no recording with sound has that media id (see project_info)")?;
-                        vec![one]
-                    }
-                    None => {
-                        let tl = &self.project.timeline;
-                        let mut ids: Vec<u64> = tl.clips.iter().map(|c| c.media).chain(tl.connected.iter().map(|c| c.media)).collect();
-                        ids.sort();
-                        ids.dedup();
-                        // Voice recordings only, unless asked: game footage and music
-                        // take far longer and their words are rarely wanted.
-                        ids.retain(|id| self.project.media(*id).is_some_and(|m| all || !m.has_video));
-                        ids
-                    }
-                };
+                let named: Vec<u64> = a["media_ids"].as_array().map(|v| v.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default();
+                let ids = transcribe_targets(&self.project, a["media_id"].as_u64(), &named, all)?;
                 let win = self.window.as_ref().map(|l| l.window.clone());
                 let client = self.client.clone();
                 for id in ids {
@@ -3125,5 +3111,72 @@ mod tests {
         s.call("edit_effect", &json!({"clip_id":1,"index":0,"clear_keys":true,"amount":0.3})).unwrap();
         assert!(s.project.timeline.clips[0].effects[0].keys.is_empty());
 
+    }
+}
+
+/// Which recordings `transcribe` works on: the named ones, else only voice
+/// clips on the timeline (never game footage or music unless `all`).
+fn transcribe_targets(p: &Project, one: Option<u64>, many: &[u64], all: bool) -> Result<Vec<u64>, String> {
+    let named: Vec<u64> = one.into_iter().chain(many.iter().copied()).collect();
+    if !named.is_empty() {
+        for id in &named {
+            p.media(*id).filter(|m| m.has_audio).ok_or(format!("no recording with sound has media id {id} (see project_info)"))?;
+        }
+        let mut ids = named;
+        ids.dedup();
+        return Ok(ids);
+    }
+    let tl = &p.timeline;
+    let mut ids: Vec<u64> = tl
+        .clips
+        .iter()
+        .map(|c| (c.media, c.sound.voice))
+        .chain(tl.connected.iter().map(|c| (c.media, c.sound.voice)))
+        .filter(|(id, voice)| {
+            p.media(*id).is_some_and(|m| m.has_audio && (all || *voice || (!m.has_video && retrocut_core::bring::is_voice(&m.name))))
+        })
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
+#[cfg(test)]
+mod transcribe_pick_tests {
+    use super::*;
+    fn media(p: &mut Project, name: &str, video: bool) -> u64 {
+        let item = retrocut_core::project::MediaItem {
+            id: 0,
+            path: name.into(),
+            name: name.into(),
+            duration: Time::from_secs(10.0),
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: video,
+            has_audio: true,
+            vfr: false,
+            still: false,
+            codec: String::new(),
+        };
+        let id = p.add_media(item);
+        p.timeline.append(id, name, Time::ZERO, Time::from_secs(10.0), Time::from_secs(10.0)).unwrap();
+        id
+    }
+    #[test]
+    fn explicit_ids_win_and_default_is_voice_only() {
+        let mut p = Project::default();
+        let voice = media(&mut p, "Voiceover 2026-11-27 14-05.wav", false);
+        let music = media(&mut p, "theme song.mp3", false);
+        let game = media(&mut p, "gameplay.mp4", true);
+        assert_eq!(transcribe_targets(&p, None, &[], false).unwrap(), vec![voice]);
+        assert_eq!(transcribe_targets(&p, Some(game), &[], false).unwrap(), vec![game]);
+        assert_eq!(transcribe_targets(&p, None, &[music, voice], false).unwrap(), vec![music, voice]);
+        assert!(transcribe_targets(&p, Some(999), &[], false).is_err());
+        assert_eq!(transcribe_targets(&p, None, &[], true).unwrap().len(), 3);
+        // A clip marked as voice counts even with a plain name.
+        p.timeline.clips.iter_mut().find(|c| c.media == music).unwrap().sound.voice = true;
+        assert_eq!(transcribe_targets(&p, None, &[], false).unwrap(), vec![voice, music]);
     }
 }

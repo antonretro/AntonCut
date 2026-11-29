@@ -150,3 +150,71 @@ mod tests {
         assert_eq!(names, ["a.mp4", "b.wav"]);
     }
 }
+
+/// Local date and time now: (year, month, day, hour, minute).
+fn local_now() -> (i64, i64, i64, i64, i64) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            parts: [u16; 8], // year, month, day of week, day, hour, minute, second, ms
+        }
+        extern "system" {
+            fn GetLocalTime(t: *mut SystemTime);
+        }
+        let mut t = SystemTime::default();
+        // SAFETY: GetLocalTime fills the 16-byte SYSTEMTIME we hand it.
+        unsafe { GetLocalTime(&mut t) };
+        let p = t.parts;
+        return (p[0] as i64, p[1] as i64, p[3] as i64, p[4] as i64, p[5] as i64);
+    }
+    #[allow(unreachable_code)]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let (y, m, d) = civil(secs.div_euclid(86_400));
+        let r = secs.rem_euclid(86_400);
+        (y, m, d, r / 3600, r % 3600 / 60)
+    }
+}
+
+/// "Prompter 2026-11-27 14-05" style stem for a recording made now.
+pub(crate) fn recording_stem(prefix: &str) -> String {
+    let (y, mo, d, h, mi) = local_now();
+    format!("{prefix} {y}-{mo:02}-{d:02} {h:02}-{mi:02}")
+}
+
+/// `dir/stem.ext`, or `dir/stem (2).ext`, `(3)`... when that name is taken.
+pub(crate) fn unique_path(dir: &std::path::Path, stem: &str, ext: &str, taken: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !taken(&first) {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !taken(p)).unwrap()
+}
+
+/// Where a new recording named like "Voiceover 2026-11-27 14-05.wav" goes.
+pub(crate) fn new_recording_path(dir: &std::path::Path, prefix: &str) -> std::path::PathBuf {
+    unique_path(dir, &recording_stem(prefix), "wav", |p| p.exists())
+}
+
+#[cfg(test)]
+mod recording_name_tests {
+    use super::*;
+    #[test]
+    fn names_get_unique_suffix() {
+        let dir = std::path::Path::new("d");
+        let stem = "Prompter 2026-11-27 14-05";
+        assert_eq!(unique_path(dir, stem, "wav", |_| false), dir.join("Prompter 2026-11-27 14-05.wav"));
+        let one = dir.join("Prompter 2026-11-27 14-05.wav");
+        assert_eq!(unique_path(dir, stem, "wav", |p| p == one), dir.join("Prompter 2026-11-27 14-05 (2).wav"));
+        let two = dir.join("Prompter 2026-11-27 14-05 (2).wav");
+        assert_eq!(unique_path(dir, stem, "wav", |p| p == one || p == two), dir.join("Prompter 2026-11-27 14-05 (3).wav"));
+    }
+    #[test]
+    fn stem_has_date_and_time() {
+        let s = recording_stem("Voiceover");
+        let b = s.as_bytes();
+        assert!(s.starts_with("Voiceover 20") && b.len() == "Voiceover 2026-11-27 14-05".len() && b[b.len() - 3] == b'-' && b[b.len() - 6] == b' ');
+    }
+}
