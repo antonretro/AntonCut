@@ -237,8 +237,15 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             for (name, rgb) in crate::theme::ACCENT_CHOICES {
                 let colour = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                let text = egui::RichText::new(format!("\u{25CF} {name}")).color(colour);
-                if ui.selectable_label(now == rgb, text).clicked() {
+                // The selected one sits on its own accent colour, so its text
+                // goes white with a tick (it was red on red, Nov 29).
+                let selected = now == rgb;
+                let text = if selected {
+                    egui::RichText::new(format!("\u{2714} {name}")).color(egui::Color32::WHITE).strong()
+                } else {
+                    egui::RichText::new(format!("\u{25CF} {name}")).color(colour)
+                };
+                if ui.selectable_label(selected, text).clicked() {
                     picked = Some(rgb);
                 }
             }
