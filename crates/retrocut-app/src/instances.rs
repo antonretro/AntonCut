@@ -449,6 +449,8 @@ impl App {
                     "selected_title": self.ti.selected,
                     "undo_name": self.history.undo_name(),
                     "redo_name": self.history.redo_name(),
+                    "history": self.history.names(),
+                    "history_done": self.history.position(),
                     "dirty": self.dirty,
                 })
             }
@@ -484,6 +486,9 @@ impl App {
                 }
                 if msg["redo"].as_bool() == Some(true) {
                     self.redo();
+                }
+                if let Some(done) = msg["history_go"].as_u64() {
+                    self.history_go_to(done as usize);
                 }
                 if let Some(on) = msg["second_screen"].as_bool() {
                     crate::second_screen::set(ctx, on);

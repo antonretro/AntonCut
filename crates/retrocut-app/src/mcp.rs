@@ -46,6 +46,9 @@ struct Server {
     last_export: Option<(PathBuf, Project)>,
 }
 
+#[path = "mcp_more.rs"]
+mod more;
+
 /// (name, what it does, arguments as "name:type" with `?` for optional)
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("drop_in_voice", "Voice drop-in: cut one long voiceover recording (media_id, already transcribed: use transcribe first) into the script's sections by finding where each # heading's first words are said, put each part on the voice row (A3) of its section a second in, and make each section as long as its voice. Headings are matched to sections by rank (\"10. X\" goes in \"#10 ...\") or name. Sections that already have a voice are left alone. One undo step.", &["media_id:number"]),
@@ -151,6 +154,31 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("export_for_phones", "Export for YouTube Shorts, TikTok and Instagram Reels: one clean 1080x1920 video (captions burned in and lifted clear of the apps' buttons, sound at -14 LUFS, no watermark) saved as \"<project> - Shorts.mp4\", \" - TikTok.mp4\" and \" - Reels.mp4\" in `folder` (default: beside the project). The project itself is not changed.", &["folder?:string"]),
     ("export", "Render the timeline to an .mp4 in the active format. encoder: the fastest this PC has by default (the graphics card's), or \"x264\" for the processor's.", &["path:string", "encoder?:string"]),
     ("quality_check", "Check the whole video for problems: use it when asked for a quality check, a review, or before shipping. Returns JSON: a summary line, counts by severity, and a problem list. Each problem has its time (seconds and m:ss), a stable kind, severity (serious / warning / info), one plain sentence, and where possible a fix with the exact tool call (tool + arguments) that applies it. Edit checks (always): media offline, things past the end, stretches with no voice longer than voice_gap_secs (default 3, from the transcript), long talking with no pause, sections much shorter or longer than the rest, sections missing the transition or title card most other sections have, no intro, no end screen, empty titles, text off the edge, outside the safe area or (9:16) under the Shorts/TikTok buttons, speech with no caption, clips above +6 dB, no loudness target. render=true also checks the finished video (black or frozen picture, silence, loudness and true peak, length and frame count): it exports to export_path first when given, else checks the file the export tool last made if the edit hasn't changed since, else renders a temporary file. Also returns every title's and caption line's text with its time, so you can check spelling yourself (fix with edit_title / edit_caption). Show the user the problems and ask before applying any fix; info items are often fine on purpose.", &["render?:boolean", "export_path?:string", "voice_gap_secs?:number"]),
+    ("get_clip", "Everything about one clip (storyline or connected): its media, start/end/source range, track, section, linked clips, transitions and titles on it, and its full look (grade), sound, motion with keyframes and effects. clip_id from list_timeline.", &["clip_id:number"]),
+    ("undo", "Undo the last step(s) in the open AntonCut window (the same as Ctrl+Z; an AI edit is one step). steps defaults to 1. Needs the project on screen in a window.", &["steps?:number"]),
+    ("redo", "Redo step(s) that were undone in the open AntonCut window (Ctrl+Y). steps defaults to 1.", &["steps?:number"]),
+    ("undo_history", "The open window's undo history: every step's name in order, how many are done now, and what Undo / Redo would do next.", &[]),
+    ("undo_to", "Jump the open window's history so exactly `done` steps are done (undo_history shows the numbers): undoes or redoes as needed.", &["done:number"]),
+    ("duplicate_clips", "Copy clips (clip_ids from list_timeline, any row) and paste them with the earliest at timeline time `at` (default: where they were). They go on free rows, so nothing under them is moved, trimmed or deleted. Returns the new clip ids. Effects, look, sound and motion come along.", &["clip_ids:numbers", "at?:number"]),
+    ("ripple_delete_range", "Take the stretch from..to (seconds) out of the video and close the gap, across as many storyline clips as it covers: picture rows and voice lose that stretch too, a music bed (ducking sound) stays whole unless keep_music=false. One undo step.", &["from:number", "to:number", "keep_music?:boolean"]),
+    ("razor", "Cut at many timeline times in one go (the razor). Without clip_id, every storyline clip at each time is cut; with a connected clip_id only that clip is cut (the later pieces keep being cut). Times on a clip's edge or over nothing are skipped and listed.", &["times:numbers", "clip_id?:number"]),
+    ("copy_attributes", "Copy Look, Motion, Sound and/or FX from one clip onto other clips (Copy / Paste Attributes). what: any of look, motion, sound, effects (default all). Only those parts change.", &["from_clip_id:number", "to_clip_ids:numbers", "what?:array"]),
+    ("slip_clip", "Slip: show an earlier or later part of the file in a clip without moving or resizing it. delta in seconds (negative = earlier). Storyline or connected clip.", &["clip_id:number", "delta:number"]),
+    ("rename_clip", "Rename a clip on the timeline (not its media file).", &["clip_id:number", "name:string"]),
+    ("make_compound", "Collapse a run of storyline clips into a compound clip (every clip between the first and last given). Opens like a section.", &["clip_ids:numbers", "name?:string"]),
+    ("list_tracks", "Every row in use: V1, V2.., BG rows, A1, A2.., title rows, with its name, locked/hidden, clip count, and mixer volume/mute/solo. Use set_track and set_mix to change them.", &[]),
+    ("list_markers", "Timeline markers with id, time, name and colour, in time order.", &[]),
+    ("edit_marker", "Change a marker (marker_id from list_markers): name, at (seconds) and/or color 0..5.", &["marker_id:number", "name?:string", "at?:number", "color?:number"]),
+    ("get_title", "One title in full: text, timing, row and its whole look (font, size, colours, outline, card, badge, animation, impact). title_id from list_timeline.", &["title_id:number"]),
+    ("get_captions_style", "The caption settings in full as stored: shown, style, animation, size, position, shadow, custom look, rules.", &[]),
+    ("rename_project", "Give the project a new name.", &["name:string"]),
+    ("add_format", "Add an output format (name, width, height; same frame rate as the project) and optionally switch to it (use=true).", &["name:string", "width:number", "height:number", "use?:boolean"]),
+    ("set_export_end", "Set the export end line at `at` seconds (clips past it stay on the timeline but are not exported), or clear=true to remove it.", &["at?:number", "clear?:boolean"]),
+    ("list_export_presets", "What the export can do: every format (size, fps), the encoders on this PC (and the default), loudness targets, and the Shorts/Reels/TikTok preset. Use with set_format, set_mix and export.", &[]),
+    ("rename_media", "Rename a file in the media pool (the project's name for it, not the file on disk).", &["media_id:number", "name:string"]),
+    ("remove_media", "Take imported media out of the project (the file on disk is never touched). media_id, or unused=true for every file no clip uses. Media still on the timeline is refused.", &["media_id?:number", "unused?:boolean"]),
+    ("relink_media", "Point one media item at another file (moved or renamed footage). The clips keep their place. Reports if the length differs.", &["media_id:number", "path:string"]),
+    ("move_media_to_folder", "Put media pool items into a pool folder by name (folder \"\" returns them to their automatic folder).", &["media_ids:numbers", "folder:string"]),
 ];
 
 pub fn run() {
@@ -876,6 +904,7 @@ impl Server {
 
     fn call(&mut self, name: &str, a: &Value) -> Result<Value, String> {
         match name {
+            n if more::NAMES.contains(&n) => self.more(n, a),
             "drop_in_voice" => {
                 let id = a["media_id"].as_u64().ok_or("media_id is needed")?;
                 let words = self.project.transcripts.get(&id).ok_or("that recording hasn't been transcribed yet: run transcribe first")?.clone();
