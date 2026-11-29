@@ -539,7 +539,10 @@ impl App {
                 };
                 ui.label(egui::RichText::new(who).color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(!g.is_neutral(), egui::Button::new("Reset")).on_hover_text("Remove this clip's whole look").clicked() {
+                    if ui.button("Match tone").on_hover_text("Match the desk colour (ignoring a bright phone screen) of the selected clips to the first one; with one clip selected, to the first other clip on the timeline. Sets exposure, temperature and tint.").clicked() {
+                self.match_tone_clips(id, ui.ctx());
+            }
+            if ui.add_enabled(!g.is_neutral(), egui::Button::new("Reset")).on_hover_text("Remove this clip's whole look").clicked() {
                         g = Grade::default();
                     }
                     if ui
