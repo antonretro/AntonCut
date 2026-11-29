@@ -702,6 +702,9 @@ impl App {
         }
         self.clip_speed_and_duration_section(ui, id, len, scope);
         ui.add_space(6.0);
+        if ui.button("Auto-frame").on_hover_text("Follow the lit phone or 3DS screen with slow, gentle position keyframes (zooms in a little if there is no room to move). Undo puts it back.").clicked() {
+            self.auto_frame_clips(id, ui.ctx());
+        }
         if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).on_hover_text("Put every part of the clip's motion back").clicked() {
             m = Motion::default();
         }

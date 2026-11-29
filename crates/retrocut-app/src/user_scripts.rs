@@ -40,6 +40,8 @@ const NOT_IN_SCRIPTS: &[&str] = &[
     "quality_check",
     "transcribe",
     "stabilize_clip",
+    "auto_frame",
+    "match_tone",
     "relink_missing",
     "run_script",
     "save_script",

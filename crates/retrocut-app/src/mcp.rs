@@ -79,6 +79,8 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("set_look", "Colour grade and retro look of one or more video clips (storyline or connected); the viewer and export both show it. Only the values given change. Pass clip_id, clip_ids (array), or all=true. look: a quick colour look (Warm, Cool, Punchy, Faded, Teal & orange, Night); retro: CRT TV, Game Boy, Arcade, VHS tape, Old film, Black & white, or none. exposure in stops (-2..2); contrast, saturation, temperature, tint -1..1; shadows/midtones/highlights are colour-wheel points [x, y] inside the unit circle (angle 0 = red, 120 = green, 240 = blue); lut: a .cube file (empty string removes it); palette: full, mono, sepia, gameboy, 8bit; pixel_rows 0 (off) or 60..480; scanlines, vignette, grain 0..1. curve_master / curve_red / curve_green / curve_blue: points \"x/y x/y ...\" from 0 to 1 (\"\" = straight). range: reds, yellows, greens, cyans, blues or magentas, changed by range_hue (-180..180 degrees), range_saturation and range_lightness (-1..1). mask: oval, box or none, limiting the colour part to a shape; mask_center [x, y] and mask_size [half width, half height] as shares of the picture, mask_feather 0..1, mask_invert grades the outside. reset=true clears the look first. all=true does it to every video clip.", &["clip_id?:number", "clip_ids?:numbers", "all?:boolean", "reset?:boolean", "look?:string", "retro?:string", "exposure?:number", "contrast?:number", "saturation?:number", "temperature?:number", "tint?:number", "shadows?:numbers", "midtones?:numbers", "highlights?:numbers", "curve_master?:string", "curve_red?:string", "curve_green?:string", "curve_blue?:string", "range?:string", "range_hue?:number", "range_saturation?:number", "range_lightness?:number", "mask?:string", "mask_center?:numbers", "mask_size?:numbers", "mask_feather?:number", "mask_invert?:boolean", "lut?:string", "palette?:string", "pixel_rows?:number", "scanlines?:number", "vignette?:number", "grain?:number"]),
     ("list_effects", "Every effect (the FX tab), by id and name, grouped (blur & sharpen, retro, colour, distort, glitch, clean-up), with what it does.", &[]),
     ("add_effect", "Add an effect to the end of one or more video clips' effect lists (storyline or connected). Pass clip_id or clip_ids (array). effect is an id or name from list_effects, e.g. crt, glitch, blur, \"Soft glow\". amount 0..1 (how strong; each effect has its own usual strength). The viewer and export both show it; effects run in list order after the look.", &["clip_id?:number", "clip_ids?:numbers", "effect:string", "amount?:number"]),
+    ("auto_frame", "Auto-frame top-down footage: finds the lit phone / 3DS screen in each clip's source range (sampled at 4 fps), smooths its path heavily and writes slow eased position keyframes (about one per 1.2 s) so the device stays near the middle but the shot still looks hand-held. Never shows the picture's edges: a clip at scale 1 is zoomed to 1.15 for room. Replaces the clip's existing keyframes (other motion properties are kept). strength 0..1 (default 0.6) is how far it follows. Undo-able. Pass clip_id or clip_ids.", &["clip_id?:number", "clip_ids?:numbers", "strength?:number"]),
+    ("match_tone", "Match the colour of several clips: measures each clip's desk/background colour (ignoring very bright pixels such as a lit white phone screen, which turn the phone's auto white balance orange) and sets each clip's look exposure, temperature and tint so they match reference_clip_id (default: the first of clip_ids). The reference clip is left as it is. Per clip, not keyframed.", &["clip_ids:numbers", "reference_clip_id?:number"]),
     ("stabilize_clip", "Stabilize a real video clip by making a new source copy and replacing only that clip. Original remains available through Undo. Two-pass analysis by default; quick uses single-pass deshake. smoothing 1..120 frames, shakiness 1..10, accuracy 1..15, auto_zoom hides moving edges. Can take several minutes; preview and export both use the result.", &["clip_id:number", "smoothing?:number", "shakiness?:number", "accuracy?:number", "auto_zoom?:boolean", "quick?:boolean"]),
     ("edit_effect", "Change an effect by name or index. amount 0..1, on toggles it. key_at adds/updates a clip-local strength keyframe; ease: linear, ease in, ease out, ease in out, hold, or bezier [x1,y1,x2,y2]. remove_key_at deletes a nearby key; clear_keys freezes the strength. Keyframes use a wet/dry blend. Special compositing and timing effects cannot be keyframed.", &["clip_id:number", "effect?:string", "index?:number", "amount?:number", "on?:boolean", "key_at?:number", "ease?:string", "bezier?:numbers", "remove_key_at?:number", "clear_keys?:boolean"]),
     ("remove_effect", "Remove an effect from a video clip (by effect id/name, index, or all=true to clear all effects on that clip).", &["clip_id:number", "effect?:string", "index?:number", "all?:boolean"]),
@@ -518,6 +520,8 @@ fn label(tool: &str, a: &Value, project: &Project) -> String {
         "add_effect" => with("Adding effect", a["effect"].as_str().unwrap_or("").to_string()),
         "set_sound" | "set_mix" => "Changing the sound".into(),
         "set_motion" => with("Animating", clip("clip_id")),
+        "auto_frame" => "Framing the footage".into(),
+        "match_tone" => "Matching the tone".into(),
         "import_media" => "Importing media".into(),
         "index_footage" => "Looking at the footage".into(),
         "hear_moments" => "Listening for big moments".into(),
@@ -1715,6 +1719,34 @@ impl Server {
                 } else {
                     self.changed(format!("Added {name} to {} clip(s)", ids.len()))
                 }
+            }
+            "auto_frame" => {
+                let ids = target_clip_ids(a)?;
+                let strength = a["strength"].as_f64().unwrap_or(0.6).clamp(0.0, 1.0) as f32;
+                let mut new = Vec::new();
+                for &cid in &ids {
+                    new.push((cid, crate::footage_fix::auto_frame_motion(&self.project, cid, strength)?));
+                }
+                self.edit(|t| {
+                    for (cid, m) in new {
+                        *t.motion_mut(cid).ok_or(retrocut_core::EditError::NoSuchClip(cid))? = m;
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!("Auto-framed {} clip(s)", ids.len()))
+            }
+            "match_tone" => {
+                let ids = target_clip_ids(a)?;
+                let reference = a["reference_clip_id"].as_u64().unwrap_or(ids[0]);
+                let grades = crate::footage_fix::tone_matched(&self.project, &ids, reference)?;
+                let n = grades.len();
+                self.edit(|t| {
+                    for (cid, g) in grades {
+                        *t.grade_mut(cid).ok_or(retrocut_core::EditError::NoSuchClip(cid))? = g;
+                    }
+                    Ok(())
+                })?;
+                self.changed(format!("Matched the tone of {n} clip(s) to clip {reference}"))
             }
             "stabilize_clip" => {
                 let clip = id(a,"clip_id")?;

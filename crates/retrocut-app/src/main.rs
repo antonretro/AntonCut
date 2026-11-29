@@ -14,6 +14,7 @@ mod backgrounds_ui;
 mod blocks_ui;
 mod proxy_ui;
 mod stabilization_ui;
+mod footage_fix;
 mod fx_keys_ui;
 mod my_elements_ui;
 mod ready_ui;
