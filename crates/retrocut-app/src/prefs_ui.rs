@@ -58,7 +58,13 @@ impl App {
             .fixed_size(size)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                // Pin the body to the window's full height: in a row, the settings
+                // column otherwise only grows as tall as the short tab list
+                // (Preferences came up as a 200 px strip, Nov 29).
+                let body_h = (size.y - 50.0).max(300.0);
+                ui.set_min_height(body_h);
+                ui.horizontal_top(|ui| {
+                    ui.set_min_height(body_h);
                     ui.vertical(|ui| {
                         ui.set_width(150.0);
                         for (i, label) in TABS.iter().enumerate() {
@@ -69,7 +75,11 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match tab {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(body_h)
+                            .max_height(body_h)
+                            .show(ui, |ui| match tab {
                             0 => {
                                 self.prefs_general(ui);
                                 self.prefs_saving(ui);
