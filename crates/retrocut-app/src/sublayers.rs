@@ -203,22 +203,24 @@ impl Toggle {
 }
 
 /// The buttons a track's header has, left to right. Sound tracks mute and
-/// solo through the mixer; picture tracks above the main one can be hidden.
+/// solo through the mixer; picture tracks above the main one can be hidden,
+/// and muted too: phone or camera clips there carry their own sound.
 pub fn toggles_for(track: Track) -> &'static [Toggle] {
     match track {
         Track::V1 => &[Toggle::Mute, Toggle::Lock, Toggle::Props],
-        Track::Connected(l) if l > 0 => &[Toggle::Hide, Toggle::Lock, Toggle::Props],
+        Track::Connected(l) if l > 0 => &[Toggle::Mute, Toggle::Hide, Toggle::Lock, Toggle::Props],
         Track::Title(_) | Track::Bg(_) => &[Toggle::Hide, Toggle::Lock, Toggle::Props],
         _ => &[Toggle::Mute, Toggle::Solo, Toggle::Lock, Toggle::Props],
     }
 }
 
-/// The mixer lane a sound track's mute and solo use (see `Mix`): A1/V1 is
-/// the main audio (0), A2 is -1 and so on. Connected video tracks have none.
+/// The mixer lane a track's mute, solo and volume use (see `Mix`): A1/V1 is
+/// the main audio (0), A2 is -1 and so on; the sound of picture tracks above
+/// is V2 = 1, V3 = 2 and so on.
 pub fn mixer_lane(track: Track) -> Option<i32> {
     match track {
         Track::A1 | Track::V1 => Some(0),
-        Track::Connected(l) if l < 0 => Some(l),
+        Track::Connected(l) if l != 0 => Some(l),
         _ => None,
     }
 }
@@ -1552,12 +1554,14 @@ mod tests {
     }
 
     #[test]
-    fn mute_and_solo_use_the_mixer_lanes_and_only_sound_tracks_have_them() {
+    fn mute_and_solo_use_the_mixer_lanes_and_picture_rows_can_be_muted_too() {
         assert_eq!(mixer_lane(Track::A1), Some(0));
         assert_eq!(mixer_lane(Track::Connected(-2)), Some(-2));
         assert_eq!(mixer_lane(Track::V1), Some(0));
-        assert_eq!(mixer_lane(Track::Connected(1)), None);
-        assert_eq!(toggles_for(Track::Connected(2)), &[Toggle::Hide, Toggle::Lock, Toggle::Props]);
+        // V2's own sound (a phone clip's microphone) is mixer lane 1.
+        assert_eq!(mixer_lane(Track::Connected(1)), Some(1));
+        assert_eq!(mixer_lane(Track::Title(1)), None);
+        assert_eq!(toggles_for(Track::Connected(2)), &[Toggle::Mute, Toggle::Hide, Toggle::Lock, Toggle::Props]);
         assert_eq!(toggles_for(Track::V1), &[Toggle::Mute, Toggle::Lock, Toggle::Props]);
     }
 
