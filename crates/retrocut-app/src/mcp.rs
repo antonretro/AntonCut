@@ -129,7 +129,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("recording_words", "Read one transcribed recording (media_id) as phrases split at pauses: each with start and end in seconds OF THE RECORDING and its text. from/to limit it to part of the recording. Use this (not list_timeline or list_captions) to pick takes: decide by meaning which phrases to keep, the LAST full version of each line, rewordings included, then call voice_from_takes.", &["media_id:number", "from?:number", "to?:number"]),
     ("voice_from_takes", "The AI take picker: lay out the kept takes of a recording (media_id) on the timeline. sections: array of {clip_id: the section's storyline clip (list_timeline or project_info), takes: [{from, to, join?}]} with from/to in seconds of the recording (from recording_words) and join=true when a take carries on the sentence before it. Each section's voice starts lead_in seconds (default 1) into its section on its own voice row (lane, default -2), cuts land in the quietest spot near the word edges (never inside a word), gaps are 0.5 s between sentences and 0.15 s inside one, and a section shorter than its voice is lengthened to fit. Replaces any clips of that recording already in those sections on that row. One undo step in the open window.", &["media_id:number", "sections:array", "lane?:number"]),
     ("list_captions", "The caption lines as they will show, with times. They follow the edit automatically.", &[]),
-    ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded.", &["show?:boolean", "style?:string"]),
+    ("set_captions", "Show or hide captions on the video and pick the style: outline, box or rounded. gradient turns on a top-to-bottom gradient fill (gradient_top and gradient_bottom are hex colours like #FFF078). exit is how a caption leaves when nothing follows it straight away: cut (default), fade, pop or drop.", &["show?:boolean", "style?:string", "gradient?:boolean", "gradient_top?:string", "gradient_bottom?:string", "exit?:string"]),
     ("edit_caption", "Fix the words of one caption line (index from list_captions).", &["index:number", "text:string"]),
     ("send_to_resolve", "Make a folder for DaVinci Resolve inside `folder`: the timeline as FCPXML (Resolve: File > Import > Timeline) with every row of clips, zoom/position/rotation/crop/opacity keyframes, volume and fades, speed, transitions and markers; every title rendered as a see-through ProRes 4444 clip on the top row; the captions as .srt; and a READ ME listing what Resolve can't take (effects, looks). Returns the folder.", &["folder:string"]),
     ("export_subtitles", "Save the captions as a .srt or .vtt subtitle file (42 letters a line, 2 lines).", &["path:string"]),
@@ -2721,6 +2721,18 @@ impl Server {
                         .into_iter()
                         .find(|s| s.name().eq_ignore_ascii_case(want))
                         .ok_or("style is outline, box or rounded")?;
+                }
+                if let Some(on) = a["gradient"].as_bool() {
+                    self.project.captions.gradient = on;
+                }
+                if let Some(c) = hex_rgb_arg(a, "gradient_top")? {
+                    self.project.captions.gradient_top = c;
+                }
+                if let Some(c) = hex_rgb_arg(a, "gradient_bottom")? {
+                    self.project.captions.gradient_bottom = c;
+                }
+                if let Some(want) = a["exit"].as_str() {
+                    self.project.captions.exit = retrocut_core::captions::CaptionExit::from_word(want).ok_or("exit is cut, fade, pop or drop")?;
                 }
                 self.changed(format!("Captions {}, {} style", if self.project.captions.show { "shown" } else { "hidden" }, self.project.captions.style.name()))
             }

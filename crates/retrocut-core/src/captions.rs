@@ -177,6 +177,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::Box => Look {
@@ -192,6 +193,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::Rounded => Look {
@@ -207,6 +209,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::AntonRed => Look {
@@ -222,6 +225,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::Hormozi => Look {
@@ -237,6 +241,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::PixelRPG => Look {
@@ -252,6 +257,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::CinemaYellow => Look {
@@ -267,6 +273,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::NeonCyber => Look {
@@ -282,6 +289,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::Sunset => Look {
@@ -297,6 +305,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::MintPop => Look {
@@ -312,6 +321,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::SkyBox => Look {
@@ -327,6 +337,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::GoldBar => Look {
@@ -342,6 +353,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::Minimal => Look {
@@ -357,6 +369,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::RoyalPurple => Look {
@@ -372,6 +385,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::GameBoy => Look {
@@ -387,6 +401,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::Arcade => Look {
@@ -402,6 +417,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::Ice => Look {
@@ -417,6 +433,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::Bubblegum => Look {
@@ -432,6 +449,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::ImpactClassic => Look {
@@ -447,6 +465,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::BoldRed => Look {
@@ -462,6 +481,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::ComicYellow => Look {
@@ -477,6 +497,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::CleanShadow => Look {
@@ -492,6 +513,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::PurpleBox => Look {
@@ -507,6 +529,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::Fire => Look {
@@ -522,6 +545,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::MintBox => Look {
@@ -537,6 +561,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::RetroPink => Look {
@@ -552,6 +577,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::Newsroom => Look {
@@ -567,6 +593,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
             CaptionStyle::LimePunch => Look {
@@ -582,6 +609,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             // Set per project; this is only what a new custom style starts as.
@@ -599,6 +627,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: false,
             },
             CaptionStyle::DarkPill => Look {
@@ -614,6 +643,7 @@ impl CaptionStyle {
                 shadow_colour: [0, 0, 0],
                 shadow_angle: 45.0,
                 shadow_soft: 0.0,
+                gradient: None,
                 boxed: true,
             },
         }
@@ -642,6 +672,8 @@ pub struct Look {
     /// How blurred the shadow is, 0 (a sharp copy) to 1 (soft, like the
     /// Drop shadow effect). Only the shadow blurs; the text stays sharp.
     pub shadow_soft: f32,
+    /// Top and bottom colour of a vertical gradient fill, if any.
+    pub gradient: Option<([u8; 3], [u8; 3])>,
     pub boxed: bool,
 }
 
@@ -708,6 +740,7 @@ impl CustomLook {
             shadow_colour: [0, 0, 0],
             shadow_angle: 45.0,
             shadow_soft: 0.0,
+            gradient: None,
             boxed: self.boxed,
         }
     }
@@ -789,6 +822,73 @@ pub struct CaptionOptions {
     /// most of the width, in any format and style.
     #[serde(default)]
     pub auto_size: bool,
+    /// Fill the letters with a top-to-bottom gradient instead of one colour.
+    #[serde(default)]
+    pub gradient: bool,
+    #[serde(default = "gradient_top")]
+    pub gradient_top: [u8; 3],
+    #[serde(default = "gradient_bottom")]
+    pub gradient_bottom: [u8; 3],
+    /// How a caption leaves when nothing follows it straight away.
+    #[serde(default)]
+    pub exit: CaptionExit,
+}
+
+/// How a caption leaves the screen when it ends and no caption follows
+/// straight away (a pause, or the end). Back-to-back lines just swap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptionExit {
+    /// Disappears at once.
+    #[default]
+    Cut,
+    Fade,
+    /// Shrinks away while fading.
+    Pop,
+    /// Sinks down while fading.
+    Drop,
+}
+
+impl CaptionExit {
+    pub const ALL: [CaptionExit; 4] = [CaptionExit::Cut, CaptionExit::Fade, CaptionExit::Pop, CaptionExit::Drop];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CaptionExit::Cut => "Cut",
+            CaptionExit::Fade => "Fade out",
+            CaptionExit::Pop => "Pop out",
+            CaptionExit::Drop => "Drop out",
+        }
+    }
+
+    pub fn from_word(s: &str) -> Option<CaptionExit> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cut" | "none" => Some(CaptionExit::Cut),
+            "fade" => Some(CaptionExit::Fade),
+            "pop" => Some(CaptionExit::Pop),
+            "drop" => Some(CaptionExit::Drop),
+            _ => None,
+        }
+    }
+}
+
+/// How long an exit animation takes, seconds.
+pub const EXIT_SECS: f64 = 0.2;
+
+/// A caption that ends before a gap longer than this leaves with its exit
+/// animation; one followed sooner by another just swaps.
+pub const EXIT_GAP: f64 = 0.1;
+
+fn gradient_top() -> [u8; 3] {
+    [255, 240, 120]
+}
+
+fn gradient_bottom() -> [u8; 3] {
+    [255, 110, 40]
+}
+
+/// For each line: does it leave into a gap (so its exit animation plays)?
+pub fn leaves_into_gap(lines: &[Line], i: usize) -> bool {
+    lines.get(i + 1).is_none_or(|n| n.start.secs() > lines[i].end.secs() + EXIT_GAP)
 }
 
 fn down_right() -> f32 {
@@ -816,6 +916,7 @@ impl CaptionOptions {
         look.shadow_colour = self.shadow_colour.unwrap_or([0, 0, 0]);
         look.shadow_angle = self.shadow_angle;
         look.shadow_soft = self.shadow_soft.clamp(0.0, 1.0);
+        look.gradient = self.gradient.then_some((self.gradient_top, self.gradient_bottom));
         if self.auto_size {
             look.size *= self.auto_scale(&look);
         } else {
@@ -983,7 +1084,7 @@ impl CaptionAnim {
 
 impl Default for CaptionOptions {
     fn default() -> Self {
-        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default(), scale: 1.0, raise: 0.0, shadow_size: None, shadow_dark: 0.5, shadow_colour: None, shadow_angle: 45.0, shadow_soft: 0.0, outline_colour: None, outline_size: None, auto_size: false }
+        CaptionOptions { show: true, style: CaptionStyle::default(), rules: CaptionRules::default(), anim: CaptionAnim::None, custom: CustomLook::default(), scale: 1.0, raise: 0.0, shadow_size: None, shadow_dark: 0.5, shadow_colour: None, shadow_angle: 45.0, shadow_soft: 0.0, outline_colour: None, outline_size: None, auto_size: false, gradient: false, gradient_top: gradient_top(), gradient_bottom: gradient_bottom(), exit: CaptionExit::Cut }
     }
 }
 
@@ -1358,6 +1459,11 @@ pub fn ass(lines: &[Line], style: CaptionStyle, anim: CaptionAnim, size: (u32, u
 
 /// [`ass`] for any look (a custom one too), `height` up from the bottom.
 pub fn ass_look(lines: &[Line], look: Look, height: f32, anim: CaptionAnim, size: (u32, u32), from: Time) -> String {
+    ass_look_exit(lines, look, height, anim, CaptionExit::Cut, size, from)
+}
+
+/// [`ass_look`] with an exit animation for lines that end before a gap.
+pub fn ass_look_exit(lines: &[Line], look: Look, height: f32, anim: CaptionAnim, exit: CaptionExit, size: (u32, u32), from: Time) -> String {
     let (w, h) = (size.0 as f32, size.1 as f32);
     let letter = look.size * w;
     let (border, outline, shadow) = if look.boxed {
@@ -1396,7 +1502,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     let pos = format!("{{\\pos({cx:.0},{cy:.0})}}");
     let shift = from.secs();
     let (hl, fill) = (ass_colour(look.highlight), ass_colour(look.fill));
-    for line in lines {
+    for (li, line) in lines.iter().enumerate() {
+        let mark = out.len();
         // The moments the highlight moves: the line's start, then each word.
         let mut edges = vec![line.start.secs()];
         edges.extend(line.words.iter().map(|w| w.start).filter(|t| *t > line.start.secs() + 1e-6 && *t < line.end.secs()));
@@ -1427,6 +1534,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             out += &format!("Dialogue: 0,{},{},Cap,,0,0,0,,{pos}{}
 ", ass_time(a), ass_time(b), text.join(" "));
         }
+        if exit != CaptionExit::Cut && leaves_into_gap(lines, li) {
+            let tail = out.split_off(mark);
+            out += &with_exit(&tail, exit, line.end.secs() - shift, letter);
+        }
     }
     // The shadow falls the chosen way: the same distance, turned.
     if shadow > 0.0 && (look.shadow_angle - 45.0).abs() > 0.01 {
@@ -1436,6 +1547,99 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     }
     if shadow > 0.0 && look.shadow_soft > 0.005 {
         out = soft_shadow(&out, shadow_blur_px(look.shadow_soft, w, h), back);
+    }
+    if let Some((top, bottom)) = look.gradient {
+        out = gradient_bands(&out, top, bottom, &ass_colour(look.fill), &ass_colour(look.outline), (cy, letter, h));
+    }
+    out
+}
+
+fn parse_ass_time(t: &str) -> f64 {
+    let mut it = t.trim().split(':');
+    let (h, m, s) = (it.next(), it.next(), it.next());
+    let num = |x: Option<&str>| x.and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    num(h) * 3600.0 + num(m) * 60.0 + num(s)
+}
+
+/// The Dialogue lines of a caption that ends at `end` seconds, with their
+/// last [`EXIT_SECS`] split off into a copy that plays the exit animation.
+fn with_exit(events: &str, exit: CaptionExit, end: f64, letter: f32) -> String {
+    let d = EXIT_SECS;
+    let ms = (d * 1000.0).round() as i64;
+    let end_cs = (end * 100.0).round() as i64;
+    let mut out = String::new();
+    for line in events.lines() {
+        let parts: Vec<&str> = line.splitn(10, ',').collect();
+        let ends_here = parts.len() == 10 && (parse_ass_time(parts[2]) * 100.0).round() as i64 == end_cs;
+        if !ends_here {
+            out += line;
+            out.push('\n');
+            continue;
+        }
+        let start = parse_ass_time(parts[1]);
+        let cut = (end - d).max(start);
+        let head = |from: f64, to: f64| format!("{},{},{},{}", parts[0], ass_time(from), ass_time(to), parts[3..9].join(","));
+        if cut > start + 0.005 {
+            out += &format!("{},{}\n", head(start, cut), parts[9]);
+        }
+        let mut text = parts[9].to_string();
+        let tags = match exit {
+            CaptionExit::Cut => String::new(),
+            CaptionExit::Fade | CaptionExit::Drop => format!(r"{{\fad(0,{ms})}}"),
+            CaptionExit::Pop => format!(r"{{\fad(0,{ms})\t(0,{ms},\fscx60\fscy60)}}"),
+        };
+        if exit == CaptionExit::Pop {
+            // The words' own size resets would undo the shrink.
+            text = text.replace(r"\fscx100\fscy100", "");
+        }
+        if exit == CaptionExit::Drop {
+            if let Some(i) = text.find(r"\pos(") {
+                if let Some(j) = text[i..].find(')') {
+                    if let Some((x, y)) = text[i + 5..i + j].split_once(',') {
+                        if let Ok(yv) = y.trim().parse::<f32>() {
+                            let mv = format!(r"\move({},{},{},{:.0},0,{ms})", x.trim(), y.trim(), x.trim(), yv + 0.6 * letter);
+                            text = format!("{}{}{}", &text[..i], mv, &text[i + j + 1..]);
+                        }
+                    }
+                }
+            }
+        }
+        out += &format!("{},{tags}{text}\n", head(cut, end));
+    }
+    out
+}
+
+/// How many horizontal bands a gradient fill is written as.
+const GRADIENT_BANDS: usize = 8;
+
+/// Gradient text. libass fills with one colour, so every caption event is
+/// kept (it draws the outline, the shadow and a base fill in the outline
+/// colour) and [`GRADIENT_BANDS`] copies are laid over it, each clipped to a
+/// horizontal slice of the letters and filled with that slice's colour, with
+/// no outline or shadow of their own. The word being spoken keeps its own
+/// highlight colour. `(cy, letter, h)` are the captions' middle, letter size
+/// and the frame height in pixels.
+fn gradient_bands(script: &str, top: [u8; 3], bottom: [u8; 3], fill: &str, outline: &str, (cy, letter, h): (f32, f32, f32)) -> String {
+    const AT: &str = ",Cap,,0,0,0,,";
+    let (y0, y1) = (cy - 0.5 * letter, cy + 0.5 * letter);
+    let mut out = String::with_capacity(script.len() * 4);
+    for line in script.lines() {
+        let parsed = line.find(AT).filter(|_| line.starts_with("Dialogue: ")).map(|at| (&line[..at + AT.len()], &line[at + AT.len()..]));
+        // The soft shadow's blurred copy is only a shadow: leave it alone.
+        let Some((head, text)) = parsed.filter(|(_, t)| !t.starts_with(r"{\blur")) else {
+            out += line;
+            out.push('\n');
+            continue;
+        };
+        out += &format!("{head}{{\\c{outline}}}{}\n", text.replace(fill, outline));
+        for i in 0..GRADIENT_BANDS {
+            let t = (i as f32 + 0.5) / GRADIENT_BANDS as f32;
+            let c = ass_colour([0, 1, 2].map(|k| (top[k] as f32 + (bottom[k] as f32 - top[k] as f32) * t).round() as u8));
+            let a = if i == 0 { 0.0 } else { y0 + (y1 - y0) * i as f32 / GRADIENT_BANDS as f32 };
+            let b = if i + 1 == GRADIENT_BANDS { h } else { y0 + (y1 - y0) * (i + 1) as f32 / GRADIENT_BANDS as f32 };
+            let body = text.replace(fill, &c).replace(r"\alpha&H00&", r"\alpha&H00&\3a&HFF&\4a&HFF&").replace(r"\1a&H00&\3a&H00&", r"\1a&H00&\3a&HFF&");
+            out += &format!("{head}{{\\c{c}\\3a&HFF&\\4a&HFF&\\clip(0,{a:.0},99999,{b:.0})}}{body}\n");
+        }
     }
     out
 }
@@ -1556,7 +1760,7 @@ fn animated_events(line: &Line, on: Option<usize>, (a, b): (f64, f64), anim: Cap
 pub fn script(project: &Project, size: (u32, u32), font: &dyn Fn(&str) -> (String, f32)) -> Option<String> {
     let lines = lines(project);
     let (look, height, anim) = (project.captions.look(), project.captions.height_from_bottom(), project.captions.anim);
-    let caps = ass_look(if project.captions.show { &lines } else { &[] }, look, height, anim, size, Time::ZERO);
+    let caps = ass_look_exit(if project.captions.show { &lines } else { &[] }, look, height, anim, project.captions.exit, size, Time::ZERO);
     let tl = &project.timeline;
     let titles: Vec<(Time, &crate::titles::Title)> = tl.titles.iter().filter(|t| !t.is_caption || project.captions.show).filter_map(|t| Some((tl.title_start(t)?, t))).collect();
     if !caps.contains("Dialogue:") && titles.is_empty() {
@@ -1979,6 +2183,66 @@ mod tests {
         // Sharp by default: nothing changes.
         look.shadow_soft = 0.0;
         assert_eq!(ass_look(&lines, look, 0.2, CaptionAnim::Appear, (1080, 1920), Time::ZERO), hard);
+    }
+
+    fn two_lines(gap: f64) -> Vec<Line> {
+        let one = build(say("one two three"), &[], (60, 1), &CaptionRules::default()).remove(0);
+        let shift = one.end.secs() + gap;
+        let mut two = one.clone();
+        two.start = Time::from_secs(one.start.secs() + shift);
+        two.end = Time::from_secs(one.end.secs() + shift);
+        for w in &mut two.words {
+            w.start += shift;
+            w.end += shift;
+        }
+        vec![one, two]
+    }
+
+    #[test]
+    fn a_gradient_is_written_as_clipped_bands() {
+        let lines = build(say("one two three"), &[], (60, 1), &CaptionRules::default());
+        let mut look = CaptionStyle::Outline.look();
+        let plain = ass_look(&lines, look, 0.2, CaptionAnim::None, (1080, 1920), Time::ZERO);
+        assert!(!plain.contains(r"\clip"));
+        look.gradient = Some(([255, 0, 0], [0, 0, 255]));
+        let g = ass_look(&lines, look, 0.2, CaptionAnim::None, (1080, 1920), Time::ZERO);
+        let count = |s: &str| s.lines().filter(|l| l.starts_with("Dialogue")).count();
+        // Per event: one base copy (outline and shadow, drawn once) plus the bands.
+        assert_eq!(count(&g), count(&plain) * (1 + GRADIENT_BANDS));
+        let bands: Vec<&str> = g.lines().filter(|l| l.contains(r"\clip(")).collect();
+        assert_eq!(bands.len(), count(&plain) * GRADIENT_BANDS);
+        assert!(bands.iter().all(|l| l.contains(r"\3a&HFF&\4a&HFF&")));
+        // Top band is reddish, bottom bluish.
+        assert!(bands[0].contains(r"\c&H1000EF&"));
+        assert!(bands[GRADIENT_BANDS - 1].contains(r"\c&HEF0010&"));
+    }
+
+    #[test]
+    fn gradient_defaults_leave_old_projects_unchanged() {
+        let o: CaptionOptions = serde_json::from_str("{}").unwrap();
+        assert!(!o.gradient && o.exit == CaptionExit::Cut && o.look().gradient.is_none());
+    }
+
+    #[test]
+    fn exit_animation_plays_only_before_a_gap() {
+        let look = CaptionStyle::Outline.look();
+        let run = |gap: f64, exit| ass_look_exit(&two_lines(gap), look, 0.2, CaptionAnim::None, exit, (1080, 1920), Time::ZERO);
+        // Back to back: the first line swaps with no exit, only the last one (its final word's event) leaves.
+        let swap = run(0.0, CaptionExit::Fade);
+        assert_eq!(swap.matches(r"\fad(0,200)").count(), 1);
+        // With a pause both leave.
+        let pause = run(2.0, CaptionExit::Fade);
+        assert_eq!(pause.matches(r"\fad(0,200)").count(), 2);
+        // Cut is today's output.
+        assert_eq!(run(2.0, CaptionExit::Cut), ass_look(&two_lines(2.0), look, 0.2, CaptionAnim::None, (1080, 1920), Time::ZERO));
+        // The exit part ends exactly where the caption ended, 0.2 s long.
+        let l = two_lines(2.0);
+        let end = ass_time(l[0].end.secs());
+        let start = ass_time(l[0].end.secs() - 0.2);
+        assert!(pause.lines().any(|x| x.contains(&format!("{start},{end},Cap")) && x.contains(r"\fad")));
+        // Pop shrinks, Drop moves down.
+        assert!(run(2.0, CaptionExit::Pop).contains(r"\fscx60"));
+        assert!(run(2.0, CaptionExit::Drop).contains(r"\move("));
     }
 
     #[test]
