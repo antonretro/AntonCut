@@ -198,6 +198,27 @@ impl Levels<'_> {
     }
 }
 
+/// How long (seconds) the sound keeps going past a cut at `cut` (source
+/// seconds) when the cut lands while it is still sounding: the tail of a word
+/// is lost. `peaks` are the loudest sample per 1/`rate` s. The quiet hiss of
+/// an S, F, SH or TH ending is soft but well above silence, and word times end
+/// before it (the 3DS Phone short lost the S of "themes", "apps" and "3DS",
+/// Nov 29). 0 when the cut is in silence. Short dips (one step) do not end it.
+pub fn sound_past_cut(peaks: &[f32], rate: f64, cut: f64, quiet: f32) -> f64 {
+    let i = (cut * rate).round() as isize;
+    let loud = |k: isize| k >= 0 && peaks.get(k as usize).is_some_and(|&p| p >= quiet);
+    // Sounding right at the cut, on one side or the other.
+    if !(loud(i - 1) || loud(i)) {
+        return 0.0;
+    }
+    let max = (0.6 * rate) as isize;
+    let mut k = 0;
+    while k < max && (loud(i + k) || loud(i + k + 1)) {
+        k += 1;
+    }
+    k as f64 / rate
+}
+
 /// The stretch to remove for a bad take running `start`..`end` (word times),
 /// between the line before it (ending at `prev_end`) and the line after it
 /// (starting at `next_start`). Both edges land in real silence when the
@@ -367,6 +388,27 @@ mod tests {
         let g = levels_of(&[(1.0, 1.5), (1.54, 2.0)]);
         let l = Levels { level: &g, quiet: 0.02 };
         assert!(l.end_after(1.2).unwrap() >= 2.0);
+    }
+
+    #[test]
+    fn a_cut_on_the_hiss_of_an_s_is_caught() {
+        // 50 peaks a second. "themes": vowel to 1.5 s, quiet S hiss 1.66-1.86,
+        // silence after. Room noise 0.001, quiet level 0.006.
+        let mut p = vec![0.001f32; 150];
+        for (k, v) in p.iter_mut().enumerate() {
+            let t = k as f64 / 50.0;
+            if t < 1.5 {
+                *v = 0.3;
+            } else if (1.66..1.86).contains(&t) {
+                *v = 0.012;
+            }
+        }
+        // Cut at 1.68 (in the S): about 0.18 s lost.
+        let lost = sound_past_cut(&p, 50.0, 1.68, 0.006);
+        assert!((0.14..=0.24).contains(&lost), "{lost}");
+        // Cut at 1.9, after it: nothing lost. Cut at 1.6 (in the gap before the S): nothing.
+        assert_eq!(sound_past_cut(&p, 50.0, 1.9, 0.006), 0.0);
+        assert_eq!(sound_past_cut(&p, 50.0, 1.6, 0.006), 0.0);
     }
 
     #[test]

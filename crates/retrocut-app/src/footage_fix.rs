@@ -64,20 +64,65 @@ fn luma(p: &[u8]) -> f32 {
     0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
 }
 
-/// The centre (shares of the picture, 0..1) of the biggest bright blob: the
-/// lit phone or 3DS screen against the darker desk. `None` when there is none.
-pub fn find_device(frame: &[u8], side: usize) -> Option<[f32; 2]> {
+/// Grow (`grow`) or shrink a mask by one pixel, 4-neighbour; outside counts as off.
+fn morph(mask: &[bool], side: usize, grow: bool) -> Vec<bool> {
+    (0..mask.len())
+        .map(|i| {
+            let (x, y) = (i % side, i / side);
+            let at = |dx: isize, dy: isize| {
+                let (nx, ny) = (x as isize + dx, y as isize + dy);
+                nx >= 0 && ny >= 0 && (nx as usize) < side && (ny as usize) < side && mask[ny as usize * side + nx as usize]
+            };
+            let n = [at(1, 0), at(-1, 0), at(0, 1), at(0, -1)];
+            if grow { mask[i] || n.iter().any(|&v| v) } else { mask[i] && n.iter().all(|&v| v) }
+        })
+        .collect()
+}
+
+fn morph_n(mut mask: Vec<bool>, side: usize, grow: bool, times: usize) -> Vec<bool> {
+    for _ in 0..times {
+        mask = morph(&mask, side, grow);
+    }
+    mask
+}
+
+/// Which pixels may be the device. On a warm desk (wood, under a warm lamp)
+/// the hands and the desk can be as bright as the screen, so brightness
+/// fails (it followed the hands, Nov 29); there the device is whatever is
+/// NOT warm: a neutral or blue screen, a black screen, the phone body. On a
+/// neutral desk, the lit screen is the brightest thing instead.
+fn device_mask(frame: &[u8], n: usize) -> Vec<bool> {
+    let px = |i: usize| &frame[i * 3..i * 3 + 3];
+    let warmth = |i: usize| px(i)[0] as i32 - px(i)[2] as i32;
+    let mut w: Vec<i32> = (0..n).map(warmth).collect();
+    w.sort_unstable();
+    let desk_warmth = w[n / 2];
+    if desk_warmth >= 30 {
+        let cut = 18.min(desk_warmth - 20);
+        let side = (n as f64).sqrt() as usize;
+        let m: Vec<bool> = (0..n).map(|i| warmth(i) < cut && px(i).iter().map(|&c| c as u32).sum::<u32>() > 24).collect();
+        // Opening drops specks; closing joins the screen across dark UI text.
+        let m = morph_n(morph_n(m, side, false, 1), side, true, 1);
+        return morph_n(morph_n(m, side, true, 3), side, false, 3);
+    }
+    let l: Vec<f32> = (0..n).map(|i| luma(px(i))).collect();
+    let mean = l.iter().sum::<f32>() / n as f32;
+    let std = (l.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32).sqrt();
+    let thr = (mean + 1.2 * std).clamp(150.0, 235.0);
+    l.iter().map(|&v| v >= thr).collect()
+}
+
+/// The box (shares of the picture: x0, y0, x1, y1) of the phone / 3DS /
+/// Switch screen in a top-down shot. `None` when there is none.
+pub fn device_box(frame: &[u8], side: usize) -> Option<[f32; 4]> {
     let n = side * side;
     if frame.len() < n * 3 {
         return None;
     }
-    let l: Vec<f32> = (0..n).map(|i| luma(&frame[i * 3..i * 3 + 3])).collect();
-    let mean = l.iter().sum::<f32>() / n as f32;
-    let std = (l.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32).sqrt();
-    let thr = (mean + 1.2 * std).clamp(150.0, 235.0);
-    let mask: Vec<bool> = l.iter().map(|&v| v >= thr).collect();
+    let mask = device_mask(frame, n);
     let mut seen = vec![false; n];
-    let mut best: Option<(usize, f64, f64)> = None;
+    // Every blob: area and bounding box (x0, y0, x1, y1).
+    let mut blobs: Vec<(usize, [usize; 4])> = Vec::new();
     let mut stack = Vec::new();
     for s in 0..n {
         if !mask[s] || seen[s] {
@@ -85,12 +130,11 @@ pub fn find_device(frame: &[u8], side: usize) -> Option<[f32; 2]> {
         }
         seen[s] = true;
         stack.push(s);
-        let (mut area, mut sx, mut sy) = (0usize, 0.0f64, 0.0f64);
+        let (mut area, mut bb) = (0usize, [usize::MAX, usize::MAX, 0, 0]);
         while let Some(i) = stack.pop() {
             let (x, y) = (i % side, i / side);
             area += 1;
-            sx += x as f64;
-            sy += y as f64;
+            bb = [bb[0].min(x), bb[1].min(y), bb[2].max(x), bb[3].max(y)];
             let mut push = |j: usize| {
                 if mask[j] && !seen[j] {
                     seen[j] = true;
@@ -110,16 +154,33 @@ pub fn find_device(frame: &[u8], side: usize) -> Option<[f32; 2]> {
                 push(i + side)
             }
         }
-        if best.is_none_or(|b| area > b.0) {
-            best = Some((area, sx / area as f64, sy / area as f64));
-        }
+        blobs.push((area, bb));
     }
-    let (area, cx, cy) = best?;
+    let &(area, main) = blobs.iter().max_by_key(|b| b.0)?;
     // Too small to be a device (a glint), or most of the picture (no device).
     if area < n / 120 || area > n * 3 / 4 {
         return None;
     }
-    Some([((cx + 0.5) / side as f64) as f32, ((cy + 0.5) / side as f64) as f32])
+    // A 3DS shows two screens split by the hinge: join every other big blob
+    // close to the biggest into one box, so both screens stay framed and it
+    // never flips between them.
+    let centre = |b: &[usize; 4]| [(b[0] + b[2]) as f32 / 2.0, (b[1] + b[3]) as f32 / 2.0];
+    let mc = centre(&main);
+    let near = side as f32 * 0.45;
+    let mut bb = main;
+    for (a, b) in &blobs {
+        let c = centre(b);
+        if *a * 4 >= area && *a >= n / 120 && (c[0] - mc[0]).abs() < near && (c[1] - mc[1]).abs() < near {
+            bb = [bb[0].min(b[0]), bb[1].min(b[1]), bb[2].max(b[2]), bb[3].max(b[3])];
+        }
+    }
+    let s = side as f32;
+    Some([bb[0] as f32 / s, bb[1] as f32 / s, (bb[2] + 1) as f32 / s, (bb[3] + 1) as f32 / s])
+}
+
+/// The centre (shares of the picture, 0..1) of the device. `None` when there is none.
+pub fn find_device(frame: &[u8], side: usize) -> Option<[f32; 2]> {
+    device_box(frame, side).map(|b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])
 }
 
 /// Fill the gaps (no device seen) by holding / blending the neighbours.
@@ -418,6 +479,48 @@ mod tests {
         let c = find_device(&f, SIDE).unwrap();
         assert!((c[0] - 95.0 / 128.0).abs() < 0.02 && (c[1] - 45.0 / 128.0).abs() < 0.02, "{c:?}");
         assert!(find_device(&frame([120, 85, 50], (0, 0, 0, 0), [0; 3]), SIDE).is_none());
+    }
+
+    fn paint(f: &mut Frame, rect: (usize, usize, usize, usize), c: [u8; 3]) {
+        for y in rect.1..rect.3 {
+            for x in rect.0..rect.2 {
+                f[(y * SIDE + x) * 3..][..3].copy_from_slice(&c);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bright_hand_on_wood_is_not_the_phone() {
+        // Warm lamp: the hand is brighter and bigger than the screen.
+        let mut f = frame([150, 105, 70], (40, 30, 80, 90), [200, 215, 235]);
+        paint(&mut f, (85, 60, 128, 128), [250, 205, 175]);
+        let c = find_device(&f, SIDE).unwrap();
+        assert!((c[0] - 60.0 / 128.0).abs() < 0.03 && (c[1] - 60.0 / 128.0).abs() < 0.03, "{c:?}");
+    }
+
+    #[test]
+    fn a_dark_phone_screen_on_wood_is_found() {
+        let f = frame([150, 105, 70], (40, 30, 80, 90), [20, 22, 28]);
+        let c = find_device(&f, SIDE).unwrap();
+        assert!((c[0] - 60.0 / 128.0).abs() < 0.03 && (c[1] - 60.0 / 128.0).abs() < 0.03, "{c:?}");
+    }
+
+    #[test]
+    fn both_3ds_screens_are_framed_together() {
+        // Top screen bigger, bottom screen under it past a warm hinge gap.
+        let mut f = frame([150, 105, 70], (30, 20, 100, 60), [240, 240, 245]);
+        paint(&mut f, (40, 72, 90, 110), [235, 235, 240]);
+        let b = device_box(&f, SIDE).unwrap();
+        assert!(b[1] < 0.17 && b[3] > 0.84, "{b:?}");
+        let c = find_device(&f, SIDE).unwrap();
+        assert!((c[1] - 65.0 / 128.0).abs() < 0.03, "{c:?}");
+    }
+
+    #[test]
+    fn a_lit_screen_on_a_white_desk_is_still_found() {
+        let f = frame([170, 170, 168], (70, 20, 110, 60), [252, 252, 255]);
+        let c = find_device(&f, SIDE).unwrap();
+        assert!((c[0] - 90.0 / 128.0).abs() < 0.03 && (c[1] - 40.0 / 128.0).abs() < 0.03, "{c:?}");
     }
 
     #[test]

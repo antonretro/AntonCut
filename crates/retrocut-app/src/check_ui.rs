@@ -43,6 +43,8 @@ pub struct State {
     /// Problems found, and the (timeline revision, time) they were found at.
     problems: Vec<Problem>,
     problems_at: Option<(u64, f64)>,
+    /// Clipped word ends, and the timeline revision they were measured at.
+    clipped: Option<(u64, Vec<Problem>)>,
     /// The check of the finished video running now, and how far it is.
     render_rx: Option<Receiver<RenderMsg>>,
     render_progress: f32,
@@ -142,10 +144,80 @@ impl App {
         &self.h.check.problems
     }
 
+    /// Voice clips that end while a word is still sounding: the soft tail of
+    /// an S, F, X, SH or TH (or any word) cut off. Measured on the waveform,
+    /// so it catches cuts made any way: by hand, by a tool or by the AI.
+    pub(crate) fn clipped_word_problems(&self) -> Vec<Problem> {
+        clipped_words(&self.project, &self.waves)
+    }
+}
+
+/// See [`App::clipped_word_problems`]. `waves` are the loaded waveforms;
+/// any other is read from its file.
+pub(crate) fn clipped_words(project: &retrocut_core::Project, waves: &std::collections::HashMap<retrocut_core::MediaId, Vec<f32>>) -> Vec<Problem> {
+    {
+        use retrocut_core::review::Fix;
+        let tl = &project.timeline;
+        let rate = retrocut_media::thumbs::WAVE_RATE as f64;
+        // (clip, media, lane, timeline start, source in, duration) of every clip.
+        let mut all: Vec<(retrocut_core::ClipId, retrocut_core::MediaId, i32, f64, f64, f64)> = Vec::new();
+        let mut at = 0.0;
+        for c in &tl.clips {
+            all.push((c.id, c.media, 0, at, c.source_in.secs(), c.duration.secs()));
+            at += c.duration.secs();
+        }
+        for c in &tl.connected {
+            if let Some(s) = tl.connected_start(c) {
+                all.push((c.id, c.media, c.lane, s.secs(), c.source_in.secs(), c.duration.secs()));
+            }
+        }
+        let mut loaded: std::collections::HashMap<retrocut_core::MediaId, Option<Vec<f32>>> = Default::default();
+        let mut out = Vec::new();
+        for &(id, media, lane, start, src_in, dur) in &all {
+            let voice = tl.sound(id).is_some_and(|s| s.voice && !s.mute) || project.transcripts.contains_key(&media);
+            let Some(item) = project.media(media).filter(|m| m.has_audio) else { continue };
+            if !voice {
+                continue;
+            }
+            let (end, src_out) = (start + dur, src_in + dur);
+            // The recording carries straight on in the next clip: not a cut.
+            if all.iter().any(|o| o.1 == media && o.2 == lane && (o.3 - end).abs() < 0.02 && (o.4 - src_out).abs() < 0.02) {
+                continue;
+            }
+            let peaks = loaded.entry(media).or_insert_with(|| waves.get(&media).cloned().or_else(|| retrocut_media::thumbs::waveform(&item.path)));
+            let Some(peaks) = peaks.as_deref() else { continue };
+            let lost = retrocut_core::takes::sound_past_cut(peaks, rate, src_out, retrocut_core::takes::quiet_level(peaks));
+            if lost < 0.06 {
+                continue;
+            }
+            let add = ((lost + 0.04) * 100.0).ceil() / 100.0;
+            let mut p = Problem::new(
+                end,
+                "clipped_word",
+                Severity::Warning,
+                format!("A word is cut off here: the voice still sounds for {lost:.2} s after the clip ends (often the soft S, F or X at the end of a word)."),
+            );
+            p.fix = Some(Fix {
+                text: format!("lengthen the voice clip by {add:.2} s (move what follows on its row later first if it is right behind)"),
+                tool: Some(("trim_clip", serde_json::json!({ "clip_id": id, "end_delta": add }))),
+            });
+            out.push(p);
+        }
+        out.sort_by(|a, b| a.at.total_cmp(&b.at));
+        out
+    }
+}
+
+impl App {
+
     /// The edit problems and, once the finished video has been checked,
     /// what that found too.
     fn all_problems(&mut self, now: f64) -> Vec<Problem> {
         let mut all = self.check_problems(now).to_vec();
+        if self.h.check.clipped.as_ref().is_none_or(|(rev, _)| *rev != self.rev) {
+            self.h.check.clipped = Some((self.rev, self.clipped_word_problems()));
+        }
+        all.extend(self.h.check.clipped.as_ref().map(|c| c.1.clone()).unwrap_or_default());
         all.extend(self.shot_problems());
         if let Some(Rendered { outcome: Ok(found), .. }) = &self.h.check.render {
             quality::merge(&mut all, found.problems.clone());
