@@ -936,6 +936,23 @@ impl App {
             .collect()
     }
 
+    /// The sound files that are probably someone talking, ticked for Make
+    /// captions by default: ones with captions already, and clips marked as
+    /// voice. With no clip marked as voice, videos and sound longer than 20
+    /// seconds, so short sound effects are left out.
+    fn likely_voices(&self, sources: &[(MediaId, PathBuf, String, bool)]) -> std::collections::HashSet<MediaId> {
+        let tl = &self.project.timeline;
+        let marked: std::collections::HashSet<MediaId> = tl.clips.iter().filter(|c| c.sound.voice).map(|c| c.media)
+            .chain(tl.connected.iter().filter(|c| c.sound.voice).map(|c| c.media))
+            .collect();
+        sources.iter()
+            .filter(|(id, _, _, done)| {
+                *done || marked.contains(id) || (marked.is_empty() && self.project.media(*id).is_some_and(|m| m.has_video || m.duration.secs() > 20.0))
+            })
+            .map(|s| s.0)
+            .collect()
+    }
+
     pub(crate) fn start_transcribe(&mut self, ctx: &egui::Context, again: bool) {
         let jobs: Vec<_> = self.speech_sources().into_iter().filter(|s| again || !s.3).collect();
         self.transcribe_sources(ctx, jobs);
@@ -1243,16 +1260,21 @@ impl App {
             ui.add_space(8.0);
         }
         let sources = self.speech_sources();
+        let voices = self.likely_voices(&sources);
         for (id, _, _, _) in &sources {
-            if self.c.known_sources.insert(*id) {
+            if self.c.known_sources.insert(*id) && voices.contains(id) {
                 self.c.selected_sources.insert(*id);
             }
         }
         // The files that were ticked may have left the timeline; then
         // there would be nothing to tick (the list hides with one file), so
-        // start again from all of them.
+        // start again from the voices, or from all of them.
         if !sources.is_empty() && !sources.iter().any(|s| self.c.selected_sources.contains(&s.0)) {
-            self.c.selected_sources.extend(sources.iter().map(|s| s.0));
+            if voices.is_empty() {
+                self.c.selected_sources.extend(sources.iter().map(|s| s.0));
+            } else {
+                self.c.selected_sources.extend(voices.iter().copied());
+            }
         }
         let chosen: Vec<_> = sources.iter().filter(|s| self.c.selected_sources.contains(&s.0)).collect();
         let waiting = chosen.iter().filter(|s| !s.3).count();
