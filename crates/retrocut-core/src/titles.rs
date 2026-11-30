@@ -211,7 +211,16 @@ pub struct TitleLook {
     /// Rounded lower-third card styling (`None` for plain/boxed text titles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardStyle>,
+    /// Top and bottom colour of a top-to-bottom gradient fill for the
+    /// letters, in place of `fill`. `None` = one colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<([u8; 3], [u8; 3])>,
 }
+
+/// Where a title's gradient runs from and to, as shares of its text block's
+/// height: the letters sit inside the line boxes, so the colours are spread
+/// over this middle part (above and below it they stay the end colours).
+pub const GRADIENT_SPAN: (f32, f32) = (0.2, 0.8);
 
 /// Settings of an impact entrance: where it comes from, how far, how long
 /// until it settles, and how much it bounces (0 to 1).
@@ -371,6 +380,7 @@ impl Default for TitleLook {
             keys: Vec::new(),
             impact: None,
             card: None,
+            gradient: None,
         }
     }
 }
@@ -1123,7 +1133,13 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let soft = l.shadow;
         let (sx, sy) = if raw_sx.abs() < 0.01 && raw_sy.abs() < 0.01 { (0.01, 0.0) } else { (raw_sx, raw_sy) };
         let head = format!("\\an{}\\fn{}\\fs{:.1}", l.anchor.clamp(1, 9), font_name, fs);
-        let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\shad0", colour(l.fill), colour(l.outline), pad);
+        // With a gradient the letters underneath take the border's colour, so
+        // no edge of the plain fill peeps out from under the coloured bands.
+        let under = if l.gradient.is_some() { l.outline } else { l.fill };
+        let base = format!("{head}\\c{}\\3c{}\\bord{:.1}\\shad0", colour(under), colour(l.outline), pad);
+        let lines = t.text.split('\n').count();
+        let span = |y: f32, zoom: f32| gradient_span(l, fs * zoom, lines, y);
+        let under_body = |body: String| if l.gradient.is_some() { body.replace(&colour(l.fill), &colour(l.outline)) } else { body };
         let hidden = "&HFE&";
         let blur = l.shadow_blur.clamp(0.0, SHADOW_BLUR_MAX) * letter;
         let shadow_base = if l.boxed {
@@ -1189,6 +1205,27 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 out += &format!("Dialogue: 0,{},{},{style},,0,0,0,,{{{stags}}}{}\n", ass_time(a), ass_time(b), shadow_body(0, len));
             }
             let body = ass_body(t, fs, 0, len);
+            if let Some(g) = l.gradient {
+                // Slides move the letters, so the bands travel with them.
+                let rise = match l.anim {
+                    Anim::SlideUp => letter * 1.2,
+                    Anim::SlideDown => -letter * 1.2,
+                    _ => 0.0,
+                };
+                // libass jumps an animated clip straight to its end, so the
+                // bands follow a slide in steps, about one a frame.
+                let mut steps = Vec::new();
+                if rise != 0.0 && ms > 0 {
+                    let n = (ms / 33).clamp(1, 15);
+                    for i in 0..n {
+                        let mid = (i as f32 + 0.5) / n as f32;
+                        steps.push((ms * i / n, span(y + rise * (1.0 - mid), 1.0)));
+                    }
+                }
+                steps.push((ms.max(0) * (rise != 0.0) as i64, span(y, 1.0)));
+                out += &gradient_events(&format!("Dialogue: 2,{},{},{style},,0,0,0,,", ass_time(a), ass_time(b)), &tags, &body, g, &colour(l.fill), &steps, h);
+            }
+            let body = under_body(body);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a), ass_time(b));
             continue;
         }
@@ -1197,6 +1234,18 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
         let mut cuts: Vec<f32> = std::iter::once(0.0).chain(l.keys.iter().map(|k| k.at.clamp(0.0, dur))).chain(std::iter::once(dur)).collect();
         cuts.sort_by(f32::total_cmp);
         cuts.dedup_by(|p, q| (*p - *q).abs() < 0.005);
+        if l.gradient.is_some() {
+            // Where the title moves up or down or grows, cut it about once a
+            // frame so the gradient's bands can keep up with the letters.
+            let mut fine = vec![cuts[0]];
+            for seg in cuts.windows(2) {
+                let ks = [0.0, 0.5, 1.0].map(|f| key_state(l, (seg[0] + (seg[1] - seg[0]) * f) as f64));
+                let moves = ks.windows(2).any(|k| (k[0].place(l.pos)[1] - k[1].place(l.pos)[1]).abs() > 1e-4 || (k[0].zoom - k[1].zoom).abs() > 1e-4);
+                let n = if moves { ((seg[1] - seg[0]) / 0.033).ceil().clamp(1.0, 600.0) as usize } else { 1 };
+                fine.extend((1..=n).map(|i| seg[0] + (seg[1] - seg[0]) * i as f32 / n as f32));
+            }
+            cuts = fine;
+        }
         for seg in cuts.windows(2) {
             let (s0, s1) = (seg[0] as f64, seg[1] as f64);
             let (k0, k1) = (key_state(l, s0), key_state(l, s1));
@@ -1236,7 +1285,63 @@ pub fn ass_events(titles: &[(Time, &Title)], size: (u32, u32), font: &dyn Fn(&st
                 out += &format!("Dialogue: 0,{},{},{style},,0,0,0,,{{{st}}}{}\n", ass_time(a + s0), ass_time(a + s1), shadow_body((s0 * 1000.0).round() as i64, len));
             }
             let body = ass_body(t, fs, (s0 * 1000.0).round() as i64, len);
+            if let Some(g) = l.gradient {
+                // Moving stretches are cut into short pieces (see above), so
+                // each piece's bands sit where the letters are half-way through.
+                let km = key_state(l, (s0 + s1) / 2.0);
+                let mid = span(km.place(l.pos)[1] * h, km.zoom);
+                out += &gradient_events(&format!("Dialogue: 2,{},{},{style},,0,0,0,,", ass_time(a + s0), ass_time(a + s1)), &tags, &body, g, &colour(l.fill), &[(0, mid)], h);
+            }
+            let body = under_body(body);
             out += &format!("Dialogue: 1,{},{},{style},,0,0,0,,{{{tags}}}{body}\n", ass_time(a + s0), ass_time(a + s1));
+        }
+    }
+    out
+}
+
+/// How many horizontal bands a title's gradient is written as.
+const GRADIENT_BANDS: usize = 10;
+
+/// Where a title's gradient runs, in pixels from the top of the frame, for
+/// text `fs` pixels big in `lines` lines whose anchor point is `y` pixels
+/// down. Line boxes are taken as 1.2 times the letters' size.
+fn gradient_span(l: &TitleLook, fs: f32, lines: usize, y: f32) -> (f32, f32) {
+    let block = 1.2 * fs * (1.0 + lines.saturating_sub(1) as f32 * l.sub_size);
+    let row = (l.anchor.clamp(1, 9) - 1) / 3; // 0 bottom, 1 middle, 2 top
+    let top = y - block * [1.0, 0.5, 0.0][row as usize];
+    (top + block * GRADIENT_SPAN.0, top + block * GRADIENT_SPAN.1)
+}
+
+/// Gradient letters. libass fills with one colour, so the title's own event
+/// (drawn underneath, see `ass_events`) keeps the border, box and shadow, and
+/// [`GRADIENT_BANDS`] copies are laid over it, each with no border of its
+/// own, clipped to a horizontal slice and filled with that slice's colour.
+/// The top and bottom slices reach the frame's edges, so letters are always
+/// fully coloured even while they grow or move. `steps` are (from ms, where
+/// the gradient runs): each step's slices show only from its time until the
+/// next step's, so a moving title's colours follow it (libass cannot animate
+/// a clip). The word being spoken keeps its highlight colour.
+#[allow(clippy::too_many_arguments)]
+fn gradient_events(head: &str, tags: &str, body: &str, (top, bottom): ([u8; 3], [u8; 3]), fill: &str, steps: &[(i64, (f32, f32))], frame_h: f32) -> String {
+    let edge = |(y0, y1): (f32, f32), i: usize| {
+        let at = |k: usize| y0 + (y1 - y0) * k as f32 / GRADIENT_BANDS as f32;
+        let a = if i == 0 { 0.0 } else { at(i) };
+        let b = if i + 1 == GRADIENT_BANDS { frame_h } else { at(i + 1) };
+        format!("\\clip(0,{a:.0},99999,{b:.0})")
+    };
+    let mut out = String::new();
+    for i in 0..GRADIENT_BANDS {
+        let k = (i as f32 + 0.5) / GRADIENT_BANDS as f32;
+        let c = colour([0, 1, 2].map(|j| (top[j] as f32 + (bottom[j] as f32 - top[j] as f32) * k).round() as u8));
+        for (s, (from, span)) in steps.iter().enumerate() {
+            let mut band = format!("{tags}\\bord0\\c{c}{}", edge(*span, i));
+            if *from > 0 {
+                band += &format!("\\alpha&HFF&\\t({from},{},\\alpha&H00&)", from + 1);
+            }
+            if let Some((until, _)) = steps.get(s + 1) {
+                band += &format!("\\t({until},{},\\alpha&HFF&)", until + 1);
+            }
+            out += &format!("{head}{{{band}}}{}\n", body.replace(fill, &c));
         }
     }
     out
@@ -1423,6 +1528,35 @@ mod tests {
         assert!(ev.contains("\\move(115,1000,115,929,0,400)"), "{ev}");
         assert!(ev.contains("\\fs89.1"), "{ev}"); // 5.5% of 1080, times 1.5
         assert!(ev.contains("Anton\\N{\\fs55.2}Retro (gaming)"), "{ev}");
+    }
+
+    #[test]
+    fn a_gradient_title_is_coloured_in_bands_that_slide_with_it() {
+        let mut t = Timeline::default();
+        t.append(1, "a", s(0.0), s(10.0), s(10.0)).unwrap();
+        let (_, mut look) = preset("lower").unwrap();
+        look.gradient = Some(([255, 0, 0], [0, 0, 255]));
+        let id = t.add_title(s(2.0), s(3.0), "Gradient", look.clone()).unwrap();
+        let ev = ass_events(&[(s(2.0), t.title(id).unwrap())], (1920, 1080), &|n| (n.to_string(), 1.0));
+        let bands: Vec<&str> = ev.lines().filter(|l| l.starts_with("Dialogue: 2,")).collect();
+        // It slides up for 0.4 s: 12 steps of bands during the slide, one after.
+        let steps = 13;
+        assert_eq!(bands.len(), GRADIENT_BANDS * steps, "{ev}");
+        // Top band reddest, bottom band bluest; no border or box on the bands.
+        assert!(bands[0].contains("\\c&H0D00F2&") && bands[bands.len() - 1].contains("\\c&HF2000D&"), "{ev}");
+        assert!(bands.iter().all(|b| b.contains("\\bord0") && b.contains("\\clip(")), "{ev}");
+        // The steps take turns: the last shows from the end of the slide on.
+        let last = bands[steps - 1];
+        assert!(last.contains("\\alpha&HFF&\\t(400,401,\\alpha&H00&)") && last.matches("\\alpha&HFF&").count() == 1, "{last}");
+        assert!(bands[0].contains("\\t(33,34,\\alpha&HFF&)") && !bands[0].contains("\\alpha&HFF&\\t(0"), "{ev}");
+        // The title underneath keeps its box, its letters in the box's colour.
+        let under = ev.lines().find(|l| l.starts_with("Dialogue: 1,")).unwrap();
+        assert!(under.contains(&format!("\\c{}\\3c{}", colour(look.outline), colour(look.outline))), "{ev}");
+        // Old titles are unchanged.
+        look.gradient = None;
+        let plain = t.add_title(s(6.0), s(1.0), "Plain", look).unwrap();
+        let ev = ass_events(&[(s(6.0), t.title(plain).unwrap())], (1920, 1080), &|n| (n.to_string(), 1.0));
+        assert!(!ev.contains("Dialogue: 2,"), "{ev}");
     }
 
     #[test]

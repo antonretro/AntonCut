@@ -836,11 +836,11 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
 
 /// Stands in for the fill colour in a laid-out galley that [`paint_gradient`]
 /// repaints.
-const GRADIENT_MARK: Color32 = Color32::from_rgb(1, 2, 3);
+pub(crate) const GRADIENT_MARK: Color32 = Color32::from_rgb(1, 2, 3);
 
 /// Draw `galley` at `at` with every glyph vertex of the marker colour
 /// coloured by its height: `top` at `y.0` fading to `bottom` at `y.1`.
-fn paint_gradient(p: &egui::Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>, (top, bottom): (Color32, Color32), (y0, y1): (f32, f32)) {
+pub(crate) fn paint_gradient(p: &egui::Painter, at: Pos2, galley: std::sync::Arc<egui::Galley>, (top, bottom): (Color32, Color32), (y0, y1): (f32, f32)) {
     let [tw, th] = p.ctx().fonts(|f| f.font_image_size());
     let norm = Vec2::new(1.0 / tw.max(1) as f32, 1.0 / th.max(1) as f32);
     let mut mesh = egui::Mesh::with_texture(egui::TextureId::default());

@@ -133,7 +133,14 @@ pub(crate) fn draw_title(p: &egui::Painter, canvas: Rect, text: &str, look: &Tit
                     p.galley_with_override_text_color(pos + *o, seen.clone(), rgb(look.outline, alpha));
                 }
             }
-            p.galley_with_override_text_color(pos, seen.clone(), rgb(look.fill, alpha));
+            if let Some((top, bottom)) = look.gradient {
+                // The same spread over the text block as the export's bands.
+                let (s0, s1) = titles::GRADIENT_SPAN;
+                let marked = p.layout_no_wrap(seen.text().to_string(), font.clone(), crate::captions_ui::GRADIENT_MARK);
+                crate::captions_ui::paint_gradient(&p, pos, marked, (rgb(top, alpha), rgb(bottom, alpha)), (y0 + h * s0, y0 + h * s1));
+            } else {
+                p.galley_with_override_text_color(pos, seen.clone(), rgb(look.fill, alpha));
+            }
             // The spoken word, over the fill in its highlight colour.
             if let (Some(hl), Some(k)) = (look.highlight, spoken) {
                 let mut x_at = 0usize;
@@ -893,6 +900,20 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
         }
         ui.checkbox(&mut look.shadow, "Shadow");
     });
+    if look.card.is_none() {
+        crate::theme::prop_row(ui, "Gradient", true, |ui| {
+            let mut on = look.gradient.is_some();
+            if ui.checkbox(&mut on, "").on_hover_text("Colour the letters from top to bottom instead of one colour").changed() {
+                // Starts from the text colour, fading to a darker shade of it.
+                look.gradient = on.then(|| (look.fill, look.fill.map(|c| (c as f32 * 0.55) as u8)));
+            }
+            if let Some((top, bottom)) = &mut look.gradient {
+                ui.color_edit_button_srgb(top).on_hover_text("Top colour");
+                ui.label("to");
+                ui.color_edit_button_srgb(bottom).on_hover_text("Bottom colour");
+            }
+        });
+    }
     if let Some(card) = &mut look.card {
         crate::theme::prop_row(ui, "Badge", true, |ui| {
             ui.add(egui::TextEdit::singleline(&mut card.badge).desired_width(58.0).hint_text("#10 / HM"));

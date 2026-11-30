@@ -135,6 +135,12 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("fu-inverse-flash", "Inverse Flash", "Resolve"),
     ("fu-glitch-flash", "Glitch Cut", "Whip & Flash"),
     ("fu-wobble-wipe", "Wobble Wipe", "Whip & Flash"),
+    // Halftone dots in a checker grid that grow over the picture.
+    ("fu-dots-left", "Dots Left", "Dots"),
+    ("fu-dots-right", "Dots Right", "Dots"),
+    ("fu-dots-up", "Dots Up", "Dots"),
+    ("fu-dots-down", "Dots Down", "Dots"),
+    ("fu-dots-out", "Dots Out", "Dots"),
 ];
 
 /// The transitions shown first, from what Anthony used most in Resolve.

@@ -241,6 +241,10 @@ enum Look {
     CameraFlash,
     GlitchCut,
     WobbleWipe,
+    /// Halftone dots in a checker grid grow over the old picture, sweeping
+    /// the way of `Dir` (or out from the middle for `None`), showing the new
+    /// picture inside them until they join up and cover it all.
+    Dots(Option<Dir>),
 }
 
 /// (id, Resolve's template name, look). Ids start with `fu-`.
@@ -272,6 +276,11 @@ const LOOKS: &[(&str, &str, Look)] = &[
     ("fu-inverse-flash", "Inverse Flash", Look::InverseFlash),
     ("fu-glitch-flash", "Glitch Cut", Look::GlitchCut),
     ("fu-wobble-wipe", "Wobble Wipe", Look::WobbleWipe),
+    ("fu-dots-left", "Dots Left", Look::Dots(Some(Dir::Left))),
+    ("fu-dots-right", "Dots Right", Look::Dots(Some(Dir::Right))),
+    ("fu-dots-up", "Dots Up", Look::Dots(Some(Dir::Up))),
+    ("fu-dots-down", "Dots Down", Look::Dots(Some(Dir::Down))),
+    ("fu-dots-out", "Dots Out", Look::Dots(None)),
 ];
 
 /// (id, name shown) of every transition in this module, for the picker.
@@ -523,6 +532,41 @@ pub fn graph(kind: &str, a: &str, b: &str, size: (u32, u32), fps: (u32, u32), se
             m.push_str(&format!("[{a}][{b}][{mask}]maskedmerge"));
             m
         }
+        Look::Dots(dir) => {
+            // The mask is worked out at a quarter of the size (the per-pixel
+            // expression is the slow part) and scaled up smoothly, which also
+            // softens the dots' edges.
+            let (mw, mh) = ((w / 4).max(16), (h / 4).max(16));
+            // Dot spacing: about 18 across the shorter side.
+            let cell = (mw.min(mh) as f64 / 18.0).max(3.0);
+            // How far along the sweep each dot starts, as a share of the
+            // transition: dots further on start later, all done by the end.
+            let spread = 0.6;
+            let p = x.timed(&Curve::ease(Ease::Sine), "T", ("st(5,", ")"));
+            // Registers: 1 row, 2 row's half-cell shift (the checker),
+            // 3 and 4 the dot's centre, 6 where it sits along the sweep,
+            // 7 how grown it is.
+            let along = match dir {
+                Some(Dir::Left) => "1-ld(3)/W".to_string(),
+                Some(Dir::Right) => "ld(3)/W".to_string(),
+                Some(Dir::Up) => "1-ld(4)/H".to_string(),
+                Some(Dir::Down) => "ld(4)/H".to_string(),
+                None => "hypot(ld(3)-W/2,ld(4)-H/2)/hypot(W/2,H/2)".to_string(),
+            };
+            let c = format!("{cell:.3}");
+            let expr = format!(
+                "{p};st(1,floor(Y/{c}));st(2,mod(ld(1),2)*{c}/2);st(3,(floor((X-ld(2))/{c})+0.5)*{c}+ld(2));st(4,(ld(1)+0.5)*{c});\
+                 st(6,{along});st(7,clip((ld(5)*(1+{spread})-ld(6))/{spread},0,1));if(lt(hypot(X-ld(3),Y-ld(4)),ld(7)*0.72*{c}),255,0)"
+            );
+            let mask = x.l("dm");
+            format!(
+                "color=c=black:s={mw}x{mh}:r={}/{}:d={:.6},format=gray,geq=lum='{expr}',scale={w}:{h}:flags=bicubic,format=gbrap[{mask}];\
+                 [{a}][{b}][{mask}]maskedmerge",
+                x.fps.0,
+                x.fps.1,
+                x.secs + 2.0,
+            )
+        }
     })
 }
 
@@ -532,6 +576,16 @@ mod tests {
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn dot_transitions_build_a_small_checker_mask_for_every_direction() {
+        for kind in ["fu-dots-left", "fu-dots-right", "fu-dots-up", "fu-dots-down", "fu-dots-out"] {
+            assert!(crate::transitions::is_kind(kind) && is_fusion(kind), "{kind}");
+            let g = graph(kind, "a", "b", (1080, 1920), (30, 1), 1.0).unwrap();
+            // Worked out at a quarter size, rows shifted by half a dot, then mixed.
+            assert!(g.contains("s=270x480") && g.contains("mod(ld(1),2)") && g.ends_with("[a][b][a_dm]maskedmerge"), "{g}");
+        }
     }
 
     #[test]
