@@ -296,6 +296,14 @@ impl App {
             if ui.checkbox(&mut self.show_timeline, "Timeline").clicked() {
                 ui.close_menu();
             }
+            if ui
+                .checkbox(&mut self.x.settings.wide_timeline, "Full-width timeline")
+                .on_hover_text("The timeline runs the whole width of the window, and the Media Pool and Inspector stop above it. Off: they run down the sides and the timeline sits between them")
+                .clicked()
+            {
+                self.x.settings.save();
+                ui.close_menu();
+            }
             if ui.checkbox(&mut self.s.show, "Sections Panel").clicked() {
                 ui.close_menu();
             }

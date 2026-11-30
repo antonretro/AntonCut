@@ -2635,6 +2635,21 @@ impl App {
         let flat = |fill: Color32| egui::Frame::new().fill(fill);
         match self.page {
             Page::Edit => {
+                // Full-width timeline: laid out before the side panels, so it
+                // takes the whole bottom and they stop above it.
+                let wide = self.x.settings.wide_timeline && !self.viewer_fullscreen && self.show_timeline && !crate::second_screen::is_on(ctx);
+                if wide {
+                    let timeline = egui::TopBottomPanel::bottom("timeline")
+                        .frame(flat(BG0))
+                        .resizable(true)
+                        .default_height(300.0)
+                        .min_height(220.0)
+                        .show(ctx, |ui| {
+                            let _s = perf::span("timeline");
+                            self.timeline(ui)
+                        });
+                    self.h.areas.insert("timeline", timeline.response.rect);
+                }
                 if !self.viewer_fullscreen && self.show_pool {
                     let pool = egui::SidePanel::left("pool")
                         .frame(flat(BG1))
@@ -2702,7 +2717,7 @@ impl App {
                     });
                     self.h.areas.insert("timeline", timeline.response.rect);
                 } else {
-                    if !self.viewer_fullscreen && self.show_timeline {
+                    if !wide && !self.viewer_fullscreen && self.show_timeline {
                         let timeline = egui::TopBottomPanel::bottom("timeline")
                             .frame(flat(BG0))
                             .resizable(true)

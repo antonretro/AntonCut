@@ -97,6 +97,10 @@ pub struct Settings {
     /// seconds (None = the Anton default, 1.5 s). Each project can still
     /// change its own in the Captions tab.
     pub caption_hold: Option<f64>,
+    /// Edit page layout: the timeline runs the whole width of the window,
+    /// with the Media Pool and Inspector stopping above it. Off: the side
+    /// panels run full height and the timeline sits between them.
+    pub wide_timeline: bool,
 }
 
 fn home(var: &str) -> Option<PathBuf> {
