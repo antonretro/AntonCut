@@ -702,9 +702,23 @@ impl App {
         }
         self.clip_speed_and_duration_section(ui, id, len, scope);
         ui.add_space(6.0);
-        if ui.button("Auto-frame").on_hover_text("Follow the lit phone or 3DS screen with slow, gentle position keyframes (zooms in a little if there is no room to move). Undo puts it back.").clicked() {
-            self.auto_frame_clips(id, ui.ctx());
-        }
+        let size_id = egui::Id::new("auto_frame_size");
+        let mut size: crate::footage_fix::DeviceSize = ui.ctx().data_mut(|d| *d.get_temp_mut_or_default(size_id));
+        ui.horizontal(|ui| {
+            if ui.button("Auto-frame").on_hover_text("Follow the phone, 3DS or Switch with slow, gentle position keyframes so it stays in the middle. Undo puts it back.").clicked() {
+                self.auto_frame_clips(id, ui.ctx(), size);
+            }
+            egui::ComboBox::from_id_salt("auto_frame_size_pick")
+                .selected_text(format!("Device size: {}", size.label()))
+                .show_ui(ui, |ui| {
+                    for s in crate::footage_fix::DeviceSize::ALL {
+                        ui.selectable_value(&mut size, s, s.label());
+                    }
+                })
+                .response
+                .on_hover_text("How big the device ends up in the frame. Small, Medium and Large zoom so it fills about half, 56% or two thirds of the height; on a 9:16 video it never goes under the Shorts buttons on the right. Keep zoom leaves the zoom alone.");
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(size_id, size));
         if ui.add_enabled(!m.is_identity(), egui::Button::new("Reset motion")).on_hover_text("Put every part of the clip's motion back").clicked() {
             m = Motion::default();
         }

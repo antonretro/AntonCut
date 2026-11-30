@@ -288,13 +288,16 @@ pub fn key_times(clip_len: f64) -> Vec<f64> {
 /// between samples). Keeps the old motion's other properties; replaces its
 /// keys with eased position keys. `frame_fit` is the picture fitted to the
 /// frame, as shares of the frame at scale 1.
-pub fn build_motion(old: &Motion, smoothed: &[[f32; 2]], dt: f64, clip_len: f64, frame_fit: [f32; 2], strength: f32) -> Motion {
-    let bump = old.keys.iter().map(|k| &k.value).chain([&old.base]).all(|t| t.scale <= 1.0001);
+pub fn build_motion(old: &Motion, smoothed: &[[f32; 2]], dt: f64, clip_len: f64, frame_fit: [f32; 2], strength: f32, zoom: Option<f32>) -> Motion {
+    let bump = zoom.is_none() && old.keys.iter().map(|k| &k.value).chain([&old.base]).all(|t| t.scale <= 1.0001);
     let mut keys = Vec::new();
     for t in key_times(clip_len) {
         let mut v: Transform = old.at(t);
         if bump {
             v.scale = ROOM_SCALE;
+        }
+        if let Some(z) = zoom {
+            v.scale = z;
         }
         let pic = [frame_fit[0] * v.scale, frame_fit[1] * v.scale * v.stretch];
         v.pos = frame_position(path_at(smoothed, dt, t), pic, strength);
@@ -303,11 +306,58 @@ pub fn build_motion(old: &Motion, smoothed: &[[f32; 2]], dt: f64, clip_len: f64,
     Motion { base: keys.first().map_or(old.base, |k| k.value), keys }
 }
 
+/// How big the device should end up in the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeviceSize {
+    /// Leave the clip's zoom as it is (1.15 if it has none, for room).
+    #[default]
+    Keep,
+    Small,
+    Medium,
+    Large,
+}
+
+impl DeviceSize {
+    pub const ALL: [DeviceSize; 4] = [DeviceSize::Keep, DeviceSize::Small, DeviceSize::Medium, DeviceSize::Large];
+    pub fn label(self) -> &'static str {
+        match self {
+            DeviceSize::Keep => "Keep zoom",
+            DeviceSize::Small => "Small",
+            DeviceSize::Medium => "Medium",
+            DeviceSize::Large => "Large",
+        }
+    }
+    /// Share of the frame's height the device fills.
+    pub fn fill(self) -> Option<f32> {
+        match self {
+            DeviceSize::Keep => None,
+            DeviceSize::Small => Some(0.45),
+            DeviceSize::Medium => Some(0.56),
+            DeviceSize::Large => Some(0.66),
+        }
+    }
+    pub fn parse(s: &str) -> Option<DeviceSize> {
+        DeviceSize::ALL.into_iter().find(|d| d.label().eq_ignore_ascii_case(s) || (s.eq_ignore_ascii_case("keep") && *d == DeviceSize::Keep))
+    }
+}
+
+/// The zoom that makes a device `dev` (width, height as shares of the
+/// picture) fill `fill` of the frame's height. On a tall (9:16) frame it is
+/// also kept narrow enough to stay clear of the Shorts / Reels / TikTok
+/// buttons down the right side; never below 1 (no edges show).
+pub fn zoom_for(dev: [f32; 2], frame_fit: [f32; 2], fill: f32, tall: bool) -> f32 {
+    let by_height = fill / (dev[1] * frame_fit[1]).max(0.01);
+    let max_width = if tall { 0.70 } else { 0.90 };
+    let by_width = max_width / (dev[0] * frame_fit[0]).max(0.01);
+    by_height.min(by_width).clamp(1.0, 3.0)
+}
+
 /// Analyse one clip and return its new motion.
-pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32) -> Result<Motion, String> {
+pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32, size: DeviceSize) -> Result<Motion, String> {
     let src = source_of(project, id)?;
     let frames = sample_frames(&src.path, src.start, src.len, FPS, (src.len * FPS).ceil() as usize + 2)?;
-    let raw: Vec<Option<[f32; 2]>> = frames.iter().map(|f| find_device(f, SIDE)).collect();
+    let boxes: Vec<Option<[f32; 4]>> = frames.iter().map(|f| device_box(f, SIDE)).collect();
+    let raw: Vec<Option<[f32; 2]>> = boxes.iter().map(|b| b.map(|b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])).collect();
     if raw.iter().all(|v| v.is_none()) {
         return Err(format!("could not find a lit phone or 3DS screen in clip {id}"));
     }
@@ -319,8 +369,16 @@ pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32) -> Result
     let f = project.format();
     let fit = retrocut_playback::decode::fit_inside(src.size.0, src.size.1, (f.width, f.height));
     let frame_fit = [fit.0 as f32 / f.width.max(1) as f32, fit.1 as f32 / f.height.max(1) as f32];
+    let zoom = size.fill().map(|fill| {
+        let median = |k: usize| {
+            let mut v: Vec<f32> = boxes.iter().flatten().map(|b| b[k + 2] - b[k]).collect();
+            v.sort_by(f32::total_cmp);
+            v[v.len() / 2]
+        };
+        zoom_for([median(0), median(1)], frame_fit, fill, f.height > f.width)
+    });
     let old = project.timeline.motion(id).cloned().unwrap_or_default();
-    Ok(build_motion(&old, &path, dt, src.clip_len, frame_fit, strength))
+    Ok(build_motion(&old, &path, dt, src.clip_len, frame_fit, strength, zoom))
 }
 
 /// Average colour (0..1) of the desk: every pixel that is not a very bright
@@ -402,10 +460,10 @@ impl App {
     }
 
     /// The Motion panel's Auto-frame button.
-    pub(crate) fn auto_frame_clips(&mut self, id: ClipId, ctx: &egui::Context) {
+    pub(crate) fn auto_frame_clips(&mut self, id: ClipId, ctx: &egui::Context, size: DeviceSize) {
         let mut new = Vec::new();
         for cid in self.footage_batch(id) {
-            match auto_frame_motion(&self.project, cid, 0.6) {
+            match auto_frame_motion(&self.project, cid, 0.6, size) {
                 Ok(m) => new.push((cid, m)),
                 Err(e) => {
                     self.status = format!("Auto-frame: {e}");
@@ -524,6 +582,23 @@ mod tests {
     }
 
     #[test]
+    fn device_size_zooms_to_fill_but_stays_clear_of_the_shorts_buttons() {
+        // A phone 30% wide and 50% tall of a 9:16 picture that fills the frame.
+        let z = zoom_for([0.30, 0.50], [1.0, 1.0], DeviceSize::Medium.fill().unwrap(), true);
+        assert!((0.50 * z - 0.56).abs() < 0.01, "{z}");
+        // Large wants 0.66 tall (zoom 1.32) but the width cap (0.70) allows only 2.33: height wins.
+        let z = zoom_for([0.30, 0.50], [1.0, 1.0], 0.66, true);
+        assert!((z - 1.32).abs() < 0.01, "{z}");
+        // A wide device (3DS open, 60% wide): the width cap wins on 9:16.
+        let z = zoom_for([0.60, 0.40], [1.0, 1.0], 0.66, true);
+        assert!(0.60 * z <= 0.7001, "{z}");
+        // Never below 1, so no edges show.
+        assert_eq!(zoom_for([0.9, 0.9], [1.0, 1.0], 0.45, true), 1.0);
+        assert_eq!(DeviceSize::parse("large"), Some(DeviceSize::Large));
+        assert_eq!(DeviceSize::parse("keep"), Some(DeviceSize::Keep));
+    }
+
+    #[test]
     fn gaps_are_filled_from_the_neighbours() {
         let p = fill_gaps(&[None, Some([0.2, 0.2]), None, Some([0.4, 0.6]), None]);
         assert_eq!(p[0], [0.2, 0.2]);
@@ -565,14 +640,14 @@ mod tests {
         assert!(times.first() == Some(&0.0) && (times.last().unwrap() - 10.0).abs() < 1e-9);
         assert!(times.windows(2).all(|w| w[1] - w[0] <= KEY_GAP + 1e-9));
         let path = vec![[0.6, 0.5]; 41];
-        let m = build_motion(&Motion::default(), &path, 0.25, 10.0, [1.0, 1.0], 1.0);
+        let m = build_motion(&Motion::default(), &path, 0.25, 10.0, [1.0, 1.0], 1.0, None);
         assert_eq!(m.keys.len(), times.len());
         assert!(m.keys.iter().all(|k| k.value.scale == ROOM_SCALE && k.ease == Ease::EaseInOut));
         assert!(m.keys.iter().all(|k| k.value.pos[0].abs() <= 0.075 + 1e-6));
         // a clip already zoomed keeps its zoom
         let mut zoomed = Motion::default();
         zoomed.base.scale = 1.5;
-        assert!(build_motion(&zoomed, &path, 0.25, 4.0, [1.0, 1.0], 1.0).keys.iter().all(|k| k.value.scale == 1.5));
+        assert!(build_motion(&zoomed, &path, 0.25, 4.0, [1.0, 1.0], 1.0, None).keys.iter().all(|k| k.value.scale == 1.5));
     }
 
     #[test]
