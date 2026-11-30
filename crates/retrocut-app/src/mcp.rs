@@ -1756,10 +1756,7 @@ impl Server {
                     Some(s) => crate::footage_fix::DeviceSize::parse(s).ok_or(format!("size must be keep, small, medium or large, not {s}"))?,
                     None => crate::footage_fix::DeviceSize::Keep,
                 };
-                let mut new = Vec::new();
-                for &cid in &ids {
-                    new.push((cid, crate::footage_fix::auto_frame_motion(&self.project, cid, strength, size)?));
-                }
+                let new = crate::footage_fix::auto_frame_many(&self.project, &ids, strength, size)?;
                 self.edit(|t| {
                     for (cid, m) in new {
                         *t.motion_mut(cid).ok_or(retrocut_core::EditError::NoSuchClip(cid))? = m;

@@ -352,8 +352,19 @@ pub fn zoom_for(dev: [f32; 2], frame_fit: [f32; 2], fill: f32, tall: bool) -> f3
     by_height.min(by_width).clamp(1.0, 3.0)
 }
 
-/// Analyse one clip and return its new motion.
-pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32, size: DeviceSize) -> Result<Motion, String> {
+/// One clip looked at: the smoothed device path and its typical size.
+struct Analysed {
+    id: ClipId,
+    path: Vec<[f32; 2]>,
+    dt: f64,
+    clip_len: f64,
+    frame_fit: [f32; 2],
+    tall: bool,
+    /// Median device width and height, shares of the picture.
+    dev: [f32; 2],
+}
+
+fn analyse(project: &Project, id: ClipId) -> Result<Analysed, String> {
     let src = source_of(project, id)?;
     let frames = sample_frames(&src.path, src.start, src.len, FPS, (src.len * FPS).ceil() as usize + 2)?;
     let boxes: Vec<Option<[f32; 4]>> = frames.iter().map(|f| device_box(f, SIDE)).collect();
@@ -365,20 +376,79 @@ pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32, size: Dev
     if src.speed < 0.0 {
         path.reverse();
     }
-    let dt = 1.0 / FPS / src.speed.abs().max(0.01);
     let f = project.format();
     let fit = retrocut_playback::decode::fit_inside(src.size.0, src.size.1, (f.width, f.height));
-    let frame_fit = [fit.0 as f32 / f.width.max(1) as f32, fit.1 as f32 / f.height.max(1) as f32];
-    let zoom = size.fill().map(|fill| {
-        let median = |k: usize| {
-            let mut v: Vec<f32> = boxes.iter().flatten().map(|b| b[k + 2] - b[k]).collect();
-            v.sort_by(f32::total_cmp);
-            v[v.len() / 2]
-        };
-        zoom_for([median(0), median(1)], frame_fit, fill, f.height > f.width)
-    });
-    let old = project.timeline.motion(id).cloned().unwrap_or_default();
-    Ok(build_motion(&old, &path, dt, src.clip_len, frame_fit, strength, zoom))
+    let median = |k: usize| {
+        let mut v: Vec<f32> = boxes.iter().flatten().map(|b| b[k + 2] - b[k]).collect();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    Ok(Analysed {
+        id,
+        path,
+        dt: 1.0 / FPS / src.speed.abs().max(0.01),
+        clip_len: src.clip_len,
+        frame_fit: [fit.0 as f32 / f.width.max(1) as f32, fit.1 as f32 / f.height.max(1) as f32],
+        tall: f.height > f.width,
+        dev: [median(0), median(1)],
+    })
+}
+
+/// Clips framed together are usually the same device filmed the same way,
+/// so a clip whose measured size is far from the others' was misread (a
+/// half-black screen measures short; the desk joining in measures wide).
+/// Such a reading is swapped for the typical size, and the centre on that
+/// axis is not followed (it is off too). Returns which axes were swapped.
+pub fn even_out_sizes(devs: &mut [[f32; 2]]) -> Vec<[bool; 2]> {
+    let n = devs.len();
+    if n < 3 {
+        return vec![[false; 2]; n];
+    }
+    let typical = |k: usize| {
+        let mut v: Vec<f32> = devs.iter().map(|d| d[k]).collect();
+        v.sort_by(f32::total_cmp);
+        v[n / 2]
+    };
+    let t = [typical(0), typical(1)];
+    devs.iter_mut()
+        .map(|d| {
+            let mut odd = [false; 2];
+            for k in 0..2 {
+                if d[k] < t[k] * 0.75 || d[k] > t[k] * 1.33 {
+                    d[k] = t[k];
+                    odd[k] = true;
+                }
+            }
+            odd
+        })
+        .collect()
+}
+
+/// Analyse the clips and return the new motion for each. With several
+/// clips, odd size readings are evened out (see [`even_out_sizes`]).
+pub fn auto_frame_many(project: &Project, ids: &[ClipId], strength: f32, size: DeviceSize) -> Result<Vec<(ClipId, Motion)>, String> {
+    let mut all = ids.iter().map(|&id| analyse(project, id)).collect::<Result<Vec<_>, _>>()?;
+    let mut devs: Vec<[f32; 2]> = all.iter().map(|a| a.dev).collect();
+    let odd = even_out_sizes(&mut devs);
+    Ok(all
+        .iter_mut()
+        .zip(devs.iter().zip(&odd))
+        .map(|(a, (dev, odd))| {
+            for (k, &o) in odd.iter().enumerate() {
+                if o {
+                    a.path.iter_mut().for_each(|p| p[k] = 0.5);
+                }
+            }
+            let zoom = size.fill().map(|fill| zoom_for(*dev, a.frame_fit, fill, a.tall));
+            let old = project.timeline.motion(a.id).cloned().unwrap_or_default();
+            (a.id, build_motion(&old, &a.path, a.dt, a.clip_len, a.frame_fit, strength, zoom))
+        })
+        .collect())
+}
+
+/// Analyse one clip and return its new motion.
+pub fn auto_frame_motion(project: &Project, id: ClipId, strength: f32, size: DeviceSize) -> Result<Motion, String> {
+    Ok(auto_frame_many(project, &[id], strength, size)?.remove(0).1)
 }
 
 /// Average colour (0..1) of the desk: every pixel that is not a very bright
@@ -461,16 +531,13 @@ impl App {
 
     /// The Motion panel's Auto-frame button.
     pub(crate) fn auto_frame_clips(&mut self, id: ClipId, ctx: &egui::Context, size: DeviceSize) {
-        let mut new = Vec::new();
-        for cid in self.footage_batch(id) {
-            match auto_frame_motion(&self.project, cid, 0.6, size) {
-                Ok(m) => new.push((cid, m)),
-                Err(e) => {
-                    self.status = format!("Auto-frame: {e}");
-                    return;
-                }
+        let new = match auto_frame_many(&self.project, &self.footage_batch(id), 0.6, size) {
+            Ok(new) => new,
+            Err(e) => {
+                self.status = format!("Auto-frame: {e}");
+                return;
             }
-        }
+        };
         let n = new.len();
         self.edit("Auto-framed the footage", |t| {
             for (cid, m) in new {
@@ -596,6 +663,22 @@ mod tests {
         assert_eq!(zoom_for([0.9, 0.9], [1.0, 1.0], 0.45, true), 1.0);
         assert_eq!(DeviceSize::parse("large"), Some(DeviceSize::Large));
         assert_eq!(DeviceSize::parse("keep"), Some(DeviceSize::Keep));
+    }
+
+    #[test]
+    fn an_odd_size_reading_among_several_clips_is_evened_out() {
+        // Five clips of the same phone; one half-black screen measured short,
+        // one with the desk joined in measured wide.
+        let mut d = vec![[0.36, 0.44], [0.38, 0.45], [0.35, 0.16], [0.50, 0.41], [0.36, 0.44]];
+        let odd = even_out_sizes(&mut d);
+        assert_eq!(odd[2], [false, true]);
+        assert_eq!(odd[3], [true, false]);
+        assert!(odd[0] == [false, false] && odd[1] == [false, false]);
+        assert_eq!(d[2][1], 0.44);
+        assert_eq!(d[3][0], 0.36);
+        // Two clips: nothing to compare against, left alone.
+        let mut two = vec![[0.3, 0.2], [0.3, 0.5]];
+        assert_eq!(even_out_sizes(&mut two), vec![[false; 2]; 2]);
     }
 
     #[test]
