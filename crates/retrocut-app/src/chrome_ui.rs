@@ -21,7 +21,7 @@ impl App {
                 self.file_menu(ui, ctx);
                 self.timeline_menu_bar(ui);
                 self.help_menu(ui);
-                if ui.button("📘 Documentation").on_hover_text("How to use AntonCut: guides for every part of the editor (F1)").clicked() {
+                if ui.button(Icon::Docs.label("Documentation")).on_hover_text("How to use AntonCut: guides for every part of the editor (F1)").clicked() {
                     self.learn.open = true;
                 }
                 let (search, _) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::hover());
@@ -32,9 +32,9 @@ impl App {
                 let rec = self.cap.session.is_some();
                 let label = if rec {
                     let secs = self.cap.started.map(|s| s.elapsed().as_secs()).unwrap_or(0);
-                    format!("■ Stop ({:02}:{:02})", secs / 60, secs % 60)
+                    Icon::Stop.label(&format!("Stop ({:02}:{:02})", secs / 60, secs % 60))
                 } else {
-                    "● Record (F9)".to_string()
+                    Icon::Record.label("Record (F9)")
                 };
                 let btn = egui::Button::new(
                     egui::RichText::new(label)
@@ -180,7 +180,7 @@ impl App {
             if home_resp.hovered() || home_on {
                 p.rect_filled(home, 4.0, if home_on { accent().linear_multiply(0.18) } else { theme::HOVER });
             }
-            paint_icon(&p, Icon::Home, Rect::from_center_size(home.center(), Vec2::splat(16.0)), if home_on { accent() } else { TEXT });
+            anton_ui::icons::paint(&p, Icon::Home, Rect::from_center_size(home.center(), Vec2::splat(18.0)), if home_on { accent() } else { TEXT }, home_on);
             if home_resp.on_hover_text("Home: your projects").clicked() {
                 self.page = Page::Home;
             }
@@ -222,8 +222,8 @@ impl App {
                 let base_col = DIM.lerp_to_gamma(TEXT, hover_t);
                 let colour = base_col.lerp_to_gamma(Color32::WHITE, active_t);
                 let icon_col = base_col.lerp_to_gamma(accent(), active_t);
-                let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(14.0));
-                paint_icon(&p, space.icon(), icon, icon_col);
+                let icon = Rect::from_center_size(rect.center() - Vec2::new(0.0, 7.0), Vec2::splat(16.0));
+                anton_ui::icons::paint(&p, space.icon(), icon, icon_col, on);
                 p.text(rect.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, space.name(), FontId::proportional(11.0), colour);
                 if resp.clicked() && !on {
                     let last = ctx.data(|d| d.get_temp::<Page>(egui::Id::new(("space-last", space.name()))));

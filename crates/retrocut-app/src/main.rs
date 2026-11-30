@@ -160,11 +160,11 @@ impl Page {
     fn icon(self) -> Icon {
         match self {
             Page::Home => Icon::Home,
-            Page::Calendar => Icon::Group,
-            Page::Ideas => Icon::Group,
+            Page::Calendar => Icon::Calendar,
+            Page::Ideas => Icon::Ideas,
             Page::Library => Icon::Pool,
             Page::Cutting => Icon::Blade,
-            Page::Script => Icon::Wave,
+            Page::Script => Icon::Script,
             Page::Edit => Icon::Edit,
             Page::Look => Icon::Look,
             Page::Motion => Icon::Motion,
@@ -205,7 +205,7 @@ impl Space {
 
     fn icon(self) -> Icon {
         match self {
-            Space::Plan => Icon::Group,
+            Space::Plan => Icon::Calendar,
             Space::Media => Icon::Pool,
             Space::Edit => Icon::Edit,
             Space::Color => Icon::Look,
@@ -2939,201 +2939,12 @@ fn strip(ui: &mut egui::Ui, height: f32, fill: Color32) -> Rect {
     rect
 }
 
-/// AntonCut's own icons, drawn from simple shapes so they stay sharp at any
-/// size and need no image files.
-#[derive(Clone, Copy)]
-enum Icon {
-    Pool,
-    Play,
-    Pause,
-    ToStart,
-    ToEnd,
-    Blade,
-    Trash,
-    Left,
-    Right,
-    Undo,
-    Redo,
-    Append,
-    Connect,
-    Import,
-    Minus,
-    Plus,
-    Edit,
-    Look,
-    Motion,
-    Sound,
-    Captions,
-    Ship,
-    Film,
-    Wave,
-    Picture,
-    Link,
-    Group,
-    Transition,
-    Home,
-    Check,
-    Search,
-}
+/// AntonCut's icons are Phosphor, named in one place: `anton_ui::icons`.
+use anton_ui::icons::Icon;
 
+/// An icon in outline weight, for places that are never "on".
 fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
-    let s = Stroke::new(1.5_f32, c);
-    let at = |x: f32, y: f32| Pos2::new(r.left() + r.width() * x, r.top() + r.height() * y);
-    let line = |a: (f32, f32), b: (f32, f32)| {
-        p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
-    };
-    let poly = |pts: &[(f32, f32)]| {
-        p.add(egui::Shape::convex_polygon(pts.iter().map(|q| at(q.0, q.1)).collect(), c, Stroke::NONE));
-    };
-    let fill = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.0, c);
-    };
-    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
-        p.rect_stroke(Rect::from_min_max(at(x0, y0), at(x1, y1)), 1.5, s, StrokeKind::Inside);
-    };
-    // A curved arrow; `flip` mirrors it for redo.
-    let curve = |flip: bool| {
-        let fx = |x: f32| if flip { 1.0 - x } else { x };
-        let pts: Vec<Pos2> = (0..=10)
-            .map(|i| {
-                let a = std::f32::consts::PI * (1.0 - i as f32 / 10.0 * 1.2);
-                at(fx(0.55 + 0.36 * a.cos()), 0.62 - 0.36 * a.sin())
-            })
-            .collect();
-        p.add(egui::Shape::line(pts, s));
-        poly(&[(fx(0.0), 0.36), (fx(0.42), 0.44), (fx(0.14), 0.8)]);
-    };
-    match icon {
-        Icon::Pool => {
-            fill(0.04, 0.04, 0.44, 0.44);
-            fill(0.56, 0.04, 0.96, 0.44);
-            fill(0.04, 0.56, 0.44, 0.96);
-            fill(0.56, 0.56, 0.96, 0.96);
-        }
-        Icon::Play => poly(&[(0.2, 0.06), (0.92, 0.5), (0.2, 0.94)]),
-        Icon::Pause => {
-            fill(0.16, 0.08, 0.42, 0.92);
-            fill(0.58, 0.08, 0.84, 0.92);
-        }
-        Icon::ToStart => {
-            fill(0.06, 0.12, 0.2, 0.88);
-            poly(&[(0.94, 0.12), (0.28, 0.5), (0.94, 0.88)]);
-        }
-        Icon::ToEnd => {
-            fill(0.8, 0.12, 0.94, 0.88);
-            poly(&[(0.06, 0.12), (0.72, 0.5), (0.06, 0.88)]);
-        }
-        Icon::Blade => {
-            line((0.5, 0.0), (0.5, 1.0));
-            poly(&[(0.02, 0.28), (0.36, 0.5), (0.02, 0.72)]);
-            poly(&[(0.98, 0.28), (0.64, 0.5), (0.98, 0.72)]);
-        }
-        Icon::Trash => {
-            frame(0.2, 0.3, 0.8, 1.0);
-            line((0.08, 0.2), (0.92, 0.2));
-            line((0.36, 0.05), (0.64, 0.05));
-        }
-        Icon::Left => poly(&[(0.76, 0.1), (0.2, 0.5), (0.76, 0.9)]),
-        Icon::Right => poly(&[(0.24, 0.1), (0.8, 0.5), (0.24, 0.9)]),
-        Icon::Undo => curve(false),
-        Icon::Redo => curve(true),
-        Icon::Append => {
-            fill(0.02, 0.3, 0.52, 0.7);
-            line((0.78, 0.28), (0.78, 0.72));
-            line((0.58, 0.5), (0.98, 0.5));
-        }
-        Icon::Connect => {
-            fill(0.02, 0.62, 0.98, 0.94);
-            fill(0.28, 0.08, 0.78, 0.38);
-            line((0.32, 0.38), (0.32, 0.62));
-        }
-        Icon::Import => {
-            line((0.5, 0.04), (0.5, 0.5));
-            poly(&[(0.24, 0.38), (0.76, 0.38), (0.5, 0.72)]);
-            line((0.08, 0.94), (0.92, 0.94));
-        }
-        Icon::Minus => line((0.15, 0.5), (0.85, 0.5)),
-        Icon::Plus => {
-            line((0.15, 0.5), (0.85, 0.5));
-            line((0.5, 0.15), (0.5, 0.85));
-        }
-        Icon::Edit => {
-            fill(0.04, 0.1, 0.7, 0.32);
-            fill(0.3, 0.4, 0.96, 0.62);
-            fill(0.04, 0.7, 0.5, 0.92);
-        }
-        Icon::Look => {
-            p.circle_stroke(r.center(), r.width() * 0.44, s);
-            p.circle_filled(r.center(), r.width() * 0.16, c);
-        }
-        Icon::Motion => poly(&[(0.5, 0.02), (0.98, 0.5), (0.5, 0.98), (0.02, 0.5)]),
-        Icon::Sound => {
-            fill(0.06, 0.42, 0.24, 0.94);
-            fill(0.31, 0.08, 0.49, 0.94);
-            fill(0.56, 0.3, 0.74, 0.94);
-            fill(0.81, 0.58, 0.98, 0.94);
-        }
-        Icon::Captions => {
-            frame(0.0, 0.14, 1.0, 0.86);
-            line((0.2, 0.42), (0.8, 0.42));
-            line((0.2, 0.62), (0.58, 0.62));
-        }
-        Icon::Ship => {
-            line((0.5, 0.66), (0.5, 0.2));
-            poly(&[(0.24, 0.34), (0.76, 0.34), (0.5, 0.0)]);
-            line((0.08, 0.94), (0.92, 0.94));
-        }
-        Icon::Film => {
-            frame(0.02, 0.14, 0.98, 0.86);
-            poly(&[(0.38, 0.32), (0.7, 0.5), (0.38, 0.68)]);
-        }
-        Icon::Wave => {
-            for (i, h) in [0.3, 0.7, 1.0, 0.5, 0.85, 0.4, 0.2].into_iter().enumerate() {
-                let x = 0.04 + i as f32 * 0.14;
-                fill(x, 0.5 - h * 0.45, x + 0.08, 0.5 + h * 0.45);
-            }
-        }
-        Icon::Link => {
-            // Two chain links.
-            p.rect_stroke(Rect::from_min_max(at(0.0, 0.25), at(0.6, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
-            p.rect_stroke(Rect::from_min_max(at(0.4, 0.25), at(1.0, 0.75)), r.height() * 0.25, s, StrokeKind::Inside);
-        }
-        Icon::Home => {
-            poly(&[(0.5, 0.02), (0.98, 0.46), (0.02, 0.46)]);
-            fill(0.16, 0.46, 0.84, 0.98);
-        }
-        Icon::Transition => {
-            // Two clips meeting under a crossing.
-            fill(0.0, 0.3, 0.4, 0.7);
-            fill(0.6, 0.3, 1.0, 0.7);
-            line((0.25, 0.05), (0.75, 0.95));
-            line((0.25, 0.95), (0.75, 0.05));
-        }
-        Icon::Group => {
-            // A bracket over three clips.
-            line((0.02, 0.1), (0.98, 0.1));
-            line((0.02, 0.1), (0.02, 0.3));
-            line((0.98, 0.1), (0.98, 0.3));
-            fill(0.02, 0.45, 0.3, 0.9);
-            fill(0.36, 0.45, 0.64, 0.9);
-            fill(0.7, 0.45, 0.98, 0.9);
-        }
-        Icon::Check => {
-            // A tick.
-            line((0.06, 0.52), (0.38, 0.84));
-            line((0.38, 0.84), (0.94, 0.16));
-        }
-        Icon::Search => {
-            // A magnifying glass.
-            p.circle_stroke(at(0.42, 0.42), r.width() * 0.3, s);
-            p.line_segment([at(0.64, 0.64), at(0.94, 0.94)], Stroke::new(2.0_f32, c));
-        }
-        Icon::Picture => {
-            frame(0.02, 0.12, 0.98, 0.88);
-            poly(&[(0.14, 0.76), (0.42, 0.4), (0.7, 0.76)]);
-            p.circle_filled(at(0.72, 0.36), r.width() * 0.07, c);
-        }
-    }
+    anton_ui::icons::paint(p, icon, r, c, false);
 }
 
 /// An icon button drawn at a rectangle the caller chose. Returns true when
@@ -3160,7 +2971,7 @@ fn icon_at(ui: &egui::Ui, rect: Rect, id: impl std::hash::Hash, icon: Icon, tip:
         theme::ICON
     };
     let side = (rect.width().min(rect.height()) - 8.0).max(8.0);
-    paint_icon(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(side)), colour);
+    anton_ui::icons::paint(p, icon, Rect::from_center_size(rect.center(), Vec2::splat(side)), colour, on);
     let clicked = resp.clicked();
     // "Split at the playhead (Ctrl+B)" reads "Split at the playhead   Ctrl+B", like the menus.
     resp.on_hover_text(commands::menu_style_tip(tip));
