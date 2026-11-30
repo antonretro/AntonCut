@@ -512,6 +512,15 @@ fn main() -> eframe::Result {
     // One window per project: a project already open in another AntonCut
     // window brings that window forward instead of opening a second copy.
     let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    // An AntonRecord recording opens as its AntonCut project (made the first time).
+    for a in &mut args {
+        if a.extension().is_some_and(|e| e.eq_ignore_ascii_case("antonrecord")) {
+            match mcp::project_from_recording(a) {
+                Ok(p) => *a = p,
+                Err(e) => eprintln!("could not open recording {}: {e}", a.display()),
+            }
+        }
+    }
     if instances::hand_over(&instances::Registry::real(), &mut args) {
         return Ok(());
     }

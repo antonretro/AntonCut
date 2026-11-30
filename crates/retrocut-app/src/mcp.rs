@@ -3111,9 +3111,127 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The AntonCut project for an AntonRecord recording (`….antonrecord`),
+/// made beside it the first time and reused after, so edits are never
+/// overwritten. Nothing in the recording is mixed: the gameplay goes on the
+/// storyline, the face camera above it in the bottom-right corner (move,
+/// resize or hide it freely), the microphone and the game sound each on
+/// their own row, all lined up by the times AntonRecord measured. Stretches
+/// paused while recording are taken out (the files keep them), and markers
+/// become timeline markers.
+pub(crate) fn project_from_recording(rec: &std::path::Path) -> Result<PathBuf, String> {
+    let folder = rec.parent().ok_or("the recording is not in a folder")?;
+    let stem = rec.file_stem().ok_or("the recording has no name")?.to_string_lossy().into_owned();
+    let out = folder.join(format!("{stem}.acproj"));
+    if out.exists() {
+        return Ok(out);
+    }
+    let text = std::fs::read_to_string(rec).map_err(|e| format!("could not read {}: {e}", rec.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("not an AntonRecord project: {e}"))?;
+    let tracks = v["tracks"].as_array().ok_or("the recording lists no tracks")?;
+    let track = |kind: &str| tracks.iter().find(|t| t["kind"] == kind && t["duration_ms"].as_u64().unwrap_or(0) > 0 && t["file"].as_str().is_some_and(|f| !f.is_empty()));
+    let ms = |t: &Value| t["offset_ms"].as_i64().unwrap_or(0);
+    let main = track("gameplay").or_else(|| track("camera")).ok_or("the recording has no picture to edit")?;
+    let base = ms(main);
+    let mut s = Server::new(Registry { dir: PathBuf::new(), me: 0 });
+    s.call("new_project", &json!({ "path": out.to_string_lossy(), "name": stem }))?;
+    if let Some(fps) = main["fps"].as_f64() {
+        let _ = s.call("set_frame_rate", &json!({ "fps": fps }));
+    }
+    // Each track: its file in, and where it starts on the timeline. One that
+    // began before the main picture loses the bit before it.
+    let place = |s: &mut Server, t: &Value, append: bool, lane: i64| -> Result<Option<u64>, String> {
+        // Tools answer as [{"type": "text", "text": …}].
+        let said = |v: &Value| v[0]["text"].as_str().unwrap_or_default().to_string();
+        let clip_of = |v: &Value| said(v).rsplit("as clip ").next().and_then(|n| n.split_whitespace().next()?.parse::<u64>().ok());
+        let path = folder.join(t["file"].as_str().unwrap_or_default());
+        let got = s.call("import_media", &json!({ "paths": [path.to_string_lossy()] }))?;
+        // This one's text is a JSON list.
+        let got: Value = serde_json::from_str(&said(&got)).unwrap_or(Value::Null);
+        let media = got[0]["media_id"].as_u64().ok_or_else(|| format!("could not open {}: {}", path.display(), got[0]["error"]))?;
+        let at = (ms(t) - base) as f64 / 1000.0;
+        let (at, source_in) = if at < 0.0 { (0.0, -at) } else { (at, 0.0) };
+        let r = if append {
+            s.call("append_clip", &json!({ "media_id": media, "source_in": source_in }))?
+        } else {
+            s.call("connect_clip", &json!({ "media_id": media, "at": at, "source_in": source_in, "lane": lane }))?
+        };
+        Ok(clip_of(&r))
+    };
+    place(&mut s, main, true, 0)?;
+    if !std::ptr::eq(main, track("camera").unwrap_or(&Value::Null)) {
+        if let Some(cam) = track("camera") {
+            if let Ok(Some(id)) = place(&mut s, cam, false, 1) {
+                let _ = s.call("set_motion", &json!({ "clip_id": id, "preset": "Bottom right" }));
+            }
+        }
+    }
+    for (kind, lane) in [("voice", -1), ("game_sound", -2)] {
+        if let Some(t) = track(kind) {
+            let _ = place(&mut s, t, false, lane);
+        }
+    }
+    // Paused stretches, latest first so the earlier times stay put.
+    let mut pauses: Vec<(f64, f64)> = v["pauses"].as_array().into_iter().flatten().filter_map(|p| Some(((p[0].as_i64()? - base) as f64 / 1000.0, (p[1].as_i64()? - base) as f64 / 1000.0))).filter(|(a, b)| b > a && *b > 0.0).collect();
+    pauses.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let removed_before = |t: f64| pauses.iter().filter(|(a, _)| *a < t).map(|(a, b)| (b.min(t) - a.max(0.0)).max(0.0)).sum::<f64>();
+    let markers: Vec<(f64, String)> = v["markers"].as_array().into_iter().flatten().filter_map(|m| Some(((m["at_ms"].as_i64()? - base) as f64 / 1000.0, m["name"].as_str().unwrap_or("Marker").to_string()))).collect();
+    for (a, b) in &pauses {
+        let _ = s.call("ripple_delete_range", &json!({ "from": a.max(0.0), "to": b, "keep_music": false }));
+    }
+    for (at, name) in &markers {
+        let inside = pauses.iter().any(|(a, b)| at > a && at < b);
+        if *at >= 0.0 && !inside {
+            let _ = s.call("add_marker", &json!({ "at": at - removed_before(*at), "name": name }));
+        }
+    }
+    s.call("save_project", &json!({}))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_antonrecord_recording_opens_with_every_track_on_its_own_row() {
+        let dir = std::env::temp_dir().join(format!("antoncut-rec-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |args: &[&str]| assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success());
+        make(&["-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", dir.join("Gameplay.mp4").to_str().unwrap()]);
+        make(&["-f", "lavfi", "-i", "sine=f=440:d=4", "-c:a", "aac", dir.join("Voice.m4a").to_str().unwrap()]);
+        // The voice started 0.3 s before the game; 1.5-2.0 s was paused; a marker at 2.5 s.
+        let rec = json!({
+            "version": 1, "app": "AntonRecord", "app_version": "0.1.0", "name": "Test", "started": "2026-11-30T00:00:00", "clean_stop": true,
+            "tracks": [
+                { "kind": "gameplay", "file": "Gameplay.mp4", "source": "Roblox", "offset_ms": 300, "duration_ms": 4000, "size": [320, 180], "fps": 30 },
+                { "kind": "voice", "file": "Voice.m4a", "source": "Mic", "offset_ms": 0, "duration_ms": 4000 },
+                { "kind": "camera", "file": "", "source": "Cam", "offset_ms": 0, "duration_ms": 0, "problems": ["never started"] }
+            ],
+            "pauses": [[1800, 2300]],
+            "markers": [{ "at_ms": 2800, "name": "Funny bit" }]
+        });
+        let path = dir.join("Test.antonrecord");
+        std::fs::write(&path, rec.to_string()).unwrap();
+        let out = project_from_recording(&path).unwrap();
+        assert_eq!(out, dir.join("Test.acproj"));
+        let p = Project::load(&out).unwrap();
+        let mut s = Server::new(Registry { dir: PathBuf::new(), me: 0 });
+        s.call("open_project", &json!({ "path": out.to_string_lossy() })).unwrap();
+        let tl = s.timeline();
+        // 4 s of game, less the half-second pause.
+        assert!((tl["duration"].as_f64().unwrap() - 3.5).abs() < 0.05, "{tl}");
+        let voice = tl["connected"].as_array().unwrap().iter().find(|c| c["name"] == "Voice.m4a").expect("voice on its own row");
+        assert_eq!(voice["lane"], -1);
+        assert!((voice["source_in"].as_f64().unwrap() - 0.3).abs() < 0.01, "the voice's head before the game is cut: {voice}");
+        assert_eq!(p.timeline.markers.len(), 1);
+        assert!((p.timeline.markers[0].at.secs() - 2.0).abs() < 0.05, "marker after the pause moves up with it");
+        // Opening it again reuses the project, so edits are kept.
+        std::fs::write(&path, "not read again").unwrap();
+        assert_eq!(project_from_recording(&path).unwrap(), out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn batch_calls_take_objects_and_json_strings() {
