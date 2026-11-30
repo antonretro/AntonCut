@@ -861,22 +861,9 @@ impl App {
                     }
                 }
                 ui.separator();
-                ui.label(egui::RichText::new("Captions on project").color(DIM).small());
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut self.project.captions.show, "Show captions").changed() {
-                        self.dirty = true;
-                    }
-                    let mut style = self.project.captions.style;
-                    egui::ComboBox::from_id_salt("layer-props-cap-style").selected_text(style.name()).width(90.0).show_ui(ui, |ui| {
-                        for s in retrocut_core::CaptionStyle::ALL {
-                            ui.selectable_value(&mut style, s, s.name());
-                        }
-                    });
-                    if style != self.project.captions.style {
-                        self.project.captions.style = style;
-                        self.dirty = true;
-                    }
-                });
+                if ui.button("Caption settings").on_hover_text("Captions are set up on the Captions page").clicked() {
+                    self.open_caption_settings();
+                }
                 if matches!(track, Track::Connected(_) | Track::Bg(_) | Track::Title(_)) {
                     ui.separator();
                     if ui.button("Delete this track").on_hover_text("Removes everything on it. Ctrl+Z brings it back.").clicked() {

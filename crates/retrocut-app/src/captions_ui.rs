@@ -100,6 +100,9 @@ pub struct State {
     pub(crate) voice_checked: std::collections::HashSet<MediaId>,
     /// Show the Captions tab instead of the media pool.
     pub(crate) browsing: bool,
+    /// The Captions page shows the words (transcript and takes) instead of
+    /// its settings.
+    pub(crate) words_tab: bool,
     lines: Vec<Line>,
     /// The timeline revision `lines` was worked out for.
     lines_rev: Option<(u64, u64)>,
@@ -328,86 +331,101 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new("No captions yet: drop a style on a clip with sound to make them.").color(DIM).small()).wrap());
             }
             ui.add_space(6.0);
+            if ui
+                .add(egui::Button::new(egui::RichText::new("All caption settings").strong()).min_size(Vec2::new(width - 16.0, 28.0)))
+                .on_hover_text("Making, style, size, outline, shadow, animation and timing are all on the Captions page")
+                .clicked()
+            {
+                self.open_caption_settings();
+            }
+            ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(width - 16.0);
-                ui.label(egui::RichText::new("Size and place").color(TEXT).strong());
-                ui.add_space(2.0);
-                self.caption_size_controls(ui);
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Animation").color(TEXT).strong());
-                ui.add_space(2.0);
-                // Each tile plays its animation on three words, over and over.
-                let now = ui.input(|i| i.time);
-                const STEP: f64 = 0.45;
-                let cycle = now % (STEP * 4.0);
-                let on = ((cycle / STEP) as usize).min(2);
-                let timing = (cycle - on as f64 * STEP, STEP);
-                const SMALL: f32 = 104.0;
-                let cols = (((width - 16.0 + 8.0) / (SMALL + 8.0)).floor() as usize).max(1);
-                for row in CaptionAnim::ALL.chunks(cols) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                        for &anim in row {
-                            let current = anim == self.project.captions.anim;
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(SMALL, 64.0), Sense::click());
-                            let thumb = Rect::from_min_size(rect.min, Vec2::new(SMALL, 46.0));
-                            let p = ui.painter();
-                            p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
-                            let look = self.project.captions.look();
-                            paint_words(&p.with_clip_rect(thumb.shrink(2.0)), look, anim, &["Say", "it", "loud"], Some(on), timing, 13.0, thumb.center() + Vec2::new(0.0, 3.0), Some(SMALL - 12.0));
-                            let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
-                            p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
-                            p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, anim.name(), FontId::proportional(10.5), TEXT);
-                            if resp.on_hover_text(anim.hint()).clicked() && !current {
-                                self.project.captions.anim = anim;
-                                self.project.captions.show = true;
-                                self.dirty = true;
-                                self.status = format!("Caption animation: {}.", anim.name());
-                            }
-                        }
-                    });
-                    ui.add_space(2.0);
-                }
-                ui.ctx().request_repaint();
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Style").color(TEXT).strong());
-                ui.add_space(2.0);
-                const TILE: f32 = 150.0;
-                let cols = (((width - 16.0 + 8.0) / (TILE + 8.0)).floor() as usize).max(1);
-                for row in CaptionStyle::ALL.chunks(cols) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                        for &style in row {
-                            let current = self.project.captions.show && style == self.project.captions.style;
-                            let tile = ui.dnd_drag_source(egui::Id::new(("caption-style", style.name())), StyleDrag(style), |ui| {
-                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE, 74.0), Sense::click_and_drag());
-                                let thumb = Rect::from_min_size(rect.min, Vec2::new(TILE, 56.0));
-                                let p = ui.painter();
-                                p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
-                                paint_words(&p.with_clip_rect(thumb.shrink(2.0)), style.look(), CaptionAnim::None, &["Your", "captions", "here"], Some(1), (1.0, 1.0), 15.0, thumb.center(), Some(TILE - 16.0));
-                                let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
-                                p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
-                                let label = if current { format!("{}  (in use)", style.name()) } else { style.name().to_string() };
-                                p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(10.5), TEXT);
-                                resp
-                            });
-                            if tile.inner.double_clicked() {
-                                apply = Some(style);
-                            }
-                            tile.response.on_hover_text(format!("{}\nDrag onto a clip with sound, the timeline or the viewer, or double-click", style.name()));
-                        }
-                    });
-                    ui.add_space(2.0);
-                }
-                ui.add_space(8.0);
-                self.my_caption_styles(ui);
-                ui.add_space(8.0);
-                self.custom_caption_editor(ui, &mut apply);
+                apply = self.caption_style_tiles(ui, width - 16.0, false);
             });
         });
         if let Some(style) = apply {
             self.use_caption_style(style, None);
         }
+    }
+
+    /// Go to the Captions page's settings (the one home for captions).
+    pub(crate) fn open_caption_settings(&mut self) {
+        self.page = crate::Page::Captions;
+        self.c.words_tab = false;
+    }
+
+    /// Every built-in style drawn as it looks. Each tile can be dragged onto
+    /// a clip, the timeline or the viewer; `one_click` uses a style on a
+    /// single click (the Captions page), otherwise on a double-click.
+    fn caption_style_tiles(&mut self, ui: &mut egui::Ui, width: f32, one_click: bool) -> Option<CaptionStyle> {
+        let mut apply = None;
+        const TILE: f32 = 150.0;
+        let cols = (((width + 8.0) / (TILE + 8.0)).floor() as usize).max(1);
+        for row in CaptionStyle::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for &style in row {
+                    let current = self.project.captions.show && style == self.project.captions.style;
+                    let tile = ui.dnd_drag_source(egui::Id::new(("caption-style", style.name())), StyleDrag(style), |ui| {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(TILE, 74.0), Sense::click_and_drag());
+                        let thumb = Rect::from_min_size(rect.min, Vec2::new(TILE, 56.0));
+                        let p = ui.painter();
+                        p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
+                        paint_words(&p.with_clip_rect(thumb.shrink(2.0)), style.look(), CaptionAnim::None, &["Your", "captions", "here"], Some(1), (1.0, 1.0), 15.0, thumb.center(), Some(TILE - 16.0));
+                        let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
+                        p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+                        let label = if current { format!("{}  (in use)", style.name()) } else { style.name().to_string() };
+                        p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(10.5), TEXT);
+                        resp
+                    });
+                    if tile.inner.double_clicked() || (one_click && tile.inner.clicked()) {
+                        apply = Some(style);
+                    }
+                    let how = if one_click { "Click to use it, or drag onto a clip with sound" } else { "Drag onto a clip with sound, the timeline or the viewer, or double-click" };
+                    tile.response.on_hover_text(format!("{}\n{how}", style.name()));
+                }
+            });
+            ui.add_space(2.0);
+        }
+        apply
+    }
+
+    /// The animations, each tile playing on three words over and over.
+    fn caption_anim_tiles(&mut self, ui: &mut egui::Ui, width: f32) {
+        let now = ui.input(|i| i.time);
+        const STEP: f64 = 0.45;
+        let cycle = now % (STEP * 4.0);
+        let on = ((cycle / STEP) as usize).min(2);
+        let timing = (cycle - on as f64 * STEP, STEP);
+        const SMALL: f32 = 104.0;
+        let cols = (((width + 8.0) / (SMALL + 8.0)).floor() as usize).max(1);
+        for row in CaptionAnim::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for &anim in row {
+                    let current = anim == self.project.captions.anim;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(SMALL, 64.0), Sense::click());
+                    let thumb = Rect::from_min_size(rect.min, Vec2::new(SMALL, 46.0));
+                    let p = ui.painter();
+                    p.rect_filled(thumb, 3.0, Color32::from_rgb(48, 54, 66));
+                    let look = self.project.captions.look();
+                    paint_words(&p.with_clip_rect(thumb.shrink(2.0)), look, anim, &["Say", "it", "loud"], Some(on), timing, 13.0, thumb.center() + Vec2::new(0.0, 3.0), Some(SMALL - 12.0));
+                    let edge = if current || resp.hovered() { accent() } else { Color32::from_gray(70) };
+                    p.rect_stroke(thumb, 3.0, egui::Stroke::new(if current { 2.0_f32 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+                    p.with_clip_rect(rect).text(Pos2::new(rect.left() + 1.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, anim.name(), FontId::proportional(10.5), TEXT);
+                    if resp.on_hover_text(anim.hint()).clicked() && !current {
+                        self.project.captions.anim = anim;
+                        self.project.captions.show = true;
+                        self.dirty = true;
+                        self.rev += 1;
+                        self.status = format!("Caption animation: {}.", anim.name());
+                    }
+                }
+            });
+            ui.add_space(2.0);
+        }
+        ui.ctx().request_repaint();
     }
 
     /// "My styles": caption styles you saved, the same in every project.
@@ -534,9 +552,6 @@ impl App {
     /// it to change. Changing anything switches the captions to it.
     fn custom_caption_editor(&mut self, ui: &mut egui::Ui, apply: &mut Option<CaptionStyle>) {
         use retrocut_core::captions::{CustomLook, CUSTOM_FONTS};
-        ui.label(egui::RichText::new("Custom").color(TEXT).strong());
-        ui.add(egui::Label::new(egui::RichText::new("Make your own. It is saved with this project.").color(DIM).small()).wrap());
-        ui.add_space(4.0);
         let current = self.project.captions.show && self.project.captions.style == CaptionStyle::Custom;
         let look = self.project.captions.custom.look();
         let tile = ui.dnd_drag_source(egui::Id::new("caption-style-custom"), StyleDrag(CaptionStyle::Custom), |ui| {
@@ -980,16 +995,7 @@ impl App {
         let mut open = true;
         egui::Window::new("Create Captions").open(&mut open).collapsible(false).show(ctx, |ui| {
             ui.label(&name);
-            let mut style = self.project.captions.style;
-            egui::ComboBox::from_id_salt("clip-caption-style").selected_text(style.name()).show_ui(ui, |ui| {
-                for preset in CaptionStyle::ALL {
-                    ui.selectable_value(&mut style, preset, preset.name());
-                }
-            });
-            if style != self.project.captions.style {
-                self.project.captions.style = style;
-                self.dirty = true;
-            }
+            ui.label(egui::RichText::new(format!("Style: {}", self.project.captions.style.name())).small().color(DIM));
             if running {
                 ui.label(&self.c.progress);
                 ui.add(egui::ProgressBar::new(self.c.overall).text(self.time_left_text()));
@@ -1004,8 +1010,8 @@ impl App {
                     self.project.captions.show = true;
                     self.transcribe_sources(ctx, vec![(id, path, name, false)]);
                 }
-                if self.project.transcripts.contains_key(&id) && ui.button("Edit Captions").clicked() {
-                    self.page = crate::Page::Captions;
+                if ui.button("All caption settings").on_hover_text("Style, size, animation and timing, on the Captions page").clicked() {
+                    self.open_caption_settings();
                     self.c.clip_dialog = None;
                 }
             }
@@ -1131,9 +1137,33 @@ impl App {
             crate::theme::panel_title(ui.painter(), head, "Captions");
             egui::Frame::new().inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.caption_controls(ui, ctx);
-                ui.add_space(8.0);
+                // Always in view: captions on or off, and which half to see.
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.project.captions.show, egui::RichText::new("Show captions on the video").strong()).on_hover_text("Draw captions in the viewer and burn them into exports").changed() {
+                        self.rev += 1;
+                        self.dirty = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let tab = |ui: &mut egui::Ui, on: bool, text: &str, tip: &str| {
+                        ui.add(egui::Button::new(egui::RichText::new(text).strong()).selected(on).min_size(Vec2::new(120.0, 26.0))).on_hover_text(tip).clicked()
+                    };
+                    if tab(ui, !self.c.words_tab, "Settings", "Make captions, and how they look, move and time") {
+                        self.c.words_tab = false;
+                    }
+                    if tab(ui, self.c.words_tab, "Words", "Every caption line: read, fix words, cut lines from the video, and pick voice takes") {
+                        self.c.words_tab = true;
+                    }
+                });
+                ui.add_space(4.0);
                 ui.separator();
+                if !self.c.words_tab {
+                    egui::ScrollArea::vertical().id_salt("caption-settings").auto_shrink(false).show(ui, |ui| {
+                        self.caption_controls(ui, ctx);
+                    });
+                    return;
+                }
                 self.take_picker(ui);
                 ui.separator();
                 self.transcript(ui);
@@ -1161,7 +1191,48 @@ impl App {
         egui::CentralPanel::default().frame(flat(BG0)).show(ctx, |ui| self.viewer(ui));
     }
 
+    /// The Captions page's settings: every caption setting in the app, in
+    /// sections with a plain line on what each is for.
     fn caption_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let width = ui.available_width();
+        let mut changed = false;
+        section(ui, "Make captions", "Listens to the voice and writes down every word.", true, |ui| self.caption_make(ui, ctx));
+        section(ui, "Style", "The overall look. Click one to use it, or drag it onto a clip with sound.", true, |ui| {
+            if let Some(style) = self.caption_style_tiles(ui, width, true) {
+                self.use_caption_style(style, None);
+            }
+            ui.add_space(6.0);
+            self.my_caption_styles(ui);
+        });
+        section(ui, "Size, colour, outline and shadow", "Changes the style in use: bigger or smaller, higher or lower, its colours and edges.", false, |ui| self.caption_size_controls(ui));
+        section(ui, "Animation", "How the words move as they are spoken.", false, |ui| self.caption_anim_tiles(ui, width));
+        section(ui, "Make your own style", "Pick the font and every colour yourself. Saved with this project.", false, |ui| {
+            let mut apply = None;
+            self.custom_caption_editor(ui, &mut apply);
+            if let Some(style) = apply {
+                self.use_caption_style(style, None);
+            }
+        });
+        section(ui, "Timing", "How long each caption stays up, and how lines are split.", false, |ui| changed |= self.caption_timing(ui));
+        section(ui, "Subtitle file", "Save the captions as a file to upload to YouTube, instead of burning them in.", false, |ui| {
+            ui.horizontal(|ui| {
+                let have = !self.c.lines.is_empty();
+                if ui.add_enabled(have, egui::Button::new("Save SRT…")).on_hover_text("Subtitle file for YouTube: 42 letters a line, 2 lines").clicked() {
+                    self.save_subtitles("srt");
+                }
+                if ui.add_enabled(have, egui::Button::new("Save VTT…")).on_hover_text("The same, as a web subtitle file").clicked() {
+                    self.save_subtitles("vtt");
+                }
+            });
+        });
+        if changed {
+            self.rev += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// Make captions: which files to listen to, and the button.
+    fn caption_make(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         // Captions need Python and faster-whisper: offer to install them here.
         if self.captions_missing() {
             egui::Frame::new().fill(BG2).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
@@ -1186,7 +1257,6 @@ impl App {
         let chosen: Vec<_> = sources.iter().filter(|s| self.c.selected_sources.contains(&s.0)).collect();
         let waiting = chosen.iter().filter(|s| !s.3).count();
         let running = self.c.rx.is_some();
-        let mut changed = false;
 
         if running {
             ui.horizontal(|ui| {
@@ -1255,33 +1325,12 @@ impl App {
         if let Some(note) = &self.c.note {
             ui.label(egui::RichText::new(note).color(DIM));
         }
+    }
 
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut self.project.captions.show, "Show on video").on_hover_text("Draw captions in the viewer and burn them into exports").changed();
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("Style").color(DIM));
-            let mut style = self.project.captions.style;
-            egui::ComboBox::from_id_salt("caption-style").selected_text(style.name()).width(90.0).show_ui(ui, |ui| {
-                for s in CaptionStyle::ALL {
-                    ui.selectable_value(&mut style, s, s.name());
-                }
-            });
-            if style != self.project.captions.style {
-                self.project.captions.style = style;
-                changed = true;
-            }
-            let mut anim = self.project.captions.anim;
-            egui::ComboBox::from_id_salt("caption-anim").selected_text(anim.name()).width(80.0).show_ui(ui, |ui| {
-                for a in CaptionAnim::ALL {
-                    ui.selectable_value(&mut anim, a, a.name()).on_hover_text(a.hint());
-                }
-            }).response.on_hover_text("How the words move as they are spoken");
-            if anim != self.project.captions.anim {
-                self.project.captions.anim = anim;
-                changed = true;
-            }
-        });
+    /// Timing: pauses, how a caption leaves, and the line rules. Says
+    /// whether anything changed.
+    fn caption_timing(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
         // What a caption does when nobody is talking: (name, hint, pauses it
         // stays through, how long it stays after the last word otherwise).
         const PAUSES: [(&str, &str, f64, f64); 4] = [
@@ -1338,19 +1387,7 @@ impl App {
                 changed = true;
             }
         });
-        ui.horizontal(|ui| {
-            let have = !self.c.lines.is_empty();
-            if ui.add_enabled(have, egui::Button::new("Save SRT…")).on_hover_text("Subtitle file for YouTube: 42 letters a line, 2 lines").clicked() {
-                self.save_subtitles("srt");
-            }
-            if ui.add_enabled(have, egui::Button::new("Save VTT…")).clicked() {
-                self.save_subtitles("vtt");
-            }
-        });
-        if changed {
-            self.rev += 1;
-            self.dirty = true;
-        }
+        changed
     }
 
     /// The caption lines as a list: click to jump there, double-click to retype.
@@ -1528,6 +1565,21 @@ impl App {
 /// draws a solid, round-cornered outline (or a soft shadow) of that width.
 /// Rings about a point apart, spots about a point and a half apart round
 /// each; capped so a thick outline stays quick to draw.
+/// One section of the Captions page: a heading that opens and closes, a
+/// plain line on what it is for, then its settings.
+fn section(ui: &mut egui::Ui, title: &str, hint: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(egui::RichText::new(title).strong().size(14.0).color(TEXT))
+        .id_salt(("caption-section", title))
+        .default_open(open)
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(hint).small().color(DIM)).wrap());
+            ui.add_space(4.0);
+            add(ui);
+            ui.add_space(6.0);
+        });
+}
+
 pub(crate) fn outline_offsets(radius: f32) -> Vec<Vec2> {
     if radius < 0.3 {
         return Vec::new();

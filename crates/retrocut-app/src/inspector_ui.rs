@@ -339,9 +339,11 @@ impl App {
                 if self.project.timeline.titles.iter().any(|t| t.is_caption) {
                     ui.add_space(14.0);
                     ui.label(egui::RichText::new("Captions").color(crate::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("Style: {}. Changes here apply to every caption.", self.project.captions.style.name())).small().color(crate::DIM));
+                    ui.label(egui::RichText::new(format!("Style: {}.", self.project.captions.style.name())).small().color(crate::DIM));
                     ui.add_space(4.0);
-                    self.caption_size_controls(ui);
+                    if ui.button("All caption settings").on_hover_text("Style, size, outline, shadow, animation and timing, on the Captions page").clicked() {
+                        self.open_caption_settings();
+                    }
                 }
             });
         }

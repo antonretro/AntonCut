@@ -319,7 +319,7 @@ impl App {
             let mut hold = self.x.settings.caption_hold.unwrap_or(default);
             let slider = ui
                 .add(egui::Slider::new(&mut hold, 0.0..=6.0).step_by(0.1).suffix(" s"))
-                .on_hover_text("For new projects. Longer pauses clear the caption until the next words. Each project can change its own on the Captions tab.");
+                .on_hover_text("For new projects. Longer pauses clear the caption until the next words. Each project can change its own on the Captions page, under Timing.");
             if slider.changed() {
                 self.x.settings.caption_hold = if (hold - default).abs() < 1e-9 { None } else { Some(hold) };
                 self.x.settings.save();
