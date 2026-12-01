@@ -807,7 +807,7 @@ impl App {
                 heading = Some(&l.heading);
                 ui.horizontal_wrapped(|ui| {
                     if l.removed {
-                        ui.label(egui::RichText::new("✕").color(DIM));
+                        ui.label(egui::RichText::new("\u{E4F6}").color(DIM));
                         ui.label(egui::RichText::new(&l.original).color(DIM).strikethrough());
                         if ui.small_button("Put back").clicked() {
                             put_back = Some(i);

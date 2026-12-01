@@ -435,7 +435,7 @@ impl App {
         let list = self.c.my_styles.get_or_insert_with(load_my_styles).clone();
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("My styles").color(TEXT).strong());
-            if self.c.naming.is_none() && ui.small_button("＋ Save current style").on_hover_text("Keep the captions' current look (with its animation, size and shadow) to use in any project").clicked() {
+            if self.c.naming.is_none() && ui.small_button("+ Save current style").on_hover_text("Keep the captions' current look (with its animation, size and shadow) to use in any project").clicked() {
                 self.c.naming = Some(format!("My style {}", list.len() + 1));
             }
         });
@@ -510,7 +510,7 @@ impl App {
                     let xr = ui.interact(x, ui.id().with(("my-style-x", &s.name)), Sense::click());
                     if resp.hovered() || xr.hovered() || sure {
                         p.rect_filled(x, 3.0, if sure { Color32::from_rgb(170, 40, 40) } else { Color32::from_black_alpha(160) });
-                        p.text(x.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), Color32::WHITE);
+                        p.text(x.center(), Align2::CENTER_CENTER, "\u{E4F6}", FontId::proportional(11.0), Color32::WHITE);
                     }
                     if xr.on_hover_text(if sure { "Click again to remove it" } else { "Remove from My styles" }).clicked() {
                         if sure { remove = Some(s.name.clone()) } else { self.c.removing_style = Some(s.name.clone()) }
@@ -974,7 +974,7 @@ impl App {
             tl.clip(clip).map(|c| c.media).or_else(|| tl.connected.iter().find(|c| c.id == clip).map(|c| c.media))
                 .and_then(|id| self.project.media(id)).is_some_and(|m| m.has_audio)
         };
-        if sounds && ui.button("🎙 Make my voice sound good").on_hover_text("Cleans up and levels this clip's voice (and any others selected)").clicked() {
+        if sounds && ui.button("\u{E326} Make my voice sound good").on_hover_text("Cleans up and levels this clip's voice (and any others selected)").clicked() {
             if !self.selection().contains(&clip) {
                 self.click_clip(Some(clip), false);
             }

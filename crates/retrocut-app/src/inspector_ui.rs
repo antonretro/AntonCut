@@ -435,7 +435,7 @@ impl App {
                                 ui.close_menu();
                             }
                             if let Some(pid) = self.project.timeline.preset_links.get(&id).cloned() {
-                                if ui.button("✎ Edit Linked Preset").clicked() {
+                                if ui.button("\u{E3B4} Edit Linked Preset").clicked() {
                                     self.enter_preset_editor(&pid);
                                     ui.close_menu();
                                 }

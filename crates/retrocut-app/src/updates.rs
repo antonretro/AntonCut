@@ -40,7 +40,7 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
             "Overwrite by default, roll edits between touching clips, gentler snapping (5 px, never more than half a second), and a magnet icon where clips touch. Right-click > Magnet together.",
             "Voice and music rows: A2 Voice, A3 Music. Right-click a voice on the main track > Move to the Voice row.",
             "While playing, scroll freely; Follow playhead brings it back.",
-            "Viewer on a second screen: ⧉ 2nd above the viewer opens the picture in its own window for another monitor (double-click for full screen).",
+            "Viewer on a second screen: \u{E64C} 2nd above the viewer opens the picture in its own window for another monitor (double-click for full screen).",
             "Check page: clips that almost touch but don't. AI tools: gaps, close_tiny_gaps, set_track, voice_off_main_track.",
         ],
     ),

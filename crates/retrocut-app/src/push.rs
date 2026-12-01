@@ -15,7 +15,7 @@ impl App {
     /// The switch in the timeline bar.
     pub(crate) fn push_button(&mut self, ui: &mut Ui) {
         let on = self.x.settings.push_mode;
-        let text = egui::RichText::new("⇥ Push").size(11.5).color(if on { Color32::WHITE } else { crate::DIM });
+        let text = egui::RichText::new("\u{E064} Push").size(11.5).color(if on { Color32::WHITE } else { crate::DIM });
         let fill = if on { crate::accent().linear_multiply(0.55) } else { Color32::TRANSPARENT };
         let resp = ui.add(egui::Button::new(text).fill(fill).corner_radius(4.0)).on_hover_text(
             "Push: lengthen, shorten or add a voice clip and the rest of its section moves with it: the voice and gameplay after it, and the black section clip. Music stays whole. Off: clips change on their own",

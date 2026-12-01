@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod glyph_check;
 mod autosave;
 mod upload_ui;
 mod thumbnail_ui;
@@ -1759,7 +1761,7 @@ impl App {
                             ui.spinner();
                             ui.label(egui::RichText::new("Saving…").strong().color(Color32::WHITE));
                         } else {
-                            ui.label(egui::RichText::new("✓ Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
+                            ui.label(egui::RichText::new("\u{E182} Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
                         }
                     });
                     ctx.request_repaint();
@@ -2312,7 +2314,7 @@ impl App {
                             let edit_rect = Rect::from_min_size(Pos2::new(thumb.right() - 22.0, thumb.top() + 4.0), Vec2::new(18.0, 16.0));
                             let edit_resp = ui.interact(edit_rect, ui.id().with(("edit_preset_btn", &preset.id)), Sense::click());
                             p.rect_filled(edit_rect, 3.0, if edit_resp.hovered() { Color32::from_rgb(112, 82, 185) } else { Color32::from_rgba_unmultiplied(15, 15, 22, 200) });
-                            p.text(edit_rect.center(), Align2::CENTER_CENTER, "✎", FontId::proportional(10.0), Color32::WHITE);
+                            p.text(edit_rect.center(), Align2::CENTER_CENTER, "\u{E3B4}", FontId::proportional(10.0), Color32::WHITE);
 
                             p.with_clip_rect(rect).text(Pos2::new(rect.left() + 2.0, thumb.bottom() + 3.0), Align2::LEFT_TOP, &preset.name, FontId::proportional(10.5), TEXT);
                             if edit_resp.on_hover_text("Open in Preset Editor (updates all instances when saved)").clicked() {
@@ -2325,7 +2327,7 @@ impl App {
                                     insert_id = Some(preset.id.clone());
                                     ui.close_menu();
                                 }
-                                if ui.button("✎ Edit Preset (Sync All Instances)").clicked() {
+                                if ui.button("\u{E3B4} Edit Preset (Sync All Instances)").clicked() {
                                     edit_id = Some(preset.id.clone());
                                     ui.close_menu();
                                 }
@@ -2709,7 +2711,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("The viewer is on its own window (second screen).").small().color(DIM));
-                            if ui.small_button("⧉ Bring the viewer back").on_hover_text("Closes the second-screen window and puts the viewer back here (also View > Viewer on second screen)").clicked() {
+                            if ui.small_button("\u{E64C} Bring the viewer back").on_hover_text("Closes the second-screen window and puts the viewer back here (also View > Viewer on second screen)").clicked() {
                                 crate::second_screen::set(ui.ctx(), false);
                             }
                         });
@@ -2859,7 +2861,7 @@ impl App {
                                 ui.spinner();
                                 ui.label(egui::RichText::new("Saving…").strong().color(Color32::WHITE));
                             } else {
-                                ui.label(egui::RichText::new("✓ Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
+                                ui.label(egui::RichText::new("\u{E182} Okay, everything has been saved.").strong().color(Color32::from_rgb(90, 220, 140)));
                             }
                         });
                         ctx.request_repaint();

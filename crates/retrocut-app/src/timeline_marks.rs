@@ -80,7 +80,7 @@ impl App {
             } else {
                 p.rect_stroke(pill, 3.0, Stroke::new(1.0_f32, marker_blue), StrokeKind::Inside);
             }
-            let txt = if mk.name.is_empty() { "◆".into() } else { format!("◆ {}", mk.name) };
+            let txt = if mk.name.is_empty() { "\u{E1EC}".into() } else { format!("\u{E1EC} {}", mk.name) };
             p.with_clip_rect(pill.shrink2(Vec2::new(3.0, 0.0))).text(
                 Pos2::new(pill.left() + 4.0, pill.center().y),
                 Align2::LEFT_CENTER,
@@ -130,7 +130,7 @@ impl App {
                     seek_marker = Some(mk.at);
                     ui.close_menu();
                 }
-                if ui.button("✎ Rename Marker...").clicked() {
+                if ui.button("\u{E3B4} Rename Marker...").clicked() {
                     open_edit_marker = Some((mi, mk.name.clone()));
                     ui.close_menu();
                 }
@@ -294,7 +294,7 @@ impl App {
                                     if ui.small_button("◀ Rev").on_hover_text("Reverse highlighted range").clicked() {
                                         action = Some((Some(-1.0), false, false));
                                     }
-                                    if ui.small_button("✕").on_hover_text("Clear range (Alt+X)").clicked() {
+                                    if ui.small_button("\u{E4F6}").on_hover_text("Clear range (Alt+X)").clicked() {
                                         action = Some((None, false, true));
                                     }
                                 });

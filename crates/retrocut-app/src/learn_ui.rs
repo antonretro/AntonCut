@@ -113,13 +113,13 @@ pub(crate) const TOPICS: &[DocTopic] = &[
             },
             DocSection {
                 heading: "Isolated Preset Editor (Sync All Instances)",
-                body: "Click ✎ on any preset card (or right-click a linked clip → \"✎ Edit Linked Preset\") to open the isolated Preset Editor. Adjust Motion, FX, Color, or Sound, then click \"✓ Save & Update All Instances\" to update every copy across your timeline — or \"+ Save as New Preset\" to branch a new variant.",
+                body: "Click \u{E3B4} on any preset card (or right-click a linked clip → \"\u{E3B4} Edit Linked Preset\") to open the isolated Preset Editor. Adjust Motion, FX, Color, or Sound, then click \"\u{E182} Save & Update All Instances\" to update every copy across your timeline — or \"+ Save as New Preset\" to branch a new variant.",
             },
         ],
         pro_tip: "Element Presets are saved globally on disk, so presets you build in one video are ready in every future project.",
         shortcut: Some("Right-click clip → ★ Save as Element Preset..."),
         target: GuideTarget::ElementsTab,
-        buddy_tip: "Save your Subscribe button once as an Element Preset! Click ✎ later to tweak it and every copy updates at once!",
+        buddy_tip: "Save your Subscribe button once as an Element Preset! Click \u{E3B4} later to tweak it and every copy updates at once!",
     },
     DocTopic {
         id: "greenscreen_fx",

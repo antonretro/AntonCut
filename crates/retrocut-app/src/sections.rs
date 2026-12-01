@@ -348,7 +348,7 @@ impl App {
         let head = strip(ui, crate::theme::HEADER_H, BG2);
         crate::theme::panel_title(ui.painter(), head, "Sections");
         let close_rect = Rect::from_center_size(Pos2::new(head.right() - 16.0, head.center().y), Vec2::new(22.0, 22.0));
-        if ui.put(close_rect, egui::Button::new(egui::RichText::new("✕").color(DIM)).frame(false)).on_hover_text("Close Sections panel").clicked() {
+        if ui.put(close_rect, egui::Button::new(egui::RichText::new("\u{E4F6}").color(DIM)).frame(false)).on_hover_text("Close Sections panel").clicked() {
             self.s.show = false;
         }
         let groups: Vec<_> = self.project.timeline.groups_in_order().into_iter().map(|(g, s)| (g.clone(), s)).collect();
@@ -438,7 +438,7 @@ With no headings yet, a 10-entry script is started for you.").clicked() {
                 if focus_resp.on_hover_text(if focused { "Back to the whole video" } else { "Edit this section on its own: the timeline shows just it" }).clicked() {
                     focus = Some((g.id, !focused));
                 }
-                for (k, label, tip) in [(2.0, "▲", "Move this section earlier"), (1.0, "▼", "Move this section later"), (0.0, "✕", "Ungroup (the clips stay)")] {
+                for (k, label, tip) in [(2.0, "▲", "Move this section earlier"), (1.0, "▼", "Move this section later"), (0.0, "\u{E4F6}", "Ungroup (the clips stay)")] {
                     let r = ui.interact(small(k), ui.id().with(("sect", g.id, k as i32)), Sense::click());
                     // Drawn, not typed: the UI font has no arrow or cross glyphs.
                     let (c, colour) = (small(k).center(), if r.hovered() { Color32::WHITE } else { DIM });

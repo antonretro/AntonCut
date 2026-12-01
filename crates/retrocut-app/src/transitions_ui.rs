@@ -720,7 +720,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (k, name, hint) in [
-                    (0, "▦  Media", "Your imported files"),
+                    (0, "\u{E464}  Media", "Your imported files"),
                     (1, "✨  Effects", "Transitions, titles, backgrounds, effects, elements, presets and caption styles"),
                     (2, "⚡  Scripts", "One click does a few edits for you, like your intro fade"),
                 ] {

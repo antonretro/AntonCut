@@ -378,7 +378,7 @@ Not changed by the playback volume: this is the level the export will have (befo
                 });
                 ui.add_space(12.0);
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("🎙 Make my voice sound good").strong()).min_size(egui::vec2(220.0, 28.0)))
+                    .add(egui::Button::new(egui::RichText::new("\u{E326} Make my voice sound good").strong()).min_size(egui::vec2(220.0, 28.0)))
                     .on_hover_text("Cleans up and levels every voice (captioned sound, or the clips selected), and lowers music under it.
 One undo step; every setting stays on this page to change.")
                     .clicked()
@@ -497,7 +497,7 @@ One undo step; every setting stays on this page to change.")
                 ui.label(egui::RichText::new(format!("What is this clip? (Suggested: {guess})")).small().strong().color(TEXT));
                 ui.horizontal_wrapped(|ui| {
                     let roles = [
-                        ("🎙 Voice", -6.0_f32, true, false),
+                        ("\u{E326} Voice", -6.0_f32, true, false),
                         ("🎵 Music", -20.0_f32, false, true),
                         ("🔔 SFX / Subscribe", -11.0_f32, false, false),
                         ("📢 Loud Accent", -4.0_f32, false, false),
@@ -559,7 +559,7 @@ One undo step; every setting stays on this page to change.")
             {
                 self.cut_selection_to_beat();
             }
-            if ui.add_enabled(has_beat_markers, egui::Button::new("🧹 Clear Beats"))
+            if ui.add_enabled(has_beat_markers, egui::Button::new("\u{EC54} Clear Beats"))
                 .on_hover_text("Remove all auto-detected Beat markers from the timeline")
                 .clicked()
             {

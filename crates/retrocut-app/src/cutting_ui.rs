@@ -253,7 +253,7 @@ impl App {
                         if ui.add_sized([(ui.available_width() - 30.0).max(60.0), 38.0], egui::SelectableLabel::new(on, job)).clicked() && !on {
                             acts.push(Act::Select(*id));
                         }
-                        if ui.small_button("✕").on_hover_text("Wrong footage? Take it out of this project. The file on your drive is not deleted.").clicked() {
+                        if ui.small_button("\u{E4F6}").on_hover_text("Wrong footage? Take it out of this project. The file on your drive is not deleted.").clicked() {
                             acts.push(Act::Drop(*id));
                         }
                     });
@@ -511,7 +511,7 @@ impl App {
                                 if ui.add_enabled(there, egui::Button::new("Edit")).on_hover_text("Loads it back into the scrubber above").clicked() {
                                     acts.push(Act::Edit(piece.id));
                                 }
-                                if ui.button("✕").on_hover_text("Take it off the board").clicked() {
+                                if ui.button("\u{E4F6}").on_hover_text("Take it off the board").clicked() {
                                     acts.push(Act::Remove(piece.id));
                                 }
                             });

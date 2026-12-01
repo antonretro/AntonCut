@@ -259,7 +259,7 @@ impl App {
                         keep_open = false;
                     }
                     if let Some((_, ref existing_name)) = linked_preset {
-                        if ui.button(format!("✓ Update \"{existing_name}\" & Sync All")).clicked() {
+                        if ui.button(format!("\u{E182} Update \"{existing_name}\" & Sync All")).clicked() {
                             action = Some(true);
                             keep_open = false;
                         }
@@ -455,7 +455,7 @@ impl App {
                     ui.label(RichText::new("Name:").color(TEXT));
                     ui.add(egui::TextEdit::singleline(&mut sess.preset_name).desired_width(170.0));
                     ui.add_space(6.0);
-                    let save_btn = egui::Button::new(RichText::new("✓ Save & Update All Instances").strong().color(Color32::WHITE))
+                    let save_btn = egui::Button::new(RichText::new("\u{E182} Save & Update All Instances").strong().color(Color32::WHITE))
                         .fill(Color32::from_rgb(28, 128, 72))
                         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(74, 222, 128)));
                     if ui.add(save_btn).clicked() {

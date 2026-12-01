@@ -110,7 +110,7 @@ impl App {
     pub(crate) fn my_elements_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("My elements").color(TEXT).strong());
-            if ui.small_button("＋ Add element…").on_hover_text("Add your own video, picture or sound to use again in any project. Green and blue screens are keyed out for you.").clicked() {
+            if ui.small_button("+ Add element…").on_hover_text("Add your own video, picture or sound to use again in any project. Green and blue screens are keyed out for you.").clicked() {
                 if let Some(paths) = rfd::FileDialog::new().pick_files() {
                     let mut added = 0;
                     for path in paths {
@@ -148,7 +148,7 @@ impl App {
                     place = Some(e.clone());
                 }
                 let sure = self.my_elements.removing.as_ref() == Some(&e.path);
-                if ui.small_button(if sure { "Sure? Remove" } else { "✕" }).on_hover_text("Take it off this list (the file itself is kept)").clicked() {
+                if ui.small_button(if sure { "Sure? Remove" } else { "\u{E4F6}" }).on_hover_text("Take it off this list (the file itself is kept)").clicked() {
                     if sure {
                         remove = Some(e.path.clone());
                     } else {

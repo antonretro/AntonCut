@@ -124,7 +124,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("★ {}", p.name)).strong());
                     ui.label(egui::RichText::new(format!("({:.1}s · {} FX)", p.duration.secs(), p.effects.iter().filter(|e| e.on).count())).small().color(DIM));
-                    if ui.small_button("✎ Edit").clicked() {
+                    if ui.small_button("\u{E3B4} Edit").clicked() {
                         edit_id = Some(p.id.clone());
                     }
                     if ui.small_button("Delete").clicked() {

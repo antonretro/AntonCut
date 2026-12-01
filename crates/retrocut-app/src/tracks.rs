@@ -1653,7 +1653,7 @@ impl App {
                 }
                 // Several clips selected: pulling them together is one click away.
                 if self.tracks.multi.len() > 1 && self.tracks.multi.contains(&id) {
-                    if ui.button("🧲 Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
+                    if ui.button("\u{E680} Magnet together").on_hover_text("The selected clips slide back to meet each other on their rows, keeping their order: no gaps between them").clicked() {
                         let ids = self.tracks.multi.clone();
                         let mut n = 0;
                         self.edit("Magnet together", |t| {

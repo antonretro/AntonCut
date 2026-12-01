@@ -190,7 +190,7 @@ fn fx_sliders(old: &[Effect], new: &[Effect]) -> Vec<SliderMove> {
                     occurrence,
                     from_frac: from,
                     to_frac: to,
-                    value_text: format!("{} ◆ {:.0}%", nfx.name(), to * 100.0),
+                    value_text: format!("{} \u{E1EC} {:.0}%", nfx.name(), to * 100.0),
                 });
             } else if ofx.is_none_or(|o| (o.amount - nfx.amount).abs() > 1e-4) {
                 let from = ofx.map_or(0.0, |o| o.amount).clamp(0.0, 1.0);
@@ -1267,7 +1267,7 @@ impl App {
                         ui.label(egui::RichText::new(app).size(11.0).color(DIM));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if linked {
-                                ui.label(egui::RichText::new("✓ Linked").size(11.0).color(crate::theme::OK));
+                                ui.label(egui::RichText::new("\u{E182} Linked").size(11.0).color(crate::theme::OK));
                             } else if self.inst.ai.connect_rx.is_none() && ui.button("Connect").on_hover_text(format!("Let {name} use AntonCut's editing tools")).clicked() {
                                 let (tx, rx) = std::sync::mpsc::channel();
                                 let (exe, which) = (exe.clone(), name);

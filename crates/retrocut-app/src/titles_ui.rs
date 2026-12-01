@@ -826,7 +826,7 @@ fn title_style(ui: &mut egui::Ui, look: &mut TitleLook, two_lines: bool) {
             let next = current_idx.map(|i| (i + 1) % n).unwrap_or(0);
             *look = all_presets[next].3.clone();
         }
-        let arrow = if open { "▴" } else { "▾" };
+        let arrow = if open { "\u{E13C}" } else { "\u{E136}" };
         let btn_w = (ui.available_width() - 4.0).max(60.0);
         if ui.add_sized([btn_w, 20.0], egui::Button::new(format!("{current_name} {arrow}")))
             .on_hover_text("Open look list (stays open so you can try looks live)")

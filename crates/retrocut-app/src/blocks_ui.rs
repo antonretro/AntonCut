@@ -118,7 +118,7 @@ impl App {
                     insert = Some(path.clone());
                 }
                 let sure = self.blocks.deleting.as_ref() == Some(&path);
-                if ui.small_button(if sure { "Sure? Delete" } else { "✕" }).on_hover_text("Delete this block (your projects are not changed)").clicked() {
+                if ui.small_button(if sure { "Sure? Delete" } else { "\u{E4F6}" }).on_hover_text("Delete this block (your projects are not changed)").clicked() {
                     if sure {
                         remove = Some(path.clone());
                     } else {

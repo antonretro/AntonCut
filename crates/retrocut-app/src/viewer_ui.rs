@@ -60,7 +60,7 @@ impl App {
                 let r = ui.interact(b, ui.id().with("viewer_second_screen"), Sense::click());
                 p.rect_filled(b, 3.0, if on { accent().linear_multiply(0.22) } else if r.hovered() { theme::HOVER } else { BG2 });
                 p.rect_stroke(b, 3.0, Stroke::new(1.0_f32, if on { accent() } else { LINE }), StrokeKind::Inside);
-                p.text(b.center(), Align2::CENTER_CENTER, "⧉ 2nd", FontId::proportional(10.0), TEXT);
+                p.text(b.center(), Align2::CENTER_CENTER, "\u{E64C} 2nd", FontId::proportional(10.0), TEXT);
                 if r.on_hover_text("Viewer on a second screen: opens the picture in a window of its own to drag onto your other monitor (double-click it for full screen). Click again to close it.").clicked() {
                     crate::second_screen::set(ui.ctx(), !on);
                 }
@@ -414,7 +414,7 @@ impl App {
 
             let ex_resp = ui.interact(exit_r, ui.id().with("yt_exit"), Sense::click());
             fg.rect_filled(exit_r, 3.0, if ex_resp.hovered() { accent() } else { Color32::from_rgba_unmultiplied(255, 255, 255, 24) });
-            fg.text(exit_r.center(), Align2::CENTER_CENTER, "✕ Exit Fullscreen", FontId::proportional(11.0), Color32::WHITE);
+            fg.text(exit_r.center(), Align2::CENTER_CENTER, "\u{E4F6} Exit Fullscreen", FontId::proportional(11.0), Color32::WHITE);
             if ex_resp.clicked() {
                 self.viewer_fullscreen = false;
             }
@@ -542,7 +542,7 @@ fn paint_youtube_guide(p: &egui::Painter, r: Rect, played: f64) {
     let cy = r.bottom() - controls_h * 0.5;
     let s = (15.0 * u).max(9.0);
     label(Pos2::new(r.left() + 24.0 * u, cy), "▶   ⏭   🔊   0:00 / 10:00", Align2::LEFT_CENTER, s);
-    label(Pos2::new(r.right() - 24.0 * u, cy), "CC   ⚙   ▭   ⛶", Align2::RIGHT_CENTER, s);
+    label(Pos2::new(r.right() - 24.0 * u, cy), "CC   ⚙   \u{E3F0}   ⛶", Align2::RIGHT_CENTER, s);
     // The channel's branding watermark: bottom right, just above the play bar.
     let side = 56.0 * u;
     let mark = Rect::from_min_size(Pos2::new(r.right() - 16.0 * u - side, bar_y - 16.0 * u - side), Vec2::splat(side));

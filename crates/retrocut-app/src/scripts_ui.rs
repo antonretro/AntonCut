@@ -200,7 +200,7 @@ impl App {
                 }
             });
             for line in &last.lines {
-                ui.add(egui::Label::new(egui::RichText::new(format!("✓  {line}")).color(TEXT).small()).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(format!("\u{E182}  {line}")).color(TEXT).small()).wrap());
             }
         });
         undo

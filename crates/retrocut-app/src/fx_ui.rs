@@ -559,7 +559,7 @@ impl App {
                                     apply_preset = Some((pname.clone(), stack.clone()));
                                     ui.close_menu();
                                 }
-                                if ui.small_button("✕").clicked() {
+                                if ui.small_button("\u{E4F6}").clicked() {
                                     delete_preset = Some(pname.clone());
                                 }
                             });
