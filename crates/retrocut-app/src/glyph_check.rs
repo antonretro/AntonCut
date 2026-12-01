@@ -47,6 +47,30 @@ fn literal_chars(src: &str) -> Vec<(char, usize)> {
     out
 }
 
+/// Every Phosphor icon must be drawn by Phosphor itself, not by a backup
+/// font that has its own picture on the same private code (Segoe UI Symbol
+/// does), in ordinary text and in titles.
+#[test]
+fn icons_are_drawn_by_phosphor() {
+    let mut defs = FontDefinitions::default();
+    anton_ui::theme::install_fonts(&mut defs);
+    for family in [
+        FontFamily::Proportional,
+        FontFamily::Name(anton_ui::theme::STRONG.into()),
+        FontFamily::Name(anton_ui::theme::BOLD.into()),
+    ] {
+        let chain = &defs.families[&family];
+        for icon in anton_ui::icons::Icon::ALL {
+            let ch = icon.outline().chars().next().unwrap();
+            let first = chain.iter().find(|name| {
+                let d = &defs.font_data[*name];
+                FontRef::try_from_slice_and_index(&d.font, d.index).is_ok_and(|f| f.glyph_id(ch).0 != 0)
+            });
+            assert_eq!(first.map(String::as_str), Some("phosphor"), "{icon:?} in {family:?}");
+        }
+    }
+}
+
 #[test]
 fn every_label_symbol_has_a_glyph() {
     let mut defs = FontDefinitions::default();

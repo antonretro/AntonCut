@@ -21,9 +21,6 @@ impl App {
                 self.file_menu(ui, ctx);
                 self.timeline_menu_bar(ui);
                 self.help_menu(ui);
-                if ui.button(Icon::Docs.label("Documentation")).on_hover_text("How to use AntonCut: guides for every part of the editor (F1)").clicked() {
-                    self.learn.open = true;
-                }
                 let (search, _) = ui.allocate_exact_size(Vec2::new(26.0, 20.0), Sense::hover());
                 if icon_at(ui, search, "command-search", Icon::Search, &format!("Search every command   {}", commands::SEARCH_KEYS), true, self.cmds.open) {
                     self.cmds.show();
