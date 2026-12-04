@@ -1097,13 +1097,42 @@ pub struct Spoken {
     pub end: f64,
     /// Which stretch between cuts it falls in.
     cut: Option<usize>,
-    /// Which main-track picture clip it is heard over (by the middle of the
-    /// word). A voiceover laid over many cuts is one sound clip, so `cut`
-    /// alone never changes; this makes the caption change with the picture.
+    /// Which stretch of picture it is heard over (by the middle of the
+    /// word): the picture changes at every cut between video clips, on the
+    /// main track or a video row above it. A voiceover laid over many cuts
+    /// is one sound clip, so `cut` alone never changes; this makes the
+    /// caption change with the picture.
     pic: Option<usize>,
+    /// When that stretch of picture starts (timeline seconds).
+    pic_from: f64,
     /// Where it came from: the media file and the word's place in its transcript.
     pub media: MediaId,
     pub index: usize,
+}
+
+/// A caption line's start or end moved by hand, by `secs`, from where the
+/// rules put it. It belongs to the word the line starts with (for a start)
+/// or ends with (for an end), so it follows that word through later cuts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaptionNudge {
+    pub media: MediaId,
+    pub index: usize,
+    /// The line's start (true) or its end (false).
+    pub start: bool,
+    pub secs: f64,
+}
+
+/// The nudge for this word and edge, if any.
+pub fn nudge_of(nudges: &[CaptionNudge], w: &Spoken, start: bool) -> f64 {
+    nudges.iter().find(|n| n.media == w.media && n.index == w.index && n.start == start).map_or(0.0, |n| n.secs)
+}
+
+/// Set (or with 0, clear) the nudge for this word and edge.
+pub fn set_nudge(nudges: &mut Vec<CaptionNudge>, w: &Spoken, start: bool, secs: f64) {
+    nudges.retain(|n| !(n.media == w.media && n.index == w.index && n.start == start));
+    if secs.abs() > 1e-4 {
+        nudges.push(CaptionNudge { media: w.media, index: w.index, start, secs });
+    }
 }
 
 /// One caption on screen.
@@ -1194,7 +1223,7 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
                 let mut from = shown;
                 for (k, part) in parts.iter().enumerate() {
                     let till = if k + 1 == parts.len() { end } else { from + (end - shown) * part.chars().count() as f64 / letters };
-                    out.push(Spoken { text: part.clone(), start: from, end: till, cut: Some(clip_cut), pic: None, media, index });
+                    out.push(Spoken { text: part.clone(), start: from, end: till, cut: Some(clip_cut), pic: None, pic_from: 0.0, media, index });
                     from = till;
                 }
             }
@@ -1228,9 +1257,24 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    // Where the picture changes: every cut on the main track, and where a
+    // video clip on a row above starts or ends (stills such as a logo don't
+    // count, so a logo popping in doesn't split a caption).
+    let mut edges: Vec<f64> = spans.iter().flat_map(|s| [s.start.secs(), s.end.secs()]).collect();
+    for c in tl.connected.iter().filter(|c| c.lane > 0) {
+        let moving = project.media(c.media).is_some_and(|m| m.has_video && !m.still);
+        if let (true, Some(start)) = (moving, tl.connected_start(c)) {
+            edges.extend([start.secs(), (start + c.duration).secs()]);
+        }
+    }
+    edges.sort_by(f64::total_cmp);
+    edges.dedup_by(|b, a| (*b - *a).abs() < 1e-3);
     for w in &mut out {
         let mid = (w.start + w.end) / 2.0;
-        w.pic = spans.iter().position(|s| mid >= s.start.secs() - 1e-6 && mid < s.end.secs());
+        if let Some(k) = edges.windows(2).position(|e| mid >= e[0] - 1e-6 && mid < e[1]) {
+            w.pic = Some(k);
+            w.pic_from = edges[k];
+        }
     }
     sentence_case(&mut out);
     (out, stretches)
@@ -1265,7 +1309,7 @@ pub fn lines(project: &Project) -> Vec<Line> {
     // A line never holds more letters than fit across the frame in this style.
     let mut rules = project.captions.rules.clone();
     rules.max_chars = rules.max_chars.min(chars_that_fit(&project.captions.look(), project.captions.anim));
-    build(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &rules)
+    build_with(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &rules, &project.timeline.caption_nudges)
 }
 
 /// How many letters of a caption line fit across the frame in this look,
@@ -1386,6 +1430,11 @@ const PIC_EARLY: f64 = 0.4;
 /// Turn words into caption lines. `cuts` are the footage clips as (start,
 /// end) seconds; a new line starts at every cut. Edges are snapped to frames.
 pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &CaptionRules) -> Vec<Line> {
+    build_with(words, cuts, fps, s, &[])
+}
+
+/// [`build`] with the edges moved by hand applied on top of the rules.
+pub fn build_with(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &CaptionRules, nudges: &[CaptionNudge]) -> Vec<Line> {
     struct Cap {
         words: Vec<Spoken>,
         start: f64,
@@ -1409,11 +1458,20 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
         // The first line over a new picture clip changes with the picture:
         // speech that starts a moment after the cut, or a voiceover word that
         // runs a moment ahead of it, still shows its line from the cut itself.
-        if let Some(pic) = caps[i].pic.and_then(|k| cuts.get(k)) {
+        if caps[i].pic.is_some() {
+            let cut_at = caps[i].words[0].pic_from;
             let first_over_it = i == 0 || caps[i - 1].pic != caps[i].pic;
-            if first_over_it && caps[i].start >= pic.0 - PIC_EARLY && caps[i].start - pic.0 <= s.cut_lead {
-                caps[i].start = pic.0;
+            if first_over_it && caps[i].start >= cut_at - PIC_EARLY && caps[i].start - cut_at <= s.cut_lead {
+                caps[i].start = cut_at;
             }
+        }
+    }
+    // Starts moved by hand, never before the line before starts.
+    for i in 0..caps.len() {
+        let n = nudge_of(nudges, &caps[i].words[0], true);
+        if n != 0.0 {
+            let floor = if i == 0 { 0.0 } else { caps[i - 1].start + 0.05 };
+            caps[i].start = (caps[i].start + n).max(floor).max(0.0);
         }
     }
     // Ends after every start is settled, so a line held to the next one's
@@ -1433,13 +1491,20 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
             None => (end + s.tail).min(limit),
         };
     }
+    // Ends moved by hand, never before the line's own start.
+    for c in caps.iter_mut() {
+        let n = nudge_of(nudges, &c.words[c.words.len() - 1], false);
+        if n != 0.0 {
+            c.finish = (c.finish + n).max(c.start + 0.05);
+        }
+    }
 
     // A video whose voice starts in its first moments has its first caption
     // up from the very first frame, as in Anthony's Shorts made in Resolve
     // (music, picture and caption at 0:00, the voice by about 0.1 s). After
     // the rule above, which starts a line with its own clip.
     if let Some(first) = caps.first_mut() {
-        if first.start > 0.0 && first.start <= s.cut_lead {
+        if first.start > 0.0 && first.start <= s.cut_lead && nudge_of(nudges, &first.words[0], true) == 0.0 {
             first.start = 0.0;
         }
     }
@@ -1971,7 +2036,7 @@ mod tests {
                 t += 1.0;
                 continue;
             }
-            out.push(Spoken { text: word.into(), start: t, end: t + 0.25, cut: None, pic: None, media: 1, index });
+            out.push(Spoken { text: word.into(), start: t, end: t + 0.25, cut: None, pic: None, pic_from: 0.0, media: 1, index });
             t += 0.3;
         }
         out
@@ -2137,6 +2202,61 @@ mod tests {
     }
 
     #[test]
+    fn captions_follow_cuts_on_a_video_row_above_the_main_track() {
+        // Like the 3DS Phone Short: the main track is one long clip, the
+        // shots sit on V2, the voiceover on a sound row; a still logo on V3.
+        let mut p = Project::default();
+        let item = |p: &mut Project, name: &str, video: bool, still: bool| {
+            p.add_media(MediaItem {
+                id: 0, path: name.into(), name: name.into(), duration: Time::from_secs(10.0),
+                width: if video { 1080 } else { 0 }, height: if video { 1920 } else { 0 }, fps: if video { 30.0 } else { 0.0 },
+                has_video: video, has_audio: !video, vfr: false, still, codec: String::new(),
+            })
+        };
+        let (gap, shot, logo, vo) = (item(&mut p, "gap.png", true, true), item(&mut p, "a.mp4", true, false), item(&mut p, "logo.png", true, true), item(&mut p, "vo.wav", false, false));
+        let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
+        p.transcripts.insert(vo, vec![word("one", 0.2), word("two", 0.7), word("three", 1.85), word("four", 2.4)]);
+        let main = p.timeline.append(gap, "gap", Time::ZERO, Time::from_secs(4.0), Time::from_secs(10.0)).unwrap();
+        p.timeline.connect(main, Time::ZERO, shot, "a", Time::ZERO, Time::from_secs(2.0), 1).unwrap();
+        p.timeline.connect(main, Time::from_secs(2.0), shot, "b", Time::from_secs(5.0), Time::from_secs(2.0), 1).unwrap();
+        p.timeline.connect(main, Time::from_secs(1.0), logo, "logo", Time::ZERO, Time::from_secs(0.5), 2).unwrap();
+        p.timeline.connect(main, Time::ZERO, vo, "vo", Time::ZERO, Time::from_secs(4.0), -1).unwrap();
+        let lines = lines(&p);
+        let texts: Vec<String> = lines.iter().map(|l| l.text()).collect();
+        assert_eq!(texts, ["One two", "three four"], "{lines:?}");
+        assert_eq!(lines[1].start, Time::from_secs(2.0), "the line changes on the V2 cut, not at 1.85 s");
+    }
+
+    #[test]
+    fn a_caption_edge_moved_by_hand_stays_moved() {
+        let mut p = Project::default();
+        let m = p.add_media(MediaItem {
+            id: 0, path: "a.mp4".into(), name: "a.mp4".into(), duration: Time::from_secs(10.0),
+            width: 1920, height: 1080, fps: 30.0, has_video: true, has_audio: true, vfr: false, still: false, codec: String::new(),
+        });
+        let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
+        p.transcripts.insert(m, vec![word("one.", 1.0), word("two", 2.0), word("three.", 2.4)]);
+        p.timeline.append(m, "a", Time::ZERO, Time::from_secs(5.0), Time::from_secs(10.0)).unwrap();
+        let before = lines(&p);
+        assert_eq!(before.len(), 2, "{before:?}");
+        // Bring the second line in half a second early: the first gives way.
+        set_nudge(&mut p.timeline.caption_nudges, &before[1].words[0], true, -0.5);
+        let after = lines(&p);
+        assert!((after[1].start.secs() - (before[1].start.secs() - 0.5)).abs() < 0.04, "{after:?}");
+        assert_eq!(after[0].end, after[1].start);
+        // Keep the last line up a second longer.
+        let last = after[1].words.last().unwrap().clone();
+        set_nudge(&mut p.timeline.caption_nudges, &last, false, 1.0);
+        let longer = lines(&p);
+        assert!((longer[1].end.secs() - (after[1].end.secs() + 1.0)).abs() < 0.04, "{longer:?}");
+        // Back to 0 clears it.
+        set_nudge(&mut p.timeline.caption_nudges, &last, false, 0.0);
+        set_nudge(&mut p.timeline.caption_nudges, &before[1].words[0], true, 0.0);
+        assert!(p.timeline.caption_nudges.is_empty());
+        assert_eq!(lines(&p), before);
+    }
+
+    #[test]
     fn a_hyphenated_word_lights_up_part_by_part_but_reads_as_one() {
         assert_eq!(hyphen_parts("3DS-style"), ["3DS-", "style"]);
         assert_eq!(hyphen_parts("well-"), ["well-"]);
@@ -2280,7 +2400,7 @@ mod tests {
         let mut p = Project::default();
         let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
         p.transcripts.insert(1, vec![word("teh", 0.0), word("decomp", 0.3), word("project", 0.6)]);
-        let spoken = |i: usize, t: &str| Spoken { text: t.into(), start: 0.0, end: 0.0, cut: None, pic: None, media: 1, index: i };
+        let spoken = |i: usize, t: &str| Spoken { text: t.into(), start: 0.0, end: 0.0, cut: None, pic: None, pic_from: 0.0, media: 1, index: i };
         let line = Line { start: Time::ZERO, end: Time::from_secs(1.0), words: vec![spoken(0, "teh"), spoken(1, "decomp")] };
         // Same number of words: only the text changes.
         retext(&mut p, &line, "the decomp").unwrap();

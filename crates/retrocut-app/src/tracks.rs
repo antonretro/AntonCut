@@ -589,6 +589,8 @@ pub struct State {
     pub lanes_view: Option<Rect>,
     /// A keyframe diamond being dragged along a Motion sub-layer.
     pub key_drag: Option<crate::sublayers::KeyDrag>,
+    /// A caption line's edge being dragged on the Captions row.
+    pub caption_drag: Option<crate::sublayers::CaptionDrag>,
     /// Keyframes picked on the Motion and Effects rows (click a diamond,
     /// Ctrl or Shift+click for more), for the Ease button.
     pub key_sel: Vec<retrocut_core::ease_keys::KeyRef>,
@@ -631,6 +633,7 @@ impl Default for State {
             zoom_goal: None,
             lanes_view: None,
             key_drag: None,
+            caption_drag: None,
             key_sel: Vec::new(),
             renaming: None,
             integrated_audio: true,

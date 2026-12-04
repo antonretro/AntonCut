@@ -174,6 +174,19 @@ pub struct KeyDrag {
     snapshot: Timeline,
 }
 
+/// A caption line's start or end being dragged on the Captions row. Like a
+/// trim, every frame works from the timeline as it was when the drag began.
+pub struct CaptionDrag {
+    /// The word the line starts (start edge) or ends (end edge) with.
+    word: captions::Spoken,
+    start: bool,
+    /// The edge's time and its hand-made shift when the drag began.
+    from: f64,
+    base: f64,
+    start_x: f32,
+    snapshot: Timeline,
+}
+
 // ---- track header (pure) -----------------------------------------------------
 
 /// A toggle button on a track header.
@@ -347,9 +360,27 @@ enum Hit {
     Key(ClipId, Time, Time, Option<usize>),
     Effects(ClipId),
     Caption(usize),
+    /// A caption line's start (true) or end edge.
+    CaptionEdge(usize, bool),
 }
 
 impl App {
+    /// What dragging an edge of caption line `n` moves: the word it belongs
+    /// to, whether that is a line's start, and the edge's time now. The end
+    /// of a line that runs straight into the next is the next line's start,
+    /// so dragging it moves that boundary for both.
+    fn caption_edge(&self, n: usize, start: bool) -> Option<(captions::Spoken, bool, f64)> {
+        let lines = self.caption_lines();
+        let line = lines.get(n)?;
+        if start {
+            return Some((line.words.first()?.clone(), true, line.start.secs()));
+        }
+        match lines.get(n + 1).filter(|next| next.start == line.end) {
+            Some(next) => Some((next.words.first()?.clone(), true, next.start.secs())),
+            None => Some((line.words.last()?.clone(), false, line.end.secs())),
+        }
+    }
+
     // ---- which tracks, which clips ---------------------------------------------
 
     /// The clips drawn on a track. A sound track also counts the sound of
@@ -943,7 +974,7 @@ impl App {
         snapping: bool,
     ) -> SubOutcome {
         let mut out = SubOutcome::default();
-        if open.is_empty() && self.tracks.key_drag.is_none() {
+        if open.is_empty() && self.tracks.key_drag.is_none() && self.tracks.caption_drag.is_none() {
             return out;
         }
         let x_of = |t: Time| ox + t.secs() as f32 * pps;
@@ -1102,6 +1133,13 @@ impl App {
                                 p.with_clip_rect(block.intersect(rows_view)).text(block.left_center() + Vec2::new(5.0, 0.0), Align2::LEFT_CENTER, shown, font, Color32::WHITE);
                             }
                             hits.push((block, Hit::Caption(n)));
+                            // Its edges, on top: drag to bring the line in
+                            // earlier or later, or keep it up longer.
+                            if block.width() >= 10.0 {
+                                let edge = |x: f32| Rect::from_min_max(Pos2::new(x - 4.0, block.top()), Pos2::new(x + 4.0, block.bottom()));
+                                hits.push((edge(block.left()), Hit::CaptionEdge(n, true)));
+                                hits.push((edge(block.right()), Hit::CaptionEdge(n, false)));
+                            }
                         }
                     }
                 }
@@ -1120,10 +1158,21 @@ impl App {
                 }
             }
         }
+        if let Some(Hit::CaptionEdge(_, start)) = ui.ctx().pointer_hover_pos().and_then(hit_at) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            let tip = if *start { "Drag to bring this caption in earlier or later" } else { "Drag to keep this caption up longer or shorter" };
+            resp.clone().on_hover_text(format!("{tip}. The words keep their timing. Double-click the edge to put it back."));
+        }
         if resp.drag_started_by(egui::PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if let Some(pos) = from.filter(|p| rows_view.contains(*p)) {
-                if let Some(Hit::Key(id, at, start, effect)) = hit_at(pos) {
+                if let Some(Hit::CaptionEdge(n, start)) = hit_at(pos) {
+                    out.claimed = true;
+                    if let Some((word, start, from)) = self.caption_edge(*n, *start) {
+                        let base = captions::nudge_of(&self.project.timeline.caption_nudges, &word, start);
+                        self.tracks.caption_drag = Some(CaptionDrag { word, start, from, base, start_x: pos.x, snapshot: self.project.timeline.clone() });
+                    }
+                } else if let Some(Hit::Key(id, at, start, effect)) = hit_at(pos) {
                     out.claimed = true;
                     if self.clip_locked(*id) {
                         self.status = "That clip's track is locked. Unlock it on its header to change it.".into();
@@ -1196,6 +1245,36 @@ impl App {
             }
         }
 
+        if let Some(drag) = self.tracks.caption_drag.take() {
+            out.claimed = true;
+            if resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let mut at = (drag.from + ((pos.x - drag.start_x) / pps) as f64).max(0.0);
+                    if snapping {
+                        let points = tracks::snap_points(&drag.snapshot, Some(self.playhead), None);
+                        if let Some(s) = tracks::snap(at, &points, pps, tracks::SNAP_PX) {
+                            at = s;
+                            out.guide = Some(s);
+                        }
+                    }
+                    let mut next = drag.snapshot.clone();
+                    captions::set_nudge(&mut next.caption_nudges, &drag.word, drag.start, drag.base + at - drag.from);
+                    if next != self.project.timeline {
+                        self.project.timeline = next;
+                        self.rev += 1;
+                    }
+                    let what = if drag.start { "Caption in" } else { "Caption out" };
+                    self.status = format!("{what} {:+.2}s", at - drag.from);
+                }
+                self.tracks.caption_drag = Some(drag);
+            } else if self.project.timeline != drag.snapshot {
+                self.history.record_named(drag.snapshot, "Moved a caption edge");
+                self.dirty = true;
+                self.rev += 1;
+                self.status = "Moved a caption edge (Ctrl+Z undoes it)".into();
+            }
+        }
+
         // Clicks.
         let clicked = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.double_clicked()).filter(|p| rows_view.contains(*p));
         if let Some(pos) = clicked {
@@ -1227,6 +1306,24 @@ impl App {
                     if self.selected == Some(*id) {
                         let kind = self.inspector_kind(*id);
                         inspector_ui::remember_tab(ui.ctx(), kind, inspector_ui::Tab::Effects);
+                    }
+                }
+                Some(Hit::CaptionEdge(n, start)) => {
+                    out.claimed = true;
+                    // Double-click an edge: back to where the rules put it.
+                    if resp.double_clicked() {
+                        if let Some((word, start, _)) = self.caption_edge(*n, *start) {
+                            let before = self.project.timeline.clone();
+                            captions::set_nudge(&mut self.project.timeline.caption_nudges, &word, start, 0.0);
+                            if self.project.timeline != before {
+                                self.history.record_named(before, "Put a caption edge back");
+                                self.dirty = true;
+                                self.rev += 1;
+                                self.status = "Caption edge put back".into();
+                            }
+                        }
+                    } else if let Some(line) = self.caption_lines().get(*n) {
+                        self.seek(if *start { line.start } else { line.end });
                     }
                 }
                 Some(Hit::Caption(n)) => {
