@@ -1,13 +1,34 @@
 # AntonCut
 
-An open-source video editor written in Rust, built for antonretro videos:
-retro game footage, decomp devlogs, narrated videos and Shorts.
+**The free, open-source video editor built for YouTubers and content creators.**
 
-- **Magnetic timeline**: clips snap together, so there are never gaps.
-- **One edit, many formats**: YouTube, Shorts, Reels, Instagram, TikTok.
-- **Fast**: native Rust + GPU, opens in well under a second.
+Most free editors are general tools you have to bend into a YouTube
+workflow. AntonCut starts there: Shorts, captions, voice-overs, thumbnails
+and a check before you post are built in.
 
-Status: **milestone 1** (early). See [PLAN.md](PLAN.md) for the full roadmap.
+## Why AntonCut
+
+- **An AI can edit with you.** About 200 built-in tools let Claude (or any
+  MCP-capable AI) cut, trim, caption, mix, check and export your video while
+  you watch it happen in the window. Ask "make this a Short" or "tighten the
+  pauses" and it does the work; every step is a normal undo.
+- **A quality check before you post.** Finds cut-off words, repeated
+  footage, gaps, black frames and loudness problems, and offers to fix them.
+- **Made for creators.** Shorts / Reels / TikTok layouts from one edit,
+  word-by-word captions, voice clean-up, a Prompter for recording to a
+  script, three-Shorts-from-one-video, sponsor blocks and YouTube chapters.
+- **Gaming and retro tools.** 3DS dual-screen layouts, show-as-4:3, sharp
+  pixel scaling, and finding shots inside long game captures.
+- **Fast and light.** Native Rust + GPU, one exe, no install, opens in well
+  under a second and runs on a modest PC.
+- **Magnetic timeline that never deletes what's behind.** Clips snap
+  together with no gaps, and dropping a clip stacks it instead of erasing.
+- **Free and open.** MIT licensed. Contributions welcome: see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Download the latest build from
+[AntonCut-releases](https://github.com/antonretro/AntonCut-releases/releases).
+Status: **beta**. See [PLAN.md](PLAN.md) for the roadmap.
 
 ## What works now
 
@@ -118,9 +139,14 @@ claude mcp add retrocut -- "C:/path/to/AntonCut.exe" --mcp
 
 ## Build
 
+Clone [anton-ui](https://github.com/antonretro/anton-ui) next to this
+folder (it is found by path), then:
+
 ```bash
 cargo run --release -p retrocut-app
 ```
+
+More in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
 cargo test --workspace

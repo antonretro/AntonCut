@@ -174,17 +174,24 @@ pub(crate) fn clipped_words(project: &retrocut_core::Project, waves: &std::colle
         let mut loaded: std::collections::HashMap<retrocut_core::MediaId, Option<Vec<f32>>> = Default::default();
         let mut out = Vec::new();
         for &(id, media, lane, start, src_in, dur) in &all {
-            let voice = tl.sound(id).is_some_and(|s| s.voice && !s.mute) || project.transcripts.contains_key(&media);
             let Some(item) = project.media(media).filter(|m| m.has_audio) else { continue };
-            if !voice {
+            let (end, src_out) = (start + dur, src_in + dur);
+            // Only sound that is heard: not a muted clip or row (the phone
+            // footage on a muted V2 isn't a cut-off word).
+            if tl.sound(id).is_some_and(|s| s.mute) || tl.mix.track_gain(lane) == 0.0 {
                 continue;
             }
-            let (end, src_out) = (start + dur, src_in + dur);
+            // Only a voice: a clip marked as one, or a word said near the cut.
+            // Music with a stray transcript ("la la") is not a voice.
+            let near_word = project.transcripts.get(&media).is_some_and(|w| w.iter().any(|w| w.end.secs() > src_out - 0.6 && w.start.secs() < src_out + 0.3));
+            if !(tl.sound(id).is_some_and(|s| s.voice) || near_word) {
+                continue;
+            }
             // The recording carries straight on in the next clip: not a cut.
             if all.iter().any(|o| o.1 == media && o.2 == lane && (o.3 - end).abs() < 0.02 && (o.4 - src_out).abs() < 0.02) {
                 continue;
             }
-            let peaks = loaded.entry(media).or_insert_with(|| waves.get(&media).cloned().or_else(|| retrocut_media::thumbs::waveform(&item.path)));
+            let peaks = loaded.entry(media).or_insert_with(|| waves.get(&media).cloned().or_else(|| retrocut_media::thumbs::cached_waveform(&item.path)));
             let Some(peaks) = peaks.as_deref() else { continue };
             let lost = retrocut_core::takes::sound_past_cut(peaks, rate, src_out, retrocut_core::takes::quiet_level(peaks));
             if lost < 0.06 {

@@ -55,6 +55,10 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Space)) {
             self.toggle_play();
         }
+        if ctx.input(|i| i.modifiers.command && !i.modifiers.alt && !i.modifiers.shift && i.key_pressed(Key::L)) {
+            self.loop_play = !self.loop_play;
+            self.status = if self.loop_play { "Loop playback on: it plays again from the start at the end." } else { "Loop playback off." }.into();
+        }
         if ctx.input(|i| i.key_pressed(Key::F9)) {
             self.toggle_game_recording();
         }

@@ -109,7 +109,7 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ("ungroup", "Remove a section label. Its clips stay.", &["group_id:number"]),
     ("delete_group", "Delete a section and every clip in it. Later clips close up.", &["group_id:number"]),
     ("split_at", "Cut the storyline clip at a timeline time.", &["time:number"]),
-    ("trim_clip", "Trim a storyline or connected clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Storyline clips ripple later clips; connected clips trim in place.", &["clip_id:number", "start_delta?:number", "end_delta?:number"]),
+    ("trim_clip", "Trim a storyline or connected clip. start_delta > 0 cuts from the front; end_delta < 0 cuts from the end. Storyline clips ripple later clips; connected clips trim in place. A voice clip whose new end would cut off a word (the soft S, F or X) is lengthened to where the sound stops, if its row has room; exact=true cuts exactly where asked.", &["clip_id:number", "start_delta?:number", "end_delta?:number", "exact?:boolean"]),
     ("delete_clip", "Delete one or more clips (pass clip_id or clip_ids array). Later storyline clips close the space.", &["clip_id?:number", "clip_ids?:numbers"]),
     ("move_clip", "Move a storyline clip to a new position (0 = first), or move a connected clip to timeline time `at` and/or track `lane` (1 = V2, 2 = V3..., -1 = A2...).", &["clip_id:number", "index?:number", "at?:number", "lane?:number"]),
     ("set_format", "Switch the output format by name, e.g. \"Shorts 9:16\".", &["name:string"]),
@@ -663,6 +663,21 @@ impl Server {
             Some(p) if self.windows.owner_of(Path::new(p)).is_some() => Err("that project is open in an AntonCut window: use open_project to edit it, or pick another file".into()),
             _ => Ok(()),
         }
+    }
+
+    /// How much longer a connected voice clip must be so its end doesn't cut
+    /// off a word (the S of "updates"), if the quality check says it does and
+    /// its row has room before the next clip. None: fine as it is.
+    fn word_tail_room(&self, clip: retrocut_core::ClipId) -> Option<f64> {
+        let tl = &self.project.timeline;
+        let c = tl.connected.iter().find(|c| c.id == clip)?;
+        let end = (tl.connected_start(c)? + c.duration).secs();
+        let add = crate::check_ui::clipped_words(&self.project, &Default::default())
+            .into_iter()
+            .filter(|p| (p.at - end).abs() < 0.01)
+            .find_map(|p| p.fix?.tool.filter(|(_, a)| a["clip_id"].as_u64() == Some(clip)).and_then(|(_, a)| a["end_delta"].as_f64()))?;
+        let next = tl.connected.iter().filter(|o| o.id != clip && o.lane == c.lane).filter_map(|o| tl.connected_start(o)).map(|s| s.secs()).filter(|s| *s > end - 0.001).fold(f64::INFINITY, f64::min);
+        (end + add <= next + 1e-6).then_some(add)
     }
 
     /// Save after a change. With a window open, the window does that.
@@ -1391,6 +1406,15 @@ impl Server {
                     }
                     Ok(())
                 })?;
+                // A voice clip's new end must not cut off the end of a word
+                // (the soft S of "updates"): lengthen it to where the sound
+                // really stops, if the row has room. exact=true keeps the cut.
+                if is_conn && back != 0.0 && !a["exact"].as_bool().unwrap_or(false) {
+                    if let Some(add) = self.word_tail_room(clip) {
+                        self.edit(|t| t.trim_connected_end(clip, Time::from_secs(add), max_len).map(|_| ()))?;
+                        return self.changed(format!("Trimmed, plus {add:.2} s so the end of the word isn't cut off (pass exact=true to cut exactly)"));
+                    }
+                }
                 self.changed("Trimmed")
             }
             "delete_clip" => {
@@ -2592,7 +2616,7 @@ impl Server {
                     let Some(start) = tl.connected_start(c) else { continue };
                     let peaks = waves
                         .entry(c.media)
-                        .or_insert_with(|| self.project.media(c.media).and_then(|m| retrocut_media::thumbs::waveform(&m.path)))
+                        .or_insert_with(|| self.project.media(c.media).and_then(|m| retrocut_media::thumbs::cached_waveform(&m.path)))
                         .as_deref();
                     let (from, to) = (c.source_in.secs(), (c.source_in + c.duration).secs());
                     let (s, e) = (start.secs(), (start + c.duration).secs());

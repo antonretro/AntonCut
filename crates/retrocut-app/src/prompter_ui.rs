@@ -433,7 +433,21 @@ impl App {
             });
             match pr.stage {
                 Stage::Ready => {
-                    let (start, cancel) = self.prompter_ready(ui, rect, &mut pr);
+                    let (start, cancel, free) = self.prompter_ready(ui, rect, &mut pr);
+                    if free {
+                        if let Some(p) = pr.preview.take() {
+                            let _ = p.finish();
+                        }
+                        match RecordingSession::start(self.new_voiceover_file()) {
+                            Ok(session) => {
+                                self.vo.loudest = 0.0;
+                                self.vo.rec = Some(session);
+                                self.status = "Recording… press \"Stop and add to the timeline\" on the Script page when you're done.".into();
+                                close = true;
+                            }
+                            Err(e) => self.status = format!("Could not start the microphone: {e}"),
+                        }
+                    }
                     if start || keys.0 {
                         pr.apply_pick();
                         if let Some(p) = pr.preview.take() {
@@ -567,7 +581,7 @@ impl App {
 
     /// The first screen: what's about to happen, the microphone level, and
     /// whether the listener is ready. Returns (start, cancel).
-    fn prompter_ready(&mut self, ui: &mut egui::Ui, rect: Rect, pr: &mut Prompting) -> (bool, bool) {
+    fn prompter_ready(&mut self, ui: &mut egui::Ui, rect: Rect, pr: &mut Prompting) -> (bool, bool, bool) {
         let level = pr.preview.as_ref().map_or(0.0, |r| r.peak_level());
         let card = Rect::from_center_size(rect.center(), Vec2::new(560.0, 500.0));
         ui.painter().rect_filled(card, 10.0, BG1);
@@ -634,9 +648,16 @@ impl App {
             start = ui.add(go).on_hover_text("Enter").clicked();
             cancel = ui.add(egui::Button::new("Cancel").min_size(Vec2::new(90.0, 34.0))).on_hover_text("Esc").clicked();
         });
+        ui.add_space(6.0);
+        // A line that isn't in the script ("Would you try it?"): no need to
+        // write it in first. It goes at the playhead, like the Record button.
+        let free = ui
+            .add(egui::Button::new("●  Just record (no script)").min_size(Vec2::new(200.0, 28.0)))
+            .on_hover_text("Record whatever you say, without the script. It goes on the timeline at the playhead when you stop")
+            .clicked();
         ui.add_space(12.0);
         ui.label(egui::RichText::new(KEYS).size(12.0).color(DIM));
-        (start, cancel)
+        (start, cancel, free)
     }
 
     /// The reading screen. Returns true to finish.

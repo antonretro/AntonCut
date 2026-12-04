@@ -253,7 +253,13 @@ impl App {
                     }
                     let span = t.span_at(at).filter(|s| s.start <= at).map_or(span.id, |s| s.id);
                     let off = t.span_of(span).map_or(off, |s| at - s.start);
-                    t.connect(span, off, mid, &name, Time::ZERO, dur, -1).map(|_| ())
+                    let id = t.connect(span, off, mid, &name, Time::ZERO, dur, -1)?;
+                    // Voice clean-up on, like the other voice clips: without it a
+                    // new take ("Would you try it?") sounds quieter than the rest.
+                    if let Some(c) = t.connected.iter_mut().find(|c| c.id == id) {
+                        c.sound.voice = true;
+                    }
+                    Ok(())
                 });
             } else {
                 self.edit("Record voiceover", |t| t.append(mid, &name, Time::ZERO, dur, dur).map(|_| ()));

@@ -1238,7 +1238,8 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         let c = &tl.clips[s.index];
         // Sound that is muted, or detached onto a sound row of its own, is
         // heard (and captioned) from there, not twice.
-        if c.sound.mute || c.audio_detached {
+        // Nor sound that can't be heard: a muted row (or one left out by Solo).
+        if c.sound.mute || c.audio_detached || tl.mix.track_gain(0) == 0.0 {
             continue;
         }
         place(c.media, c.source_in, s.start, s.end, idx);
@@ -1248,7 +1249,7 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         match tl.connected_start(c) {
             Some(start) => {
                 stretches.push((start.secs(), (start + c.duration).secs()));
-                if !c.sound.mute {
+                if !c.sound.mute && tl.mix.track_gain(c.lane) > 0.0 {
                     place(c.media, c.source_in, start, start + c.duration, idx);
                 }
             }
@@ -1309,7 +1310,21 @@ pub fn lines(project: &Project) -> Vec<Line> {
     // A line never holds more letters than fit across the frame in this style.
     let mut rules = project.captions.rules.clone();
     rules.max_chars = rules.max_chars.min(chars_that_fit(&project.captions.look(), project.captions.anim));
-    build_with(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &rules, &project.timeline.caption_nudges)
+    let nudges = &project.timeline.caption_nudges;
+    let mut out = build_with(words, &cuts, (f.fps_num.max(1), f.fps_den.max(1)), &rules, nudges);
+    // The last line stays up to the video's last frame when the talking ends
+    // near it, so a looping Short never shows a blank moment before it
+    // starts again ("try it?" up to the end, then "I got the"). Not when its
+    // end was moved by hand.
+    let total = project.timeline.duration();
+    if let Some(last) = out.last_mut() {
+        let gap = (total - last.end).secs();
+        let moved = last.words.last().is_some_and(|w| nudge_of(nudges, w, false) != 0.0);
+        if gap > 0.0 && gap <= rules.hold_gap && !moved {
+            last.end = total;
+        }
+    }
+    out
 }
 
 /// How many letters of a caption line fit across the frame in this look,
@@ -2225,6 +2240,51 @@ mod tests {
         let texts: Vec<String> = lines.iter().map(|l| l.text()).collect();
         assert_eq!(texts, ["One two", "three four"], "{lines:?}");
         assert_eq!(lines[1].start, Time::from_secs(2.0), "the line changes on the V2 cut, not at 1.85 s");
+    }
+
+    #[test]
+    fn a_muted_row_says_nothing_in_the_captions() {
+        // The 3DS Phone Short: phone footage with room talk on V2, its row
+        // muted, the voiceover on A2. Only the voiceover is captioned.
+        let mut p = Project::default();
+        let item = |p: &mut Project, name: &str, video: bool| {
+            p.add_media(MediaItem {
+                id: 0, path: name.into(), name: name.into(), duration: Time::from_secs(10.0),
+                width: if video { 1080 } else { 0 }, height: if video { 1920 } else { 0 }, fps: if video { 30.0 } else { 0.0 },
+                has_video: video, has_audio: true, vfr: false, still: false, codec: String::new(),
+            })
+        };
+        let (gap, shot, vo) = (item(&mut p, "gap.mp4", true), item(&mut p, "phone.mov", true), item(&mut p, "vo.wav", false));
+        let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
+        p.transcripts.insert(shot, vec![word("yeah", 0.5), word("showcase", 1.0)]);
+        p.transcripts.insert(vo, vec![word("Would", 0.5), word("you", 0.9), word("try", 1.3), word("it?", 1.7)]);
+        let main = p.timeline.append(gap, "gap", Time::ZERO, Time::from_secs(3.0), Time::from_secs(10.0)).unwrap();
+        p.timeline.connect(main, Time::ZERO, shot, "phone", Time::ZERO, Time::from_secs(3.0), 1).unwrap();
+        p.timeline.connect(main, Time::ZERO, vo, "vo", Time::ZERO, Time::from_secs(3.0), -1).unwrap();
+        let said = |p: &Project| lines(p).iter().map(|l| l.text()).collect::<Vec<_>>().join(" ");
+        assert!(said(&p).contains("showcase"), "heard while the row plays");
+        p.timeline.mix.muted.push(1);
+        assert_eq!(said(&p), "Would you try it?");
+    }
+
+    #[test]
+    fn the_last_line_stays_up_to_the_last_frame_of_a_loop() {
+        // A Short that loops: the picture runs on 0.3 s after "try it?", and
+        // the caption must not leave the screen blank before it starts again.
+        let mut p = Project::default();
+        let m = p.add_media(MediaItem {
+            id: 0, path: "a.mp4".into(), name: "a.mp4".into(), duration: Time::from_secs(10.0),
+            width: 1080, height: 1920, fps: 30.0, has_video: true, has_audio: true, vfr: false, still: false, codec: String::new(),
+        });
+        let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
+        p.transcripts.insert(m, vec![word("Would", 3.0), word("you", 3.4), word("try", 3.8), word("it?", 4.2)]);
+        p.timeline.append(m, "a", Time::ZERO, Time::from_secs(4.8), Time::from_secs(10.0)).unwrap();
+        let l = lines(&p);
+        assert_eq!(l.last().unwrap().end, Time::from_secs(4.8), "{l:?}");
+        // A long silence at the end still clears it.
+        p.timeline.trim_end(p.timeline.clips[0].id, Time::from_secs(3.0)).unwrap();
+        let l = lines(&p);
+        assert!(l.last().unwrap().end < Time::from_secs(6.0), "{l:?}");
     }
 
     #[test]

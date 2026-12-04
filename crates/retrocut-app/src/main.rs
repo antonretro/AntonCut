@@ -450,6 +450,16 @@ struct App {
     monitor_vol: f32,
     /// Timeline skimming time when hovering over clips (like DaVinci Resolve).
     skim: Option<Time>,
+    /// A video in the Media Pool under the mouse and where in it (seconds into
+    /// the file): the viewer shows that moment. Gathered while the pool is
+    /// drawn (`pool_skim_next`), used the next frame.
+    pool_skim: Option<(retrocut_core::MediaId, Time)>,
+    /// Loop playback (Ctrl+L): at the end, play again from the start, to
+    /// watch a Short the way it repeats on a phone.
+    pub(crate) loop_play: bool,
+    pool_skim_next: Option<(retrocut_core::MediaId, Time)>,
+    /// What the viewer last asked for while skimming the pool.
+    pool_shown: Option<(retrocut_core::MediaId, Time)>,
     skim_paused_for_step: bool,
     splash: anton_ui::splash::SplashState,
     splash_steps: Vec<String>,
@@ -764,6 +774,10 @@ impl App {
             meter: Default::default(),
             monitor_vol: 1.0,
             skim: None,
+            pool_skim: None,
+            loop_play: false,
+            pool_skim_next: None,
+            pool_shown: None,
             skim_paused_for_step: false,
             splash: Default::default(),
             splash_steps: splash_steps(),
@@ -2073,6 +2087,27 @@ impl App {
         plan
     }
 
+    /// What the viewer shows while skimming a video in the Media Pool: that
+    /// file alone, from its start, framed as the project is (a proxy copy
+    /// when there is one, so it keeps up with the mouse).
+    fn pool_plan(&self, id: retrocut_core::MediaId) -> Option<retrocut_playback::Plan> {
+        let m = self.project.media(id)?.clone();
+        let mut solo = retrocut_core::Project::default();
+        solo.formats = self.project.formats.clone();
+        solo.active_format = self.project.active_format;
+        solo.timeline.append(m.id, &m.name, Time::ZERO, m.duration, m.duration).ok()?;
+        solo.media.push(m);
+        let mut plan = retrocut_playback::plan(&solo);
+        for seg in &mut plan.video {
+            if let Some(s) = &mut seg.source {
+                if let Some(proxy) = retrocut_media::cache::existing_proxy(&s.path) {
+                    s.path = proxy;
+                }
+            }
+        }
+        Some(plan)
+    }
+
     fn toggle_play(&mut self) {
         if self.player.is_playing() {
             self.stop_playback();
@@ -2153,13 +2188,32 @@ impl App {
             self.toggle_play();
         }
         if self.player.is_playing() {
+            self.pool_shown = None;
             self.playhead = self.player.position();
             if self.player.ended() {
                 self.player.pause();
                 self.playhead = self.project.timeline.duration();
+                if self.loop_play {
+                    self.playhead = Time::ZERO;
+                    self.toggle_play();
+                }
             }
             ctx.request_repaint();
+        } else if let Some((id, at)) = self.pool_skim {
+            // Moving over a video in the Media Pool shows it in the viewer.
+            if self.pool_shown != Some((id, at)) {
+                if let Some(plan) = self.pool_plan(id) {
+                    self.player.show(&plan, at);
+                    self.pool_shown = Some((id, at));
+                    self.shown = None;
+                    self.viewer_asked = Some(std::time::Instant::now());
+                }
+            }
         } else {
+            // Back from skimming the pool: the timeline's frame again.
+            if self.pool_shown.take().is_some() {
+                self.shown = None;
+            }
             let display_time = self.skim.unwrap_or(self.playhead);
             let dragging = ctx.input(|i| i.pointer.primary_down())
                 && (self.motion_edit_pending() || self.fx_edit_pending() || self.look_edit_pending());
@@ -2194,7 +2248,7 @@ impl App {
         }
         let _poll_span = perf::span("poll+upload");
         if let Some(frame) = self.player.poll().filter(|frame| {
-            self.player.is_playing() || self.shown == Some((frame.time, self.rev))
+            self.player.is_playing() || self.shown == Some((frame.time, self.rev)) || self.pool_shown.is_some_and(|(_, at)| at == frame.time)
         }) {
             self.viewer_frame_time = Some(frame.time);
             if let Some(t) = self.viewer_asked.take() {
@@ -2492,6 +2546,8 @@ impl App {
     /// One frame of the whole editor. Needs no window, so the windowless
     /// mode can run it to take pictures and replay drags in tests.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) {
+        // The Media Pool video under the mouse last frame (see `pool_skim`).
+        self.pool_skim = self.pool_skim_next.take();
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::F)) {
             self.show_perf = !self.show_perf;
         }

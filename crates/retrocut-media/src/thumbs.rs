@@ -106,7 +106,7 @@ pub fn cached_waveform(path: &Path) -> Option<Vec<f32>> {
         }
         let bytes: Vec<u8> = peaks.iter().flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()).collect();
         // Write to the side and rename, so a half-written file is never read.
-        let part = p.with_extension("wave.part");
+        let part = p.with_extension("wave2.part");
         if std::fs::write(&part, bytes).is_ok() {
             let _ = std::fs::rename(&part, &p);
         }
@@ -116,7 +116,9 @@ pub fn cached_waveform(path: &Path) -> Option<Vec<f32>> {
 
 /// The loudest level (0 to 1) in each 1/[`WAVE_RATE`] second of the file.
 pub fn waveform(path: &Path) -> Option<Vec<f32>> {
-    const RATE: usize = 8000;
+    // 24 kHz, not less: the hiss of an S, F or SH sits above 4 kHz, and at
+    // 8 kHz it vanished, so cuts and the clipped-word check cut it off.
+    const RATE: usize = 24000;
     let bucket = RATE / WAVE_RATE as usize;
     let mut cmd = command("ffmpeg");
     cmd.args(["-v", "error", "-nostdin"]).arg("-i").arg(path);
@@ -215,5 +217,26 @@ mod tests {
         assert!(quiet < 0.01, "first second should be silent, peak {quiet}");
         // sine at lavfi's default 1/8 amplitude, times 0.5 volume
         assert!(loud > 0.04 && loud < 0.09, "second second should be a steady tone, min peak {loud}");
+    }
+
+    #[test]
+    fn the_hiss_of_an_s_shows_in_the_waveform() {
+        // "updates" lost its S: read at 8 kHz, the hiss (above 4 kHz) vanished,
+        // so the cut and the check both thought the word was over.
+        if !have_ffmpeg() {
+            eprintln!("skipped: ffmpeg not found");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("retrocut-hiss-{}.wav", std::process::id()));
+        let made = command("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=6500:duration=1:sample_rate=48000"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success(), "could not make the test sound");
+        let peaks = waveform(&path).expect("a waveform");
+        std::fs::remove_file(&path).ok();
+        let low = peaks[5..peaks.len() - 5].iter().cloned().fold(1.0, f32::min);
+        assert!(low > 0.06, "a 6.5 kHz hiss should show, min peak {low}");
     }
 }

@@ -11,6 +11,14 @@ impl App {
         let f = self.project.format().clone();
         let tl = &self.project.timeline;
         let under = tl.span_at(self.playhead).and_then(|s| tl.clip(s.id)).map(|c| c.name.clone());
+        // Skimming a video in the Media Pool: the viewer shows that file alone,
+        // with none of the timeline's titles, captions or looks over it.
+        let pool = self.pool_shown.and_then(|(id, at)| Some((self.project.media(id)?.name.clone(), at)));
+        let skimming = pool.is_some();
+        let under = match &pool {
+            Some((name, at)) => Some(format!("{name}  ·  {}", at.timecode())),
+            None => under,
+        };
 
 
         if !self.viewer_fullscreen {
@@ -188,8 +196,8 @@ impl App {
             false
         };
         self.lk.picture = None;
-        let live_cb = self.live_callback();
-        if self.paint_motion_preview(&p, canvas) {
+        let live_cb = if skimming { None } else { self.live_callback() };
+        if !skimming && self.paint_motion_preview(&p, canvas) {
             self.lk.picture = Some(canvas);
         } else {
             match (&self.texture, live_cb) {
@@ -215,7 +223,9 @@ impl App {
                 }
             }
         }
-        self.paint_avatars(&p, canvas);
+        if !skimming {
+            self.paint_avatars(&p, canvas);
+        }
         if self.yt_guide {
             if let Some(pic) = self.lk.picture {
                 paint_youtube_guide(&p, pic, self.playhead.secs() / self.project.timeline.duration().secs().max(0.001));
@@ -245,6 +255,7 @@ impl App {
         }
         self.mo.canvas = Some(canvas);
         match self.page {
+            _ if skimming => {}
             Page::Look => self.mask_on_canvas(ui),
             Page::Motion => self.motion_on_canvas(ui),
             Page::Edit => {
@@ -270,9 +281,11 @@ impl App {
             }
             _ => self.titles_on_canvas(ui, canvas),
         }
-        self.draw_captions(&p, canvas);
-        // Motion tracking: picking the point, and its path.
-        self.tracking_on_canvas(ui, canvas);
+        if !skimming {
+            self.draw_captions(&p, canvas);
+            // Motion tracking: picking the point, and its path.
+            self.tracking_on_canvas(ui, canvas);
+        }
         // A caption style from the Captions tab, dropped on the picture.
         let drop = ui.interact(canvas, egui::Id::new("viewer-caption-drop"), Sense::hover());
         if drop.dnd_hover_payload::<captions_ui::StyleDrag>().is_some() {
@@ -441,6 +454,9 @@ impl App {
         }
         if icon_at(ui, button(1.0), "end", Icon::ToEnd, &with_keys("Go to end", Cmd::ToEnd), true, false) {
             self.seek(self.project.timeline.duration());
+        }
+        if icon_at(ui, button(-2.0), "loop", Icon::Loop, "Loop playback (Ctrl+L): play again from the start at the end, as a Short repeats", true, self.loop_play) {
+            self.loop_play = !self.loop_play;
         }
         // Sound level + editor monitor volume, right of the buttons.
         let meter = Rect::from_min_size(Pos2::new(button(1.0).right() + 14.0, bar.center().y - 5.0), Vec2::new(110.0, 10.0));

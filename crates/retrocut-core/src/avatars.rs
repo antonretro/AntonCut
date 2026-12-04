@@ -23,17 +23,10 @@ pub enum Look {
 }
 
 impl Look {
-    pub const CHARACTERS: [Self; 9] = [
-        Self::Anton,
-        Self::Matthew,
-        Self::Derek,
-        Self::Jack,
-        Self::Pablo,
-        Self::Kyle,
-        Self::Julia,
-        Self::Maya,
-        Self::Nina,
-    ];
+    /// The looks offered in the picker. The older people-based looks
+    /// (Matthew to Kyle Afro) are kept only so old projects still open; they
+    /// are drawn from the parts sheet now and can't be picked.
+    pub const CHARACTERS: [Self; 4] = [Self::Anton, Self::Julia, Self::Maya, Self::Nina];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -66,9 +59,6 @@ impl Look {
     pub fn styles(self) -> &'static [Self] {
         match self.family() {
             Self::Anton => &[Self::Anton, Self::Arlo],
-            Self::Derek => &[Self::Derek, Self::Najeet],
-            Self::Pablo => &[Self::Pablo, Self::StarEyes],
-            Self::Kyle => &[Self::Kyle, Self::KyleAfro],
             _ => &[],
         }
     }
@@ -198,7 +188,7 @@ impl Look {
     }
 
     pub fn uses_artwork(self) -> bool {
-        !matches!(self, Self::Julia | Self::Maya | Self::Nina)
+        matches!(self, Self::Anton | Self::Arlo)
     }
 }
 

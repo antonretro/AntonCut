@@ -225,6 +225,8 @@ impl App {
                                         // Where in the video, as a thin line and a time.
                                         let x = thumb.left() + thumb.width() * f;
                                         p.line_segment([Pos2::new(x, thumb.top() + 1.0), Pos2::new(x, thumb.bottom() - 1.0)], Stroke::new(1.0_f32, accent()));
+                                        let secs = ((m.duration.secs() * f as f64) * 20.0).round() / 20.0;
+                                        self.pool_skim_next = Some((m.id, retrocut_core::Time::from_secs(secs)));
                                         let at = retrocut_core::Time::from_secs(m.duration.secs() * f as f64).timecode();
                                         p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(2.0, 2.0), Vec2::new(56.0, 15.0)), 2.0, Color32::from_black_alpha(170));
                                         p.text(thumb.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, at, FontId::monospace(10.0), Color32::WHITE);
@@ -285,6 +287,8 @@ impl App {
                                         // Where in the video, as a thin line and a time.
                                         let x = thumb.left() + thumb.width() * f;
                                         p.line_segment([Pos2::new(x, thumb.top() + 1.0), Pos2::new(x, thumb.bottom() - 1.0)], Stroke::new(1.0_f32, accent()));
+                                        let secs = ((m.duration.secs() * f as f64) * 20.0).round() / 20.0;
+                                        self.pool_skim_next = Some((m.id, retrocut_core::Time::from_secs(secs)));
                                         let at = retrocut_core::Time::from_secs(m.duration.secs() * f as f64).timecode();
                                         p.rect_filled(Rect::from_min_size(thumb.left_top() + Vec2::new(2.0, 2.0), Vec2::new(56.0, 15.0)), 2.0, Color32::from_black_alpha(170));
                                         p.text(thumb.left_top() + Vec2::new(5.0, 3.0), Align2::LEFT_TOP, at, FontId::monospace(10.0), Color32::WHITE);

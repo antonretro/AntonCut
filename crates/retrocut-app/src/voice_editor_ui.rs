@@ -224,7 +224,11 @@ impl App {
                 .filter(|c| c.media == media && retrocut_core::timeline::lane_is_sound(c.lane))
                 .filter_map(|c| Some((t.connected_start(c)?, c.id, c.lane)))
                 .collect();
-            if let Some(&(start, _, lane)) = row.iter().min_by_key(|r| r.0) {
+            if let Some(&(start, first, lane)) = row.iter().min_by_key(|r| r.0) {
+                // The pieces keep the recording's sound settings, with Voice
+                // clean-up on: it's a voice, and matches the other takes.
+                let mut sound = t.connected.iter().find(|c| c.id == first).map(|c| c.sound.clone()).unwrap_or_default();
+                sound.voice = true;
                 // On a sound row: the sections go end to end from where it started.
                 for (_, id, _) in &row {
                     t.remove_connected(*id)?;
@@ -236,6 +240,9 @@ impl App {
                     let span = t.span_at(at).ok_or(EditError::ZeroLength)?;
                     placed.push(t.connect(span.id, at - span.start, media, &name, from, len, lane)?);
                     at = at + len;
+                }
+                for c in t.connected.iter_mut().filter(|c| placed.contains(&c.id)) {
+                    c.sound = sound.clone();
                 }
                 t.glue(&placed);
                 return Ok(());

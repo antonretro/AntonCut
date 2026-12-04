@@ -555,6 +555,9 @@ pub struct State {
     pub extra_title: i32,
     /// The red playhead is being dragged (grabbed on its line or the ruler).
     pub playhead_drag: bool,
+    /// A clip's fade handle being dragged: (clip, fade out (not in), where
+    /// it was grabbed on screen, the fade then, the timeline before).
+    pub fade_drag: Option<(retrocut_core::ClipId, bool, f32, f32, retrocut_core::Timeline)>,
     /// A trim drag is stopped at the end of a clip's footage (a red marker shows).
     pub trim_limit: bool,
     /// Vertical scale for all track and sub-layer heights (default 1.0).
@@ -616,6 +619,7 @@ impl Default for State {
             show_bg: false,
             extra_title: 0,
             playhead_drag: false,
+            fade_drag: None,
             trim_limit: false,
             height_scale: 1.0,
             owner: None,

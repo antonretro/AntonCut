@@ -112,9 +112,10 @@ pub fn asset_key(src: &Path) -> Option<String> {
     Some(format!("{:016x}", h.finish()))
 }
 
-/// Where a file's saved waveform goes (small: 2 bytes per 1/50 s).
+/// Where a file's saved waveform goes (small: 2 bytes per 1/50 s). ".wave2":
+/// read at 24 kHz so the hiss of an S counts; old ".wave" files were 8 kHz.
 pub fn waveform_path(src: &Path) -> Option<PathBuf> {
-    Some(root_dir().join("waves").join(format!("{}.wave", asset_key(src)?)))
+    Some(root_dir().join("waves").join(format!("{}.wave2", asset_key(src)?)))
 }
 
 /// Returns the ready 720p all-intra proxy path if one has been generated

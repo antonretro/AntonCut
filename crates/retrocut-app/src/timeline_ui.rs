@@ -640,7 +640,73 @@ impl App {
                             }
                         }
                     }
-                    if resp.drag_started() && !self.tracks.playhead_drag && self.t.resize.is_none() && self.tool != edit_tools::EditTool::BoxSelect {
+                    // Fade handles: the small dots at a sound clip's top corners.
+                    // Drag one in to fade the sound in or out, back to the edge
+                    // to remove the fade (like Final Cut).
+                    {
+                        let fade_hit = |pos: Pos2, this: &App| -> Option<(retrocut_core::ClipId, bool)> {
+                            let tl = &this.project.timeline;
+                            tl.connected.iter().rev().find_map(|c| {
+                                if !this.project.media(c.media).is_some_and(|m| m.has_audio) {
+                                    return None;
+                                }
+                                let start = tl.connected_start(c)?;
+                                let lane = tracks::shown_lane(c.lane, this.has_picture(c.media));
+                                let r = lane_rect(tracks::Track::from_lane(lane), start, start + c.duration);
+                                if r.width() < timeline_paint::FADE_MIN_WIDTH {
+                                    return None;
+                                }
+                                let (fin, fout) = timeline_paint::fade_handles(pps, r, &c.sound);
+                                let near = |h: Pos2| (pos.x - h.x).abs() <= 6.0 && (pos.y - h.y).abs() <= 6.0;
+                                if near(fout) {
+                                    Some((c.id, true))
+                                } else if near(fin) {
+                                    Some((c.id, false))
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        if let Some(hover) = ui.ctx().pointer_hover_pos().filter(over_rows) {
+                            if self.tracks.drag.is_none() && self.trim_drag.is_none() && (self.tracks.fade_drag.is_some() || fade_hit(hover, self).is_some()) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                        }
+                        if resp.drag_started() && !self.tracks.playhead_drag && self.t.resize.is_none() {
+                            if let Some((q, (id, out))) = ui.input(|i| i.pointer.press_origin()).filter(over_rows).and_then(|q| Some((q, fade_hit(q, self)?))) {
+                                let was = self.project.timeline.connected.iter().find(|c| c.id == id).map_or(0.0, |c| if out { c.sound.fade_out } else { c.sound.fade_in });
+                                self.tracks.fade_drag = Some((id, out, q.x, was, self.project.timeline.clone()));
+                            }
+                        }
+                        if self.tracks.fade_drag.is_some() {
+                            if resp.dragged() {
+                                if let (Some((id, out, grab, was)), Some(q)) = (self.tracks.fade_drag.as_ref().map(|d| (d.0, d.1, d.2, d.3)), resp.interact_pointer_pos()) {
+                                    if let Some(c) = self.project.timeline.connected.iter_mut().find(|c| c.id == id) {
+                                        let len = c.duration.secs() as f32;
+                                        // Moves with the pointer from where it was grabbed
+                                        // (no jump), in for a fade in, out for a fade out.
+                                        let moved = (q.x - grab) / pps;
+                                        // Snap to 0.05 s; never past the middle, so in and out can't cross.
+                                        let secs = ((if out { was - moved } else { was + moved }).clamp(0.0, len / 2.0) * 20.0).round() / 20.0;
+                                        if out {
+                                            c.sound.fade_out = secs;
+                                        } else {
+                                            c.sound.fade_in = secs;
+                                        }
+                                        self.status = format!("Fade {} {secs:.2} s", if out { "out" } else { "in" });
+                                        self.rev += 1;
+                                    }
+                                }
+                            } else if let Some((_, out, _, _, before)) = self.tracks.fade_drag.take() {
+                                if self.project.timeline != before {
+                                    self.history.record_named(before, if out { "Changed a fade out" } else { "Changed a fade in" });
+                                    self.dirty = true;
+                                    self.rev += 1;
+                                }
+                            }
+                        }
+                    }
+                    if resp.drag_started() && !self.tracks.playhead_drag && self.t.resize.is_none() && self.tracks.fade_drag.is_none() && self.tool != edit_tools::EditTool::BoxSelect {
                         // Which edge was grabbed is decided where the button went down, not
                         // where the pointer is a few pixels into the drag: dragging inward
                         // to shorten a clip would otherwise miss its edge.
@@ -1405,7 +1471,7 @@ impl App {
                     // Dragging a connected clip moves it in time and/or between rows;
                     // dragging A1 down detaches its audio to A2+;
                     // dragging a storyline clip body reorders it along the storyline.
-                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && !self.tracks.playhead_drag && self.t.resize.is_none() && !alt && !sub.claimed && self.tool != edit_tools::EditTool::Range {
+                    if resp.drag_started_by(egui::PointerButton::Primary) && self.trim_drag.is_none() && self.tracks.fade_drag.is_none() && !self.tracks.playhead_drag && self.t.resize.is_none() && !alt && !sub.claimed && self.tool != edit_tools::EditTool::Range {
                         let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
                         let from_any = press.filter(|p| over_rows(p) || title_row.contains(*p));
                         let from = press.filter(over_rows);

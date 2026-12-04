@@ -262,6 +262,10 @@ impl App {
             }
         });
         ui.menu_button("View", |ui| {
+            if ui.checkbox(&mut self.loop_play, "Loop playback (Ctrl+L)").on_hover_text("At the end, play again from the start, to watch a Short the way it repeats on a phone").clicked() {
+                ui.close_menu();
+            }
+            ui.separator();
             // The viewer in a window of its own, for a second monitor.
             let mut second = crate::second_screen::is_on(ui.ctx());
             if ui.checkbox(&mut second, "Viewer on second screen").on_hover_text("The picture in a window of its own to put on your other monitor; the timeline takes the viewer's place here. Untick to bring the viewer back").clicked() {

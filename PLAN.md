@@ -158,6 +158,26 @@ for 9:16 vs 16:9.
 Port the existing tests (`test_captions.py`, `subtitle-style.test.mjs`) to Rust
 so the output matches the DaVinci version.
 
+### Captions roadmap: best in class (added Dec 2026)
+
+Goal: beat CapCut, Submagic and Descript on captions, so "best caption
+system" is true, not a claim. Gaps today:
+
+- **More animated styles**: a gallery of looks (pop, bounce, slide,
+  karaoke fill, typewriter, glow, gradient text), each previewed live,
+  plus an exit animation for each line. Save your own as a preset.
+- **Keyword highlights**: pick out the important words (names, numbers,
+  "never", "free") and give them a colour, bigger size or a shake, by
+  hand or automatically.
+- **Auto emoji**: an optional emoji above or beside a line that matches
+  what is said, chosen automatically and easy to change or remove.
+- **More languages**: speech to text is English only today
+  (`language="en"` in `retrocut-media/src/listen.rs`). Detect the language
+  automatically or let the creator pick one; translated captions as a
+  second track.
+- Keep what we lead on: offline, captions follow every cut, muted rows
+  stay out, last line holds into a loop, the AI can fix wording.
+
 ---
 
 ## 7. Formats: one edit, full + Shorts + Instagram

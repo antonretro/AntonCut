@@ -183,14 +183,6 @@ fn artwork(look: Look, eyes: Eyes) -> &'static [u8] {
         (Look::Arlo, Eyes::Friendly) => art!("arlo_friendly"),
         (Look::Arlo, Eyes::Relaxed) => art!("arlo_relaxed"),
         (Look::Arlo, Eyes::CreepyStare) => art!("arlo_stare"),
-        (Look::Matthew, _) => art!("matthew"),
-        (Look::Derek, _) => art!("derek"),
-        (Look::Najeet, _) => art!("najeet"),
-        (Look::Jack, _) => art!("jack"),
-        (Look::Pablo, _) => art!("pablo"),
-        (Look::StarEyes, _) => art!("juan"),
-        (Look::Kyle, _) => art!("kyle"),
-        (Look::KyleAfro, _) => art!("kyle_afro"),
         _ => unreachable!("original designs use the parts sheet"),
     }
 }

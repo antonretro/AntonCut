@@ -205,6 +205,10 @@ pub(crate) struct Hub {
     /// The paths `open` was made from, to redo it only when they change.
     published: Vec<PathBuf>,
     card: Option<PathBuf>,
+    /// What the card says (pid, port, token), to write it again if it goes.
+    card_text: String,
+    /// When the card was last looked for (see `keep_card`).
+    card_checked: Option<Instant>,
     /// The file on screen changed on disk while there were unsaved changes.
     pub conflict: bool,
     /// The AI connected through the AI tools, and its changes to show.
@@ -227,7 +231,9 @@ impl Hub {
         let token = format!("{:016x}{:016x}", random(), random());
         std::fs::create_dir_all(&reg.dir)?;
         let card = reg.dir.join(format!("{}.json", reg.me));
-        std::fs::write(&card, json!({ "pid": reg.me, "port": port, "token": token }).to_string())?;
+        let card_text = json!({ "pid": reg.me, "port": port, "token": token }).to_string();
+        std::fs::write(&card, &card_text)?;
+        self.card_text = card_text;
         let (tx, rx) = channel();
         let open = self.open.clone();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -244,6 +250,25 @@ impl Hub {
 
     pub fn listening(&self) -> bool {
         self.inbox.is_some()
+    }
+
+    /// Put this window's card back if it has gone while the window is still
+    /// open. Another program deletes a card when it can't reach the window in
+    /// time (busy starting up, the PC short of memory), and without it no
+    /// one can find this window again: the AI tools then edit a copy of the
+    /// project instead of the window. Looked for every 2 seconds.
+    fn keep_card(&mut self) {
+        let Some(card) = &self.card else { return };
+        if self.card_checked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.card_checked = Some(Instant::now());
+        if !card.is_file() {
+            if let Some(dir) = card.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            std::fs::write(card, &self.card_text).ok();
+        }
     }
 
     /// Tell askers which projects are open here.
@@ -316,6 +341,7 @@ impl App {
         if !self.inst.listening() {
             return;
         }
+        self.inst.keep_card();
         self.publish_open();
         let requests: Vec<Request> = self.inst.inbox.as_ref().map(|r| r.try_iter().collect()).unwrap_or_default();
         for r in requests {
@@ -572,6 +598,24 @@ mod tests {
         let mut hub = Hub::default();
         hub.listen(&Registry { dir: dir.into(), me }, || {}).unwrap();
         hub
+    }
+
+    #[test]
+    fn a_window_puts_its_card_back_when_it_goes() {
+        let dir = std::env::temp_dir().join(format!("antoncut-card-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("Short.acproj");
+        std::fs::write(&project, "{}").unwrap();
+        let mut hub = listening(&dir, 7);
+        hub.publish(vec![project.clone()]);
+        let asker = Registry { dir: dir.clone(), me: 8 };
+        assert!(asker.owner_of(&project).is_some());
+        // Something deleted the card (an asker that couldn't get through).
+        std::fs::remove_file(dir.join("7.json")).unwrap();
+        assert!(asker.owner_of(&project).is_none());
+        hub.keep_card();
+        assert!(asker.owner_of(&project).is_some(), "the window can be found again");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

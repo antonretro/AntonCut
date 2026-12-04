@@ -22,6 +22,21 @@ pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
     (
+        "0.3.8",
+        &[
+            "Loop playback (Ctrl+L, View menu, or the loop button by Play): watch a Short repeat the way it does on a phone.",
+            "Fade handles: drag the small dot at a sound clip's top corner to fade it in or out, and back to the edge to remove the fade.",
+            "No more cut-off S: AntonCut now hears the hiss of an S, F or X, so the quality check catches a clipped word and AI cuts keep the whole word.",
+            "The cut-off word check skips muted clips and music, so no more false warnings.",
+            "Captions leave out muted rows: talking in footage on a muted track no longer shows up as stray words.",
+            "New recordings from Record and the Prompter get Voice clean-up, so a new line matches the rest.",
+            "Prompter: Just record (no script) for a line that isn't in your script.",
+            "The last caption stays up to the final frame, so a looping Short never shows a blank moment.",
+            "Media Pool: moving over a clip shows that footage in the big viewer.",
+            "The AI stays connected to your open window, so you never have to close AntonCut for it to edit.",
+        ],
+    ),
+    (
         "0.3.7",
         &[
             "New icons everywhere (Phosphor), and no more empty boxes where a symbol was missing.",

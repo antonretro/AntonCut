@@ -186,6 +186,15 @@ impl App {
             return;
         }
         let Some(t) = self.viewer_frame_time else { return };
+        // Stopped at the end, the playhead sits just past the last frame:
+        // show that last frame's caption, as the exported video has it.
+        let end = self.project.timeline.duration();
+        let t = if t >= end && end > Time::ZERO {
+            let f = self.project.format();
+            end - Time::from_secs(f.fps_den.max(1) as f64 / f.fps_num.max(1) as f64)
+        } else {
+            t
+        };
         let Some(li) = self.c.lines.iter().position(|l| t >= l.start && t < l.end) else { return };
         let line = &self.c.lines[li];
         let look = self.project.captions.look();

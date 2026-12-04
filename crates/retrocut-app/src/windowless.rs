@@ -507,6 +507,36 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_fade_handle_sets_the_fade_and_is_one_undo() {
+        let (mut w, sound, _) = editor();
+        let first = main_track(&w)[0].0;
+        // A 6 s voice clip on A2 from 1 s.
+        let id = w.app.project.timeline.connect(first, Time::from_secs(1.0), sound, "voice", Time::ZERO, Time::from_secs(6.0), -1).unwrap();
+        w.app.history.clear();
+        w.frames(3);
+        let spots = w.timeline().expect("timeline drawn");
+        let (top, h) = spots.layout.span(Track::from_lane(crate::tracks::shown_lane(-1, false)), spots.rows_top).expect("A2 row");
+        let x = |s: f32| spots.origin_x + s * spots.pps;
+        let r = egui::Rect::from_min_max(Pos2::new(x(1.0), top), Pos2::new(x(7.0), top + h));
+        let sound_of = |w: &Windowless| w.app.project.timeline.connected.iter().find(|c| c.id == id).unwrap().sound.clone();
+        // The fade-out handle, pulled 1 s to the left.
+        let (_, out) = crate::timeline_paint::fade_handles(spots.pps, r, &sound_of(&w));
+        w.drag(out, out - egui::vec2(spots.pps, 0.0));
+        let s = sound_of(&w);
+        assert!((s.fade_out - 1.0).abs() < 0.11, "a 1 s fade out: {s:?}");
+        assert_eq!(s.fade_in, 0.0, "the fade in is left alone");
+        assert_eq!(w.app.project.timeline.connected.iter().find(|c| c.id == id).unwrap().duration, Time::from_secs(6.0), "the clip keeps its length");
+        assert_eq!(w.app.history.names().len(), 1, "one undo step: {:?}", w.app.history.names());
+        // The fade-in handle, pulled 0.5 s in.
+        w.frames(30);
+        let (fin, _) = crate::timeline_paint::fade_handles(spots.pps, r, &sound_of(&w));
+        w.drag(fin, fin + egui::vec2(spots.pps * 0.5, 0.0));
+        assert!((sound_of(&w).fade_in - 0.5).abs() < 0.11, "a 0.5 s fade in: {:?}", sound_of(&w));
+        assert!(w.app.history.undo(&mut w.app.project.timeline));
+        assert_eq!(sound_of(&w).fade_in, 0.0, "undo takes the fade in back off");
+    }
+
+    #[test]
     fn dragging_one_selected_clips_edge_leaves_its_neighbour_alone() {
         let (mut w, _, _) = editor();
         let before = main_track(&w);
@@ -581,7 +611,7 @@ mod tests {
         w.key(Key::Delete);
         let left: Vec<u64> = w.app.project.timeline.markers.iter().map(|m| m.id).collect();
         assert_eq!(left, vec![ids[0]], "Delete removes the picked markers");
-        assert_eq!(w.app.history.names().len(), 1, "one undo step");
+        assert_eq!(w.app.history.names().len(), 1, "one undo step: {:?}", w.app.history.names());
         assert!(w.app.history.undo(&mut w.app.project.timeline));
         assert_eq!(w.app.project.timeline.markers.len(), 3);
     }

@@ -60,6 +60,19 @@ pub(crate) fn clip_box(p: &egui::Painter, lane: Rect, name: &str, fill: Color32,
 
 /// Fades as slopes and the volume change as a number on sound clips.
 
+/// Clips narrower than this (pixels) show no fade handles: too small to grab.
+pub(crate) const FADE_MIN_WIDTH: f32 = 36.0;
+
+/// Where a sound clip's fade-in and fade-out handles sit on screen, for the
+/// clip drawn in `r`: on its top edge, in from each end by the fade's length.
+pub(crate) fn fade_handles(pps: f32, r: Rect, s: &retrocut_core::Sound) -> (Pos2, Pos2) {
+    let body = clip_body(r);
+    let y = body.top();
+    let fin = (body.left() + s.fade_in * pps).clamp(body.left() + 4.0, body.center().x);
+    let fout = (body.right() - s.fade_out * pps).clamp(body.center().x, body.right() - 4.0);
+    (Pos2::new(fin, y), Pos2::new(fout, y))
+}
+
 /// Fades as slopes and the volume change as a number on sound clips.
 pub(crate) fn sound_marks(p: &egui::Painter, pps: f32, r: Rect, s: &retrocut_core::Sound) {
     let body = clip_body(r);
@@ -71,6 +84,13 @@ pub(crate) fn sound_marks(p: &egui::Painter, pps: f32, r: Rect, s: &retrocut_cor
     if s.fade_out > 0.0 {
         let x = (body.right() - s.fade_out * pps).max(body.left());
         p.line_segment([Pos2::new(x, body.top()), body.right_bottom()], line);
+    }
+    // The handles to drag them (see the timeline's fade drag).
+    if r.width() >= FADE_MIN_WIDTH {
+        let (fin, fout) = fade_handles(pps, r, s);
+        for h in [fin, fout] {
+            p.circle(h, 3.5, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+        }
     }
     let label = if s.mute { Some("muted".to_string()) } else if s.gain_db != 0.0 { Some(format!("{:+.0} dB", s.gain_db)) } else { None };
     let label = match (label, s.duck) {
