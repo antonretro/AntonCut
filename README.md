@@ -6,6 +6,10 @@ Most free editors are general tools you have to bend into a YouTube
 workflow. AntonCut starts there: Shorts, captions, voice-overs, thumbnails
 and a check before you post are built in.
 
+![AntonCut editing a YouTube Short with word-by-word captions](docs/screenshot.png)
+
+**[Download AntonCut for Windows (free)](https://github.com/antonretro/AntonCut-releases/releases/latest)**
+
 ## Why AntonCut
 
 - **An AI can edit with you.** About 200 built-in tools let Claude (or any
@@ -136,6 +140,36 @@ that project open reloads it, so edits show up live.
 ```bash
 claude mcp add retrocut -- "C:/path/to/AntonCut.exe" --mcp
 ```
+
+## FAQ
+
+**Is AntonCut free?**
+Yes. AntonCut is a free, open-source video editor (MIT licence) with no
+watermark, no account and no subscription.
+
+**What is AntonCut?**
+A video editor for Windows made for YouTubers and content creators: YouTube
+videos, YouTube Shorts, TikTok and Instagram Reels from one edit, with
+automatic word-by-word captions, voice clean-up and a quality check.
+
+**Can an AI edit videos in AntonCut?**
+Yes. AntonCut has a built-in MCP server, so Claude, ChatGPT or any
+MCP-capable AI can cut, caption, mix and export your video for you, live in
+the open window, with every change undoable.
+
+**Is it a CapCut or DaVinci Resolve alternative?**
+For creators making YouTube videos and Shorts, yes: a free, offline CapCut
+alternative with auto captions that run on your PC, and a lighter option
+than DaVinci Resolve for talking-head, gaming and Shorts edits. It can also
+open DaVinci Resolve projects.
+
+**Does it make automatic captions?**
+Yes. Captions are made on your PC with Whisper (nothing is uploaded), the
+spoken word lights up, and they follow your cuts. Export them burned in or
+as SRT / VTT subtitles.
+
+**Which platforms?**
+Windows 10 and 11. Mac and Linux are not supported yet.
 
 ## Build
 
