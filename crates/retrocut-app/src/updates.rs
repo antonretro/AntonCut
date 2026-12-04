@@ -13,14 +13,21 @@ use std::sync::mpsc::{channel, Receiver};
 /// This build's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The downloads live in a public repo of their own, so the code can stay
-/// private while everyone can still get (and hear about) new versions.
-const RELEASES_API: &str = "https://api.github.com/repos/antonretro/AntonCut-releases/releases?per_page=10";
-pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut-releases/releases";
+/// The code is open source, so releases live with it. (Up to 0.3.8 they were
+/// read from antonretro/AntonCut-releases, which keeps getting each release
+/// too until old copies have updated.)
+const RELEASES_API: &str = "https://api.github.com/repos/antonretro/AntonCut/releases?per_page=10";
+pub const RELEASES_PAGE: &str = "https://github.com/antonretro/AntonCut/releases";
 
 /// What changed in each version, newest first. Add to the top when the
 /// version in `Cargo.toml` goes up.
 const WHATS_NEW: &[(&str, &[&str])] = &[
+    (
+        "0.3.9",
+        &[
+            "AntonCut is open source: the code, downloads and updates all live at github.com/antonretro/AntonCut now.",
+        ],
+    ),
     (
         "0.3.8",
         &[

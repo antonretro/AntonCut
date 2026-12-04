@@ -2701,7 +2701,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "retrocut-app"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "ab_glyph",
  "anton-ui",
@@ -2721,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-bench"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "retrocut-core",
  "retrocut-media",
@@ -2730,7 +2730,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-import"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flate2",
  "retrocut-core",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-media"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "ort",
  "serde",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "retrocut-playback"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "anton-sound",
  "cpal",
