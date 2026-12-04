@@ -24,6 +24,12 @@ const WHATS_NEW: &[(&str, &[&str])] = &[
     (
         "0.3.7",
         &[
+            "New icons everywhere (Phosphor), and no more empty boxes where a symbol was missing.",
+            "Captions have one home: the Captions page, with Settings and Words tabs. Make captions ticks only your voice files by default.",
+            "Captions change with the picture: over a voiceover, each cut starts a new caption line right on the cut.",
+            "Hyphenated words (\"3DS-style\") read as one word but light up part by part as you say them.",
+            "Click any empty spot to let go of everything selected.",
+            "Window > Full-width timeline: the timeline runs the whole width under the side panels.",
             "Captions stay up until the next line, even between voice takes, so the screen no longer blinks empty. Pauses over 1.5 s still clear them: set your own default in Preferences > General.",
             "Quickly said words (\"has a Mii\", \"but I don't\") always show in captions now.",
             "No more shimmer while a caption word pops or bounces.",

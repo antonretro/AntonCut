@@ -1097,6 +1097,10 @@ pub struct Spoken {
     pub end: f64,
     /// Which stretch between cuts it falls in.
     cut: Option<usize>,
+    /// Which main-track picture clip it is heard over (by the middle of the
+    /// word). A voiceover laid over many cuts is one sound clip, so `cut`
+    /// alone never changes; this makes the caption change with the picture.
+    pic: Option<usize>,
     /// Where it came from: the media file and the word's place in its transcript.
     pub media: MediaId,
     pub index: usize,
@@ -1110,9 +1114,46 @@ pub struct Line {
     pub words: Vec<Spoken>,
 }
 
+/// A hyphenated word ("3DS-style") is shown as one word but lights up part
+/// by part as it is said: it is split into "3DS-" and "style". A part that
+/// ends in a hyphen joins the next part with no space.
+pub fn glued(part: &str) -> bool {
+    part.chars().count() > 1 && part.ends_with('-')
+}
+
+/// Words joined into the text shown: a space between words, none after a
+/// hyphenated word's first part.
+pub fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for w in words {
+        if !out.is_empty() && !glued(&out) {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
+}
+
+/// "3DS-style" as ("3DS-", "style") with the time split by letters; other
+/// words (and "-", "--", "well-") as they are.
+fn hyphen_parts(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        cur.push(c);
+        let inside = i > 0 && i + 1 < chars.len() && chars[i - 1].is_alphanumeric() && chars[i + 1].is_alphanumeric();
+        if c == '-' && inside {
+            parts.push(std::mem::take(&mut cur));
+        }
+    }
+    parts.push(cur);
+    parts
+}
+
 impl Line {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        join_words(self.words.iter().map(|w| w.text.as_str()))
     }
 
     /// The word being spoken at `t` (the latest one that has started).
@@ -1147,7 +1188,15 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
             let inside = if to - at < 1e-6 { at >= a - 1e-6 && at < b } else { whole || overlap >= enough };
             if inside {
                 let shown = at.max(a);
-                out.push(Spoken { text: w.text.clone(), start: shown, end: to.min(b).max(shown), cut: Some(clip_cut), media, index });
+                let end = to.min(b).max(shown);
+                let parts = hyphen_parts(&w.text);
+                let letters = parts.iter().map(|p| p.chars().count()).sum::<usize>().max(1) as f64;
+                let mut from = shown;
+                for (k, part) in parts.iter().enumerate() {
+                    let till = if k + 1 == parts.len() { end } else { from + (end - shown) * part.chars().count() as f64 / letters };
+                    out.push(Spoken { text: part.clone(), start: from, end: till, cut: Some(clip_cut), pic: None, media, index });
+                    from = till;
+                }
             }
         }
     };
@@ -1179,6 +1228,10 @@ pub fn spoken(project: &Project) -> (Vec<Spoken>, Vec<(f64, f64)>) {
         }
     }
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for w in &mut out {
+        let mid = (w.start + w.end) / 2.0;
+        w.pic = spans.iter().position(|s| mid >= s.start.secs() - 1e-6 && mid < s.end.secs());
+    }
     sentence_case(&mut out);
     (out, stretches)
 }
@@ -1264,8 +1317,9 @@ fn group_words(words: Vec<Spoken>, cuts: &[(f64, f64)], s: &CaptionRules) -> Vec
         if w.cut.is_none() {
             w.cut = cuts.iter().position(|c| w.start >= c.0 - 1e-6 && w.start < c.1);
         }
-        if let Some(prev) = cur.last() {
+        if let Some(prev) = cur.last().filter(|p| !glued(&p.text)) {
             let brk = w.cut != prev.cut
+                || w.pic != prev.pic
                 || w.start - prev.end >= s.break_pause
                 || cur.len() >= s.max_words
                 || chars(&cur, Some(&w)) > s.max_chars
@@ -1288,7 +1342,7 @@ fn group_words(words: Vec<Spoken>, cuts: &[(f64, f64)], s: &CaptionRules) -> Vec
         let (a, b) = (&mut left[k - 1], &mut right[0]);
         while b.len() < s.min_words && a.len() > s.min_words {
             let (wa, wb) = (&a[a.len() - 1], &b[0]);
-            if wa.cut != wb.cut || wb.start - wa.end >= s.break_pause || ends_with(&wa.text, ".?!,;:") || chars(b, Some(wa)) > s.max_chars {
+            if wa.cut != wb.cut || wa.pic != wb.pic || (a.len() >= 2 && glued(&a[a.len() - 2].text)) || wb.start - wa.end >= s.break_pause || ends_with(&wa.text, ".?!,;:") || chars(b, Some(wa)) > s.max_chars {
                 break;
             }
             let w = a.pop().unwrap();
@@ -1300,6 +1354,7 @@ fn group_words(words: Vec<Spoken>, cuts: &[(f64, f64)], s: &CaptionRules) -> Vec
     let joinable = |a: &[Spoken], b: &[Spoken]| {
         let (wa, wb) = (&a[a.len() - 1], &b[0]);
         wa.cut == wb.cut
+            && wa.pic == wb.pic
             && wb.start - wa.end < s.break_pause
             && a.len() + b.len() <= s.max_words
             && chars(a, None) + 1 + chars(b, None) <= s.max_chars + 4
@@ -1324,6 +1379,10 @@ fn group_words(words: Vec<Spoken>, cuts: &[(f64, f64)], s: &CaptionRules) -> Vec
     groups
 }
 
+/// How far ahead of a picture cut a line's first word may start and still
+/// have the line wait for the cut (a voiceover often runs a little ahead).
+const PIC_EARLY: f64 = 0.4;
+
 /// Turn words into caption lines. `cuts` are the footage clips as (start,
 /// end) seconds; a new line starts at every cut. Edges are snapped to frames.
 pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &CaptionRules) -> Vec<Line> {
@@ -1333,10 +1392,11 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
         speech_end: f64,
         finish: f64,
         cut: Option<usize>,
+        pic: Option<usize>,
     }
     let mut caps: Vec<Cap> = group_words(words, cuts, s)
         .into_iter()
-        .map(|g| Cap { start: g[0].start, speech_end: g[g.len() - 1].end, finish: 0.0, cut: g[0].cut, words: g })
+        .map(|g| Cap { start: g[0].start, speech_end: g[g.len() - 1].end, finish: 0.0, cut: g[0].cut, pic: g[0].pic, words: g })
         .collect();
     for i in 0..caps.len() {
         let clip = caps[i].cut.map(|k| cuts[k]);
@@ -1346,6 +1406,20 @@ pub fn build(words: Vec<Spoken>, cuts: &[(f64, f64)], fps: (u32, u32), s: &Capti
                 caps[i].start = clip.0;
             }
         }
+        // The first line over a new picture clip changes with the picture:
+        // speech that starts a moment after the cut, or a voiceover word that
+        // runs a moment ahead of it, still shows its line from the cut itself.
+        if let Some(pic) = caps[i].pic.and_then(|k| cuts.get(k)) {
+            let first_over_it = i == 0 || caps[i - 1].pic != caps[i].pic;
+            if first_over_it && caps[i].start >= pic.0 - PIC_EARLY && caps[i].start - pic.0 <= s.cut_lead {
+                caps[i].start = pic.0;
+            }
+        }
+    }
+    // Ends after every start is settled, so a line held to the next one's
+    // start holds right up to the cut it now waits for.
+    for i in 0..caps.len() {
+        let clip = caps[i].cut.map(|k| cuts[k]);
         let limit = clip.map_or(f64::INFINITY, |c| c.1);
         // A line stays up until the next one starts, even across a cut or the
         // gap between two voice pieces, so the screen never blinks empty in a
@@ -1392,7 +1466,7 @@ pub fn retext(project: &mut Project, line: &Line, text: &str) -> Result<(), Stri
     let (lo, hi) = (first.index, last.index);
     // One recording, in order. Words hidden inside the line (too short to
     // show at a cut) are part of what is being retyped.
-    let one_run = line.words.iter().all(|w| w.media == first.media) && line.words.windows(2).all(|p| p[0].index < p[1].index);
+    let one_run = line.words.iter().all(|w| w.media == first.media) && line.words.windows(2).all(|p| p[0].index < p[1].index || (p[0].index == p[1].index && glued(&p[0].text)));
     let words = project.transcripts.get_mut(&first.media).filter(|w| one_run && hi < w.len()).ok_or("that line can't be edited in one go")?;
     let new: Vec<&str> = text.split_whitespace().collect();
     if new.len() == hi - lo + 1 {
@@ -1532,7 +1606,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 })
                 .collect();
             out += &format!("Dialogue: 0,{},{},Cap,,0,0,0,,{pos}{}
-", ass_time(a), ass_time(b), text.join(" "));
+", ass_time(a), ass_time(b), join_tagged(line, text));
         }
         if exit != CaptionExit::Cut && leaves_into_gap(lines, li) {
             let tail = out.split_off(mark);
@@ -1679,9 +1753,22 @@ fn soft_shadow(script: &str, blur: f32, back: u8) -> String {
 /// it can be sized, faded or hidden. A bouncing word is drawn by a second,
 /// moving copy of the whole line in which only that word shows, so it lands
 /// exactly where it sits in the line.
+/// A line's words, already tagged for the subtitle file, joined like
+/// [`join_words`]: no space after a hyphenated word's first part.
+fn join_tagged(line: &Line, tagged: Vec<String>) -> String {
+    let mut out = String::new();
+    for (i, t) in tagged.into_iter().enumerate() {
+        if i > 0 && !line.words.get(i - 1).is_some_and(|w| glued(&w.text)) {
+            out.push(' ');
+        }
+        out += &t;
+    }
+    out
+}
+
 fn animated_events(line: &Line, on: Option<usize>, (a, b): (f64, f64), anim: CaptionAnim, boxed: bool, (hl, fill): (&str, &str), (cx, cy, letter): (f32, f32, f32)) -> String {
     let words = |extra: &dyn Fn(usize) -> String| -> String {
-        line.words
+        let parts = line.words
             .iter()
             .enumerate()
             .map(|(i, w)| {
@@ -1689,8 +1776,8 @@ fn animated_events(line: &Line, on: Option<usize>, (a, b): (f64, f64), anim: Cap
                 let colour = if Some(i) == on { hl } else { fill };
                 format!("{{\\c{colour}{}}}{word}{{\\c{fill}\\fscx100\\fscy100\\alpha&H00&}}", extra(i))
             })
-            .collect::<Vec<_>>()
-            .join(" ")
+            .collect::<Vec<_>>();
+        join_tagged(line, parts)
     };
     let unspoken = |i: usize| anim.hides_unspoken() && on.is_none_or(|on| i > on);
     let hide_unspoken = |i: usize| if unspoken(i) { r"\alpha&HFF&".to_string() } else { String::new() };
@@ -1811,6 +1898,18 @@ fn two_lines(words: &[&str]) -> String {
 /// lines, 0.833 s to 7 s on screen, a two-frame space between blocks, and
 /// breaks at sentence ends, then clauses, then pauses.
 pub fn blocks(words: &[Spoken], fps: (u32, u32)) -> Vec<Block> {
+    // A subtitle file shows whole words: put hyphenated parts back together.
+    let mut whole: Vec<Spoken> = Vec::with_capacity(words.len());
+    for w in words {
+        match whole.last_mut() {
+            Some(prev) if glued(&prev.text) => {
+                prev.text.push_str(&w.text);
+                prev.end = w.end;
+            }
+            _ => whole.push(w.clone()),
+        }
+    }
+    let words = &whole[..];
     let gap = 2.0 * fps.1 as f64 / fps.0.max(1) as f64;
     let mut groups: Vec<Vec<&Spoken>> = Vec::new();
     let mut cur: Vec<&Spoken> = Vec::new();
@@ -1872,7 +1971,7 @@ mod tests {
                 t += 1.0;
                 continue;
             }
-            out.push(Spoken { text: word.into(), start: t, end: t + 0.25, cut: None, media: 1, index });
+            out.push(Spoken { text: word.into(), start: t, end: t + 0.25, cut: None, pic: None, media: 1, index });
             t += 0.3;
         }
         out
@@ -2023,8 +2122,43 @@ mod tests {
         let lines = lines(&p);
         let said: Vec<&str> = lines.iter().flat_map(|l| l.words.iter().map(|w| w.text.as_str())).collect();
         assert_eq!(said, ["One", "two", "three"]);
-        // Its own clip decides where lines break, not the cut underneath it.
+        // The caption changes with the picture: the cut at 2 s under the
+        // voiceover starts a new line, right on the cut.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1].start, Time::from_secs(2.0));
+        assert_eq!(lines[0].end, lines[1].start, "the first line holds up to the cut");
+
+        // A voiceover word that starts a moment before the cut (mostly said
+        // over the new clip) still has its line wait for the cut.
+        p.transcripts.insert(vo, vec![word("one", 0.3), word("two", 0.85)]);
+        let ahead = super::lines(&p);
+        assert_eq!(ahead.len(), 2, "{ahead:?}");
+        assert_eq!(ahead[1].start, Time::from_secs(2.0), "{ahead:?}");
+    }
+
+    #[test]
+    fn a_hyphenated_word_lights_up_part_by_part_but_reads_as_one() {
+        assert_eq!(hyphen_parts("3DS-style"), ["3DS-", "style"]);
+        assert_eq!(hyphen_parts("well-"), ["well-"]);
+        assert_eq!(hyphen_parts("-"), ["-"]);
+        assert_eq!(hyphen_parts("phone."), ["phone."]);
+        let mut p = Project::default();
+        let m = p.add_media(MediaItem {
+            id: 0, path: "a.mp4".into(), name: "a.mp4".into(), duration: Time::from_secs(10.0),
+            width: 1920, height: 1080, fps: 30.0, has_video: true, has_audio: true, vfr: false, still: false, codec: String::new(),
+        });
+        let word = |t: &str, s: f64, e: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(e) };
+        p.transcripts.insert(m, vec![word("a", 0.0, 0.2), word("3DS-style", 0.2, 1.1), word("launcher", 1.1, 1.6)]);
+        p.timeline.append(m, "a", Time::ZERO, Time::from_secs(3.0), Time::from_secs(10.0)).unwrap();
+        let lines = lines(&p);
         assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].text(), "A 3DS-style launcher");
+        let w = &lines[0].words;
+        assert_eq!((w[1].text.as_str(), w[2].text.as_str()), ("3DS-", "style"));
+        assert!(w[1].start < w[2].start && (w[2].end - 1.1).abs() < 1e-9, "{w:?}");
+        // The subtitle file has the whole word.
+        let (spoken, _) = spoken(&p);
+        assert_eq!(blocks(&spoken, (30, 1))[0].text, "A 3DS-style launcher");
     }
 
     #[test]
@@ -2146,7 +2280,7 @@ mod tests {
         let mut p = Project::default();
         let word = |t: &str, s: f64| Word { text: t.into(), start: Time::from_secs(s), end: Time::from_secs(s + 0.3) };
         p.transcripts.insert(1, vec![word("teh", 0.0), word("decomp", 0.3), word("project", 0.6)]);
-        let spoken = |i: usize, t: &str| Spoken { text: t.into(), start: 0.0, end: 0.0, cut: None, media: 1, index: i };
+        let spoken = |i: usize, t: &str| Spoken { text: t.into(), start: 0.0, end: 0.0, cut: None, pic: None, media: 1, index: i };
         let line = Line { start: Time::ZERO, end: Time::from_secs(1.0), words: vec![spoken(0, "teh"), spoken(1, "decomp")] };
         // Same number of words: only the text changes.
         retext(&mut p, &line, "the decomp").unwrap();

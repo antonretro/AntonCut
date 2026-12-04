@@ -751,7 +751,8 @@ fn paint_words(p: &egui::Painter, look: captions::Look, anim: CaptionAnim, words
         let mut job = LayoutJob::default();
         for (i, w) in words.iter().enumerate() {
             let size = if grown && Some(i) == on { letter * grow } else { letter };
-            let text = if i > 0 { format!(" {w}") } else { w.to_string() };
+            // No space after a hyphenated word's first part ("3DS-" "style").
+            let text = if i > 0 && !captions::glued(words[i - 1]) { format!(" {w}") } else { w.to_string() };
             job.append(&text, 0.0, TextFormat { font_id: FontId::new(size, caption_family.clone()), color: colour(i), ..Default::default() });
         }
         p.layout_job(job)

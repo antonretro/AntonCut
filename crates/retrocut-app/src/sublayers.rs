@@ -1097,7 +1097,7 @@ impl App {
                             let font = FontId::proportional(10.0);
                             let words: Vec<&str> = line.words.iter().map(|w| w.text.as_str()).collect();
                             let fits = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x <= room;
-                            let shown = (0..=words.len()).rev().map(|k| if k == words.len() { words.join(" ") } else { format!("{}…", words[..k].join(" ")) }).find(|t| fits(t)).filter(|t| t != "…");
+                            let shown = (0..=words.len()).rev().map(|k| if k == words.len() { retrocut_core::captions::join_words(words.iter().copied()) } else { format!("{}…", retrocut_core::captions::join_words(words[..k].iter().copied())) }).find(|t| fits(t)).filter(|t| t != "…");
                             if let Some(shown) = shown {
                                 p.with_clip_rect(block.intersect(rows_view)).text(block.left_center() + Vec2::new(5.0, 0.0), Align2::LEFT_CENTER, shown, font, Color32::WHITE);
                             }

@@ -2496,6 +2496,7 @@ impl App {
             self.show_perf = !self.show_perf;
         }
         let collect_span = perf::span("background jobs");
+        self.deselect_on_empty_click(ctx);
         self.quiet_mode(ctx);
         self.log_tick(ctx);
         self.follow_edits_while_playing(ctx);

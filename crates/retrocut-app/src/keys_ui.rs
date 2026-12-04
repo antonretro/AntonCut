@@ -4,6 +4,34 @@
 use crate::*;
 
 impl App {
+    /// A click on nothing (empty panel, the space around the viewer, the bar
+    /// gaps) lets go of every selected clip, title, transition and marker.
+    /// Clicks on buttons, fields, the timeline or the viewer are theirs, and
+    /// a click that only closes an open menu keeps the selection.
+    pub(crate) fn deselect_on_empty_click(&mut self, ctx: &egui::Context) {
+        let clicked = ctx.input(|i| i.pointer.primary_clicked() && !i.modifiers.shift && !i.modifiers.command);
+        if !clicked || ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+        let on_nothing = ctx.viewport(|v| {
+            let w = &v.interact_widgets;
+            w.clicked.is_none() && w.drag_started.is_none() && w.dragged.is_none() && w.drag_stopped.is_none()
+        });
+        if !on_nothing {
+            return;
+        }
+        let had = self.selected.is_some() || !self.tracks.multi.is_empty() || self.ti.selected.is_some() || self.t.selected.is_some() || !self.tracks.markers.is_empty();
+        if had {
+            self.selected = None;
+            self.tracks.multi.clear();
+            self.tracks.markers.clear();
+            self.ti.selected = None;
+            self.t.selected = None;
+            self.av.selected = None;
+            self.status = "Nothing selected".into();
+        }
+    }
+
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() || self.h.setup.is_some() {
             return;
