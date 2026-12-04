@@ -1114,8 +1114,11 @@ impl App {
                         let lines = self.caption_lines();
                         for (n, line) in lines.iter().enumerate() {
                             let Some(first) = line.words.first() else { continue };
-                            // Shown on the track whose clip is speaking it.
-                            let here = clips.iter().any(|c| c.media == first.media && c.start <= line.start && line.start < c.start + c.len);
+                            // Shown on the track whose clip is speaking it. Judged
+                            // by the first word, which is always inside its clip:
+                            // the line's own start is rounded to a frame and can
+                            // land a hair before a clip that isn't on one.
+                            let here = clips.iter().any(|c| c.media == first.media && c.start.secs() <= first.start + 1e-6 && first.start < (c.start + c.len).secs());
                             if !here {
                                 continue;
                             }
