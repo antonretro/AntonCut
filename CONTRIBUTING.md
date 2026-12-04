@@ -14,6 +14,12 @@ cd AntonCut
 cargo run --release -p retrocut-app
 ```
 
+**Windows 10 or 11 only for now.** Mac and Linux haven't been tried and
+won't build without work; help there is welcome, but start with an issue.
+
+Send pull requests to `main`. Every pull request is built and tested
+automatically on Windows.
+
 You also need `ffmpeg` and `ffprobe` on your PATH. Speech to text for
 captions needs Python with `pip install faster-whisper`.
 

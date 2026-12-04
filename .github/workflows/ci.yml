@@ -1,21 +1,41 @@
 name: CI
-# Builds and tests only when a version is tagged, or when started by hand from
-# the Actions tab: the repo is private, so every run uses free minutes.
+# Builds and tests every push to main, every pull request and every version
+# tag. AntonCut needs the anton-ui kit next to it (found by path), so both
+# repos are checked out side by side.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 jobs:
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: AntonCut
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: AntonCut
+      - uses: actions/checkout@v4
+        with:
+          repository: antonretro/anton-ui
+          path: anton-ui
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
-      - run: cargo build --release -p retrocut-app
+        with:
+          workspaces: AntonCut
+      - name: Install ffmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: Test
+        run: |
+          $env:Path = "C:\ProgramData\chocolatey\bin;$env:Path"
+          cargo test -p retrocut-core -p retrocut-media -p retrocut-import -p retrocut-app
+      - name: Build
+        run: cargo build --release -p retrocut-app
       - uses: actions/upload-artifact@v4
         with:
           name: antoncut-windows
-          path: target/release/AntonCut.exe
+          path: AntonCut/target/release/AntonCut.exe

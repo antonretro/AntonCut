@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in AntonCut doesn't work as it should
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AntonCut version
+      description: Shown in Help > About, and in the bottom-right corner.
+      placeholder: "0.3.8"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: Step by step, so someone else can make it happen too.
+      placeholder: |
+        1. Opened a Shorts project
+        2. Dragged a voice clip onto A2
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Screenshots or a short screen recording help a lot.
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Windows version and graphics card
+      placeholder: "Windows 11, NVIDIA GTX 1660"
