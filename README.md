@@ -8,7 +8,7 @@ and a check before you post are built in.
 
 ![AntonCut editing a YouTube Short with word-by-word captions](docs/screenshot.png)
 
-**[Download AntonCut for Windows (free)](https://github.com/antonretro/AntonCut-releases/releases/latest)**
+**[Download AntonCut for Windows (free)](https://github.com/antonretro/AntonCut-releases/releases)**
 
 ## Why AntonCut
 
